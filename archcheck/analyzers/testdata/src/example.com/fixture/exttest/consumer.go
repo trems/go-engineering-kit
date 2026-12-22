@@ -1,0 +1,3 @@
+package exttest
+
+func Consumer() {}

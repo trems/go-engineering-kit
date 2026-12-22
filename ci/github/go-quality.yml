@@ -1,0 +1,156 @@
+# Optional GitHub Actions example for go-engineering-kit.
+#
+# STATUS: syntax-validated example; adapt to your default branch, Go version,
+# tool paths, and runner policies. Pair with branch protection rules:
+#   - require `verify`, `gate-integrity`, and `incremental` checks on PRs
+#   - require CODEOWNERS review when enforcement files change
+#
+# Copy to .github/workflows/go-quality.yml.
+# Assumes scripts/*.sh, `.golangci.yml`, `archcheck.yaml`, and archcheck source
+# under `tools/archcheck/` (override ARCHCHECK_DIR).
+
+name: go-quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1" # weekly read-only debt audit
+  workflow_dispatch:
+    inputs:
+      run_audit:
+        description: "Run full audit (report-only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.4"
+  GOLANGCI_LINT_VERSION: "v2.16.0"
+  ARCHCHECK_DIR: "tools/archcheck"
+  GIT_DEPTH: "0"
+
+jobs:
+  # Fast incremental gate for pull requests: only changed/new code.
+  incremental:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history so the PR base commit / merge-base exists
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: golangci-lint-${{ runner.os }}-
+
+      - name: Install pinned tools
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install \
+            "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          if [ -d "$ARCHCHECK_DIR" ]; then
+            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          fi
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
+
+      - name: Resolve and verify PR merge-base
+        run: |
+          set -eu
+          BASE_REV="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE_REV" ] || ! git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null; then
+            echo "ERROR: PR base commit $BASE_REV is missing (shallow clone?); refusing to skip checks" >&2
+            exit 1
+          fi
+          MERGE_BASE="$(git merge-base HEAD "$BASE_REV")"
+          test -n "$MERGE_BASE"
+          echo "MERGE_BASE=$MERGE_BASE" >> "$GITHUB_ENV"
+
+      - name: Incremental change checks (golangci-lint --new-from-rev + archcheck)
+        run: scripts/check-changes.sh --base "$MERGE_BASE"
+
+      - name: Fast checks
+        run: scripts/kit-check.sh check-fast
+
+      - name: Enforcement-rule-change review gate
+        run: scripts/check-gate-integrity.sh --base "$MERGE_BASE" --strict
+
+  # Full validation: lint profile, architecture checks, unit + race tests.
+  verify:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: golangci-lint-${{ runner.os }}-
+
+      - name: Install pinned tools
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install \
+            "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          if [ -d "$ARCHCHECK_DIR" ]; then
+            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          fi
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
+
+      - name: Verify (check + architecture + race tests)
+        run: scripts/kit-check.sh verify
+
+  # Weekly or manual report-only audit (never blocks).
+  audit:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_audit)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install pinned tools
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install \
+            "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          if [ -d "$ARCHCHECK_DIR" ]; then
+            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          fi
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Audit (report-only)
+        run: scripts/kit-check.sh audit --report-only

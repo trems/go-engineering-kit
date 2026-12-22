@@ -1,0 +1,15 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: false
+crossconv:
+  enabled: false
+domainfields:
+  enabled: true
+  dto_marker: "archcheck:dto"
+  require_dto_reason: false
+  ignore_types: []
+boundaries: []

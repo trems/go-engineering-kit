@@ -1,0 +1,171 @@
+# Rule Catalog
+
+Reference for every enforcement rule in the kit: golangci-lint profiles,
+`archcheck` rules, what each one catches, how to remediate a finding, and why
+the rule set changed from the research prototype. For profile selection and
+rollout, see [Adoption](adoption.md) and [Brownfield](brownfield.md).
+
+## Profiles at a Glance
+
+| Profile | Path | Intent | Blocking use |
+|---|---|---|---|
+| `minimal` | `profiles/minimal/.golangci.yml` | standard linter floor + `errorlint` + `nolintlint`; low noise | brownfield MRs, agent inner loop, small CLIs |
+| `standard` | `profiles/standard/.golangci.yml` | recommended default for active Go services | default CI gate for new and maintained repos |
+| `strict` | `profiles/strict/.golangci.yml` + `profiles/strict/archcheck.yaml` | full floor for invariant-critical services and mature repos | release/default-branch gate, enterprise services |
+
+All profiles use the golangci-lint **v2 schema** (`version: "2"`), verified
+with golangci-lint 2.16.0. Every profile sets `issues.uniq-by-line: false`,
+`max-issues-per-linter: 0`, `max-same-issues: 0` so diagnostics are never
+silently deduplicated. Standard and Strict configure `gofmt` under
+`formatters`, never under `linters`; Minimal relies on the separate `gofmt`
+check (see `check-fast`). No profile enables the `std-error-handling` preset.
+
+`archcheck` is independent of the golangci-lint profile: run it in CI via
+`scripts/kit-check.sh check-architecture` (or `go vet -vettool`). A project may
+use `minimal` linters with `archcheck` enabled, or skip `archcheck` and keep the
+package dependency test.
+
+## Linter Matrix
+
+Legend: `✓` enabled; `—` not enabled in that profile; `opt` optional external
+tool (not in any profile). Test exclusions are per profile as noted.
+
+| Linter / formatter | Minimal | Standard | Strict | Catches / remediation |
+|---|---|---|---|---|
+| `gofmt` (formatter) | via `check-fast` only (no profile formatter) | ✓ (`simplify: true`) | ✓ (`simplify: true`) | Formatting drift. Run `gofmt -w` on reported files; never hand-format to bypass. |
+| `govet` (`go vet`) | ✓ (standard set) | ✓ (+ `nilness`, `unusedwrite`) | ✓ (+ `nilness`, `unusedwrite`) | Printf verbs, struct tags, copylocks, lost cancel, unreachable code, nilness, unused writes. Fix code; do not exclude. |
+| `errcheck` | ✓ | ✓ | ✓ | Ignored error returns from calls, `Close`, `Sync`, `Rollback`, `Flock`, type assertions (`check-type-assertions: true`, `check-blank: false`). `fmt.Print*`/`Fprint*` output calls are explicitly excluded; `_test.go` excluded. Fix: handle/propagate error with `%w`; deliberate ignores use `_ = err` plus a one-line comment. |
+| `errorlint` | ✓ (`_test.go` excluded) | ✓ (`_test.go` excluded) | ✓ (`_test.go` excluded) | `err == sentinel` instead of `errors.Is`, `%v` instead of `%w`, direct type assertions breaking on wrapping. Fix: `errors.Is`/`errors.As` and `%w`. |
+| `ineffassign`, `unused` | ✓ | ✓ | ✓ | Ineffectual assignments and unused code/identifiers. Delete dead code rather than exporting it to silence `unused`. |
+| `staticcheck` | ✓ (`ST1000`, `ST1020`–`ST1022` disabled) | ✓ (same) | ✓ (same) | Broad correctness/bug checks (bundled 2026.2.2). Fix findings; only documented false positives with narrow suppression. Doc-comment checks are off by design. |
+| `nolintlint` | ✓ | ✓ | ✓ | Malformed, unexplained, or unnecessary `//nolint` directives (`require-explanation: true`, `require-specific: true`). Fix: use `//nolint:<linter> // <reason>`; remove unused suppressions. Also active on tests. |
+| `nilerr` | — | ✓ | ✓ | Returning `nil` after a non-nil `err` check (masking failures). Fix: return/wrap the error unless the contract explicitly treats it as non-error; add a test for the branch. |
+| `exhaustive` | — | ✓ | ✓ | Switch/map literals missing enum variants; `default-signifies-exhaustive: false` so `default:` does not hide gaps; `check: [switch, mapliteral]`; `typeswitch` disabled for sealed interfaces (owned by `gochecksumtype`). Fix: add the missing case, return a trailing error for invalid values. |
+| `gochecksumtype` | — | ✓ | ✓ | Non-exhaustive type switches over `//sumtype:decl` sealed interfaces, same package only (`default-signifies-exhaustive: false`, `include-shared-interfaces: false`). Fix: add the missing variant case; ensure unique marker methods; handle nil interface via `Valid()`/nil check. See [Troubleshooting](troubleshooting.md#gochecksumtype-marker-rules). |
+| `contextcheck` | — | ✓ (`_test.go` excluded) | ✓ (`_test.go` excluded) | Dropped or replaced `context.Context` in call chains (`context.Background()` mid-call). Fix: pass caller context first parameter; propagate cancellation. |
+| `bodyclose` | — | ✓ | ✓ | Unclosed HTTP response bodies. Fix: `defer resp.Body.Close()` after error check; check close error if a write path depends on it. |
+| `sqlclosecheck` | — | ✓ | ✓ | `sql.Rows`/`Stmt` not closed on all paths. Fix: `defer rows.Close()` immediately after successful query + explicit close error check where data loss matters. |
+| `rowserrcheck` | — | ✓ | ✓ | `rows.Err()` not checked after iteration. Fix: check `rows.Err()` after loop and return wrapped error. |
+| `fatcontext` | — | ✓ | ✓ | `context.With*` calls accumulated in loops/fields leading to leaks. Fix: create context/cancel at the right scope and call `cancel()`. |
+| `forcetypeassert` | — | ✓ (`_test.go` excluded) | ✓ (`_test.go` excluded) | Unchecked `x.(T)` type assertions. Fix: comma-ok form with error/fallback; avoid `any` payloads at boundaries. |
+| `unconvert` | — | ✓ | ✓ | Redundant conversions. Fix: remove conversion; do not add `any` laundering. |
+| `depguard` | — | ✓ | ✓ | Forbidden imports in `**/domain/**` (`database/sql`, `modernc.org/sqlite`, `github.com/mattn/go-sqlite3`, `os/exec`, `net/http`) using v2 prefix syntax (`list-mode: lax`). Fix: move infra usage to adapter/storage/transport; for same-module layer paths or non-standard layouts use `archcheck` `[ARCH004]` or module-prefixed entries. |
+| `thelper` | — | ✓ | ✓ | Test helper functions missing `t.Helper()`. Fix: add `t.Helper()` at top of helper. |
+| `tparallel` | — | ✓ (`ignore-missing: false`) | ✓ (`ignore-missing: false`) | Misused `t.Parallel()` (for example missing in subtests or unsafe shared state). Fix per guidance or remove parallel where tests share state. |
+| `musttag` | — | — | ✓ (`_test.go` excluded) | Structs marshaled/unmarshaled without explicit `json`/`yaml`/`db`/etc. tags. Fix: add explicit tags; for privacy boundaries **also** review projection fields — `musttag` checks tags, not privacy semantics. |
+| `forbidigo` | — | — | ✓ (`cmd`/`cli` and `_test.go` excluded) | Builtin `print`/`println`, direct `fmt.Print*`, `log.Fatal*`/`log.Panic*`, and `os.Exit` in library code. Fix: return errors to the boundary; allow output/exit patterns under `cmd`/`cli`. |
+| `gochecknoglobals` | — | — | ✓ (`_test.go` excluded) | Mutable package-level state (lookup maps, regexp caches). Fix: move into constructor-built values or compile regexps in functions; `const` and error sentinels tolerated. |
+| `noctx` | — | — | ✓ | HTTP requests without context (`http.NewRequest`/`Get`). Fix: `http.NewRequestWithContext` and pass caller context. |
+| `nilnil` | — | — | ✓ (`_test.go` excluded) | Returning `(nil, nil)` where callers dereference without checking. Fix: return explicit `(zero, ErrNotFound)` or documented `(value, ok)`. Triage optional-result APIs carefully. |
+| `revive` | — | — | ✓ (17 explicit rules; `_test.go` excluded) | Enforces named correctness rules (`blank-imports`, `context-as-argument`, `context-keys-type`, `dot-imports`, `error-naming`, `error-return`, `error-strings`, `errorf`, `receiver-naming`, `redefines-builtin-id`, `time-naming`, `unexported-return`, `unreachable-code`, `unused-parameter`, `use-any`, `var-naming`, `waitgroup-by-value`); documentation/style rules excluded. Fix accordingly. |
+| `nilaway` | opt | opt | opt | Nil-safety audit (separate binary, not in golangci-lint). ~50% false positives on `(value, ok)` and `**T` out-params; run as periodic non-blocking audit only (`nilaway -include-errors-in-files="$PWD" ./...`). |
+
+Notes:
+
+- All profiles set `issues.uniq-by-line: false`, `max-issues-per-linter: 0`,
+  `max-same-issues: 0`, `run.tests: true`, `relative-path-mode: gomod`, and
+  exclude generated files (`exclusions.generated: strict`). None enables
+  `issues.exclusions.presets` (in particular, **not** `std-error-handling`).
+- Minimal is intentionally narrower than Standard: `default: standard`
+  (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`) plus
+  `errorlint` and `nolintlint`. Architecture linters (`depguard`,
+  `exhaustive`, `gochecksumtype`, resource/context checks) start in Standard.
+- Strict = Standard plus `musttag`, `forbidigo`, `gochecknoglobals`, `noctx`,
+  `nilnil`, and `revive`.
+- Test-file exclusions: Minimal excludes `errcheck`, `errorlint`; Standard adds
+  `forcetypeassert`, `contextcheck`; Strict adds `forbidigo`,
+  `gochecknoglobals`, `musttag`, `revive`, `nilnil`. Exhaustiveness, resource
+  leaks, `nolintlint`, `thelper`, `tparallel`, boundaries, and `noctx` stay
+  active on tests.
+- Rule IDs for golangci-lint findings come from the linter name in brackets
+  (`(errcheck)`, `(exhaustive)`); `archcheck` findings always begin with
+  `[ARCH00X]` and include remediation.
+- Exact enablement is defined by the committed profile files. If you customize
+  a profile, update this table and your project rules in the same change.
+
+## `archcheck` Rules (`ARCH001`–`ARCH004`)
+
+`archcheck` is a standalone `go/analysis` multichecker built from
+`archcheck/cmd/archcheck` (own `go.mod`). Run as:
+
+```sh
+archcheck [-config archcheck.yaml] ./...
+ARCHCHECK_CONFIG=archcheck.yaml go vet -vettool="$(which archcheck)" ./...
+```
+
+Config discovery walks upward from the package/CWD to `go.mod` looking for
+`archcheck.yaml` or `.archcheck.yaml`; missing config, invalid YAML, or unknown
+keys fail with exit `1`. Findings report exit `3`; clean exits `0`. All rules
+skip generated files (`ast.IsGenerated` / standard generated header) and handle
+type aliases and generics; the config schema is in
+[`templates/archcheck.yaml`](../templates/archcheck.yaml).
+
+| Rule ID | Analyzer | What triggers it | Remediation | Known limits / notes |
+|---|---|---|---|---|
+| `[ARCH001]` | `ctorbypass` | Composite literal `pkg.T{...}`, `&pkg.T{...}`, or `new(pkg.T)` outside the declaring package when `pkg` exports `NewT`/`ParseT` returning `T`/`*T`, and `pkg.T` is declared in a `protected_packages` match | Use `pkg.NewT(...)` / `pkg.ParseT(...)`; keep construction inside the declaring package. Tests in external `package foo_test` are subject to the rule unless `allow_in_external_tests: true`. | Allows `var x pkg.T` and the empty zero value in a multi-result error return (`return pkg.T{}, err`). Does not detect zero-value `var` misuse or construction via reflection/`any`. Constructor must reject zero values itself. |
+| `[ARCH002]` | `crossconv` | Direct conversion between a named basic type declared in `protected_packages` and its raw underlying basic type, another named basic type, or an untyped constant outside the declaring package; aliases resolved | Keep conversions inside the declaring package; expose `String()`, `Int()`, `ParseT(...)` and use them. In brownfield mode set `crossconv.allow_to_basic: true` (allows `string(id)` while still blocking `TaskID(raw)` and `SessionID(taskID)`). Use `ignore_types` sparingly for legacy identifiers with a review note. | Does not catch `any(id)`, `fmt.Sprintf("%s", id)`, JSON round-trips, or composite conversions like `[]byte(id)`. |
+| `[ARCH003]` | `domainfields` | Exported struct fields on a struct in `protected_packages` that has a `NewT`/`ParseT` constructor returning `T`/`*T`, unless the struct is annotated with `archcheck:dto` | Unexport fields and add read accessors; mutation via validated methods returning new values. If the struct is genuinely a read model/projection, annotate it: `// archcheck:dto <reason>`. With `require_dto_reason: true`, a bare `// archcheck:dto` without explanation is flagged. | Only applies to constructor-backed structs in protected packages. Justification of a DTO marker is a review concern; a marker does not prove privacy safety. |
+| `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
+
+## Rule Lifecycle Audit: Retained, Modified, and Rejected
+
+Comparison against the Experiment 2 prototype configuration (kept for honest
+traceability; see [Research](research.md) and its caveats).
+
+### Retained
+
+| Rule / linter | Why retained | Evidence / justification |
+|---|---|---|
+| `errcheck` (without `std-error-handling` preset) | Catches dropped errors and unchecked cleanup; highest-ROI linter in experiments | Dropped errors (S14) and ignored writes (S36/S37) were silent without it; preset removed 15/15 findings |
+| `errorlint` | Enforces `errors.Is`/`errors.As` and `%w` wrapping across package boundaries | Static catches appear in Go enforced variants; prevents broken sentinel comparisons after wrapping |
+| `exhaustive` (`default-signifies-exhaustive: false`) | Makes added enum variants fail at every switch/map literal | Closed S12/S13/S27/S28 switches that Go compiler cannot check |
+| `gochecksumtype` | Sealed-interface same-package exhaustiveness | Closed session-state switch gaps; complements `exhaustive` (no pointer noise with `typeswitch` disabled) |
+| `depguard` v2 prefix syntax | Cheap stdlib/driver import bans in domain packages | Caught direct `database/sql` imports (S31) |
+| `sqlclosecheck`, `rowserrcheck` | Resource ownership and iteration error checks | `sqlclosecheck` caught real unclosed `PRAGMA table_info` rows in maintenance runs (S40 class) |
+| `contextcheck` | Context propagation through call chains | Catches dropped contexts where Go CLI accepts context (caution: see S39 caveat in Research — not evidence of compiler enforcement) |
+| `musttag` (Strict) | Requires explicit serialization tags on marshaled structs | Prevents accidental untagged serialization and supports explicit projections; does **not** enforce privacy semantics by itself |
+| `staticcheck`, `govet`, `ineffassign`, `unused` | Standard correctness baseline; bundled staticcheck catches real bugs | Retained as standard linter floor |
+| `gofmt` as formatter | Zero-config formatting | Must be under `formatters` in v2; kept out of `linters.enable` |
+| `bodyclose`, `forcetypeassert` | Resource/assertion safety with low false-positive rate | Added in standard/strict; catches unclosed HTTP bodies and unchecked assertions |
+| `nilaway` (optional/external, not CI gate) | Useful one-shot nil audit | Kept external because ≥50% false positives on idiomatic Go; not default in any profile |
+
+### Modified (prototype → kit)
+
+| Rule | Prototype behavior | Kit change | Reason |
+|---|---|---|---|
+| `ctorbypass` (`[ARCH001]`) | Fired broadly on domain-like packages and literals, including `return domain.Order{}, err` error paths; generated/aliases/generics edge handling incomplete | Scoped to `protected_packages`; skips generated files; resolves generics (`Named.Origin()`), aliases (`types.Unalias`), pointer receivers/constructors; allows error-path zero returns and `var x T`; `allow_in_external_tests` opt-in | Eliminated false positives (4 FPs on fixture → 0) and supports non-standard layouts and modern Go syntax |
+| `crossconv` (`[ARCH002]`) | Fired on all domain-to-basic conversions with no retrofit escape; 126–183 findings on legacy baselines | Added brownfield `crossconv.allow_to_basic: true` (allows `string(id)` while blocking `TaskID(raw)` and `SessionID(taskID)`); alias resolution; generated skip; `ignore_types` | Lets brownfield teams gate new conversions before mass-rewriting existing `.String()`/formatting sites; new code defaults to `false` |
+| `domainfields` (`[ARCH003]`) | Accepted any `// archcheck:dto` marker (including bare) | Requires a reason when `require_dto_reason: true` (`// archcheck:dto <reason>`); bare marker flagged; configurable `dto_marker`; constructor-backed structs only | Prevents using the marker to silence the rule on invariant-bearing entities; makes DTO intent reviewable |
+| `domainboundary` (`[ARCH004]`) | Hardcoded heuristic: import path containing `domain`, hardcoded stdlib/infra and same-module `storage`/`adapter`/`cli`/`service` segments via module-root heuristic | Redesigned as explicit YAML `boundaries` entries (`name`, `from`, `deny_imports`, optional `allow_imports`, `reason`) with exact/prefix/`**` glob matching; generated skip; supports non-standard layouts (`pkg/core`, adapters) | Removes magic path assumptions, supports multi-layer projects and explicit allow lists, and makes every boundary reviewable in config |
+| `depguard` files/pkg patterns | Some prototype configs assumed glob support for `pkg` entries | Documented v2 prefix/exact (`$`) semantics; files globs require `**/`; module-agnostic layers delegated to `[ARCH004]`/dependency test | Prevents misleading config that appears to enforce layers but does not |
+| `exhaustive` | Enabled with default `default-signifies-exhaustive: true`; typeswitch sometimes noisy | `default-signifies-exhaustive: false`, `typeswitch` disabled; `gochecksumtype` owns sealed interfaces | A `default:` branch must not mask a new variant; avoids pointer/value duplication noise |
+
+### Rejected / Not Enabled
+
+| Rule, preset, or approach | Decision | Reason |
+|---|---|---|
+| `std-error-handling` exclusion preset | **Rejected** in all profiles, including Standard/Strict (existing brownfield configs must remove it) | Silently removed all `errcheck` findings (15 → 0 on a reference baseline), directly defeating error safety; replace with narrow, explicit exclusions (the profiles exclude only `fmt.Print*`/`Fprint*` output calls) |
+| `nilaway` as default/CI gate | **Rejected** as gate; kept optional/external | Fast but ≥50% false positives on idiomatic `(value, ok)` returns and `**T` out-params; use periodic audit with triage |
+| `exhaustruct` | Rejected | Conflicts with zero-value DTOs; useful subset covered by `[ARCH001]`/`[ARCH003]` |
+| `wrapcheck` | Rejected | Conflicts with typed domain errors that must remain inspectable via `errors.As`; noisy across intentional boundary mapping |
+| `err113` | Rejected | Conflicts with typed error codes plus `%w` wrapping; produces churn for agents |
+| `gosec` | Rejected from default profiles | Security scan is a separate concern with different noise/ownership; run separately if required |
+| `gocognit`, `funlen`, `cyclop`, `lll`, `varnamelen`, `nlreturn`, `wsl_v5`, `no-confusing-void-expression` | Rejected | Subjective style/complexity limits, not architectural invariants; high churn and agent busywork |
+| `gocritic` | Rejected from default profiles | Broad opinionated checks; overlaps existing correctness linters and adds noise without covering a missing invariant class |
+| `modernize`, `intrange`, `copyloopvar`, `perfsprint` | Optional later | Useful autofixes, not part of the enforcement floor; layer on when stable |
+| Custom line-number findings baselines | Rejected | Stale on renames/moves/line shifts; silently hide new code. Use native `--new-from-rev`/`--new-from-patch` + `--whole-files` and fail-closed merge-base |
+| `// archcheck:ignore` inline escape hatch | Not provided | Silent per-line analyzer ignores are hard to review; use narrow config (`ignore_types`, `allow_imports`) or explicit DTO marker with reason, and fix the code |
+| Counting `musttag`/linter findings as privacy enforcement | Rejected claim | `musttag` catches missing tags, not sensitive-field exposure; privacy requires explicit projections + tests + review (see [Research](research.md) caveat 3) |
+
+### Rules Added Where Justified
+
+| Linter | Where | Justification |
+|---|---|---|
+| `nolintlint` | Minimal, Standard, Strict | Suppressions accumulate under agent iteration; require well-formed, explained directives and flag unused ones. `//nolint:<linter> // reason` is the only accepted form. |
+| `nilerr` | Standard, Strict | Catches returning `nil` immediately after checking a non-nil error, a mechanical approximation of the S38-class "infra error → empty success" bug (still not a complete defense; tests/review required). |
+| `thelper` | Standard, Strict | Test helpers without `t.Helper()` obscure failure locations; low-noise test quality baseline. |
+| `tparallel` | Standard, Strict | Prevents misuse of `t.Parallel()` and shared test state bugs in test suites with concurrency. |
+| `fatcontext` | Standard, Strict | Catches context accumulation in loops/structs that leaks cancellations and timers. |
+| `noctx` | Strict | Outbound HTTP must carry the caller's context; aligns with the context-propagation rule. |
+| `nilnil` | Strict | Flags ambiguous `(nil, nil)` returns that invite caller nil dereferences; complements typed errors. Some optional APIs may need narrow review/exception. |
+| `unconvert` | Standard, Strict | Catches redundant conversions and discourages conversion laundering; low noise. |

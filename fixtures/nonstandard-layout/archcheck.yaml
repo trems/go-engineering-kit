@@ -1,0 +1,66 @@
+# archcheck configuration for the nonstandard-layout fixture.
+# This module has NO internal/domain or internal/storage: the domain lives
+# in pkg/core, the persistence adapter in adapters/pg, the wire layer in
+# api/http. The globs below prove archcheck works on arbitrary layouts.
+version: 1
+exclude_generated: true
+exclude_paths: []
+protected_packages:
+  - "**/pkg/core"
+  - "**/pkg/core/**"
+ctorbypass:
+  enabled: true
+  constructor_prefixes: ["New", "Parse"]
+  allow_in_external_tests: false
+  ignore_types: []
+crossconv:
+  enabled: true
+  allow_to_basic: false
+  ignore_types: []
+domainfields:
+  enabled: true
+  dto_marker: "archcheck:dto"
+  require_dto_reason: true
+  ignore_types: []
+boundaries:
+  - name: "core-no-adapters"
+    from:
+      - "**/pkg/core"
+      - "**/pkg/core/**"
+    deny_imports:
+      - "database/sql"
+      - "net/http"
+      - "os/exec"
+      - "encoding/json"
+      - "**/adapters"
+      - "**/adapters/**"
+      - "**/api"
+      - "**/api/**"
+      - "**/cmd"
+      - "**/cmd/**"
+    allow_imports: []
+    reason: "pkg/core is the domain of this module and must not know about adapters or the wire"
+  - name: "pg-no-http"
+    from:
+      - "**/adapters"
+      - "**/adapters/**"
+    deny_imports:
+      - "net/http"
+      - "**/api"
+      - "**/api/**"
+      - "**/cmd"
+      - "**/cmd/**"
+    allow_imports: []
+    reason: "persistence adapters must not know about the wire layer"
+  - name: "api-no-persistence"
+    from:
+      - "**/api"
+      - "**/api/**"
+    deny_imports:
+      - "database/sql"
+      - "**/adapters"
+      - "**/adapters/**"
+      - "**/cmd"
+      - "**/cmd/**"
+    allow_imports: []
+    reason: "the API layer talks to core services, never to persistence"

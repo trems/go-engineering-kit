@@ -1,0 +1,82 @@
+# golangci-lint 2.16.0 configuration (schema version "2").
+# MINIMAL enforcement profile: standard linters plus errorlint and nolintlint.
+# Low noise, fast adoption (day-1 brownfield, small tools, CLIs).
+#
+# Verify:
+#   golangci-lint config verify -c profiles/minimal/.golangci.yml
+# Run from the repo root:
+#   golangci-lint run -c /path/to/profiles/minimal/.golangci.yml ./...
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  relative-path-mode: gomod
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - errorlint
+    - nolintlint
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+      # Do not enable the blind std-error-handling exclusion preset: it hides
+      # ignored Close/Remove/Sync errors. Only program output is excluded.
+      exclude-functions:
+        - fmt.Print
+        - fmt.Printf
+        - fmt.Println
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comment: documentation is reviewed, not gated
+        - -ST1020 # comment on exported function
+        - -ST1021 # comment on exported type
+        - -ST1022 # comment on exported var
+
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: true
+      comparison: true
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+  exclusions:
+    generated: strict
+    # No presets (std-error-handling would exempt every ignored Close() error
+    # and fmt.Print* from errcheck; comments/legacy hide real signals).
+    rules:
+      # Test helpers legitimately ignore cleanup errors and compare errors
+      # loosely. Keep nolintlint active on tests.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - errorlint
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Keep every finding: two linters reporting on one line are two signals.
+  uniq-by-line: false
+
+output:
+  formats:
+    text:
+      path: stdout
+      print-linter-name: true
+      print-issued-lines: true
+      colors: false
+  sort-order:
+    - linter
+    - file

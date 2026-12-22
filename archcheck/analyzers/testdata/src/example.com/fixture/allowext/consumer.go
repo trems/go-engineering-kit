@@ -1,0 +1,3 @@
+package allowext
+
+func Consumer() {}

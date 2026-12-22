@@ -1,0 +1,22 @@
+version: 1
+exclude_generated: true
+exclude_paths:
+  - "**/excluded/**"
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  constructor_prefixes: ["New", "Parse"]
+  allow_in_external_tests: false
+  ignore_types: []
+crossconv:
+  enabled: true
+  allow_to_basic: true
+  ignore_types: []
+domainfields:
+  enabled: true
+  dto_marker: "archcheck:dto"
+  require_dto_reason: true
+  ignore_types: []
+boundaries: []

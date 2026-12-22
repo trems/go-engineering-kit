@@ -1,0 +1,273 @@
+# GitLab CI example for go-engineering-kit.
+#
+# STATUS: EXAMPLE YAML, syntax-validated and schema-checked (all script items
+# are plain strings, every visible job defines `script:`), but NOT executed
+# against a live GitLab instance. Adapt runner tags, image, tool install, and
+# rules to your platform.
+#
+# Enforcement modes (set KIT_MODE below):
+#   - "brownfield" (default): MRs run incremental changed-code checks only
+#     (`mr-incremental`), unit+race tests (`mr-test-race`), and gate-integrity
+#     review (`gate-integrity`). Default branch runs tests + report-only audit.
+#     Existing legacy debt never blocks clean MRs.
+#   - "greenfield": MRs additionally run full-repo validation (`mr-verify`) and
+#     default branch runs full blocking `verify`.
+#
+# Assumptions (adjust to your repo):
+#   - `scripts/kit-check.sh`, `scripts/check-changes.sh`, and
+#     `scripts/check-gate-integrity.sh` are committed at repo root.
+#   - `archcheck/` is vendored under `tools/archcheck/` (own go.mod) or the
+#     kit checkout itself (override ARCHCHECK_DIR).
+#   - The runner image has Go 1.27.x and Git. golangci-lint is pinned below.
+#   - CODEOWNERS assigns enforcement files to maintainers (see README.md).
+
+stages:
+  - prepare
+  - fast
+  - validate
+  - review
+
+variables:
+  # Switch to "greenfield" once the repository is clean under the full profile.
+  KIT_MODE: "brownfield"
+  # Pin image digest/tag in real use. Match the kit's verified toolchain.
+  GO_IMAGE: "golang:1.27.4-bookworm"
+  GOLANGCI_LINT_VERSION: "v2.16.0"
+  ARCHCHECK_DIR: "archcheck"
+  # Put caches inside the project dir so they can be cached by GitLab.
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
+  GOLANGCI_LINT_CACHE: "$CI_PROJECT_DIR/.cache/golangci-lint"
+  # Full history for MR jobs so CI_MERGE_REQUEST_DIFF_BASE_SHA / merge-base exist.
+  GIT_DEPTH: "0"
+
+# Reusable cache: Go module/build caches plus golangci-lint analysis cache.
+.go-cache:
+  cache:
+    # At least one listed file must exist or GitLab falls back to the default
+    # cache key (shared across branches); adjust paths to your module layout.
+    key:
+      files:
+        - go.sum
+        - archcheck/go.sum
+        - tools/archcheck/go.sum
+    paths:
+      - .cache/go-build/
+      - .cache/go-mod/
+      - .cache/golangci-lint/
+
+# Reusable tool setup: use prebuilt bin/ tools from prepare-tools when present.
+# Note: script entries containing ": " MUST be quoted or block scalars in YAML
+# so GitLab parses them as strings rather than mappings.
+.kit-tools:
+  before_script:
+    - 'test -x bin/golangci-lint || { echo "missing bin/golangci-lint from prepare-tools" >&2; exit 1; }'
+    - 'export PATH="$CI_PROJECT_DIR/bin:$PATH"'
+    - 'golangci-lint version'
+    - 'test -x bin/archcheck || echo "warning: bin/archcheck not built; architecture checks rely on dependency tests" >&2'
+    - 'git config --global --add safe.directory "$CI_PROJECT_DIR"'
+
+# Build pinned tools once per pipeline; downstream jobs consume bin/ artifact.
+prepare-tools:
+  stage: prepare
+  image: $GO_IMAGE
+  extends: .go-cache
+  script:
+    - 'mkdir -p bin .cache/go-build .cache/go-mod .cache/golangci-lint'
+    - |
+      WANT_VERSION="${GOLANGCI_LINT_VERSION#v}"
+      HAVE_VERSION="$(golangci-lint --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -1 || true)"
+      if [ "$HAVE_VERSION" != "$WANT_VERSION" ]; then
+        GOBIN="$CI_PROJECT_DIR/bin" go install \
+          "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+      else
+        ln -sf "$(command -v golangci-lint)" bin/golangci-lint
+      fi
+    - |
+      if [ -d "${ARCHCHECK_DIR}" ]; then
+        (cd "${ARCHCHECK_DIR}" && go build -o "$CI_PROJECT_DIR/bin/archcheck" ./cmd/archcheck)
+      else
+        echo "archcheck directory '${ARCHCHECK_DIR}' not found; architecture checks will rely on dependency tests" >&2
+      fi
+    - 'bin/golangci-lint config verify -c .golangci.yml'
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - bin/
+
+# -----------------------------------------------------------------------------
+# MR FAST: incremental checks on changed/new code ONLY (brownfield-safe).
+# Never runs full-repo linting here so historical debt does not block clean MRs.
+# -----------------------------------------------------------------------------
+mr-incremental:
+  stage: fast
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0" # never shallow on incremental jobs: merge-base must exist
+  script:
+    - |
+      set -eu
+      # Resolve review base: prefer GitLab's recorded MR diff base, then target branch.
+      BASE_REV="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_REV" ] && [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+        git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+        BASE_REV="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      fi
+      if [ -z "$BASE_REV" ]; then
+        echo "ERROR: no base revision (CI_MERGE_REQUEST_DIFF_BASE_SHA / target branch missing)" >&2
+        exit 1
+      fi
+      # Fail closed if the base commit is absent (e.g. shallow clone or fetch miss).
+      if ! git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null; then
+        echo "ERROR: base revision '${BASE_REV}' is not present locally (shallow clone?)" >&2
+        echo "       ensure GIT_DEPTH: 0 or fetch the base explicitly; refusing to skip checks" >&2
+        exit 1
+      fi
+      MERGE_BASE="$(git merge-base HEAD "$BASE_REV")" || {
+        echo "ERROR: cannot compute merge-base between HEAD and '${BASE_REV}'" >&2
+        exit 1
+      }
+      test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
+      echo "Incremental base: $BASE_REV -> merge-base $MERGE_BASE"
+      # Incremental gate: golangci-lint --new-from-rev + archcheck on changed files
+      # and new packages; fails closed on missing base.
+      scripts/check-changes.sh --base "$MERGE_BASE"
+
+# Optional stricter MR mode: whole modified files instead of changed lines.
+# Enable per-team or per-protected-path via repository variable KIT_WHOLE_FILES=1.
+mr-incremental-whole-files:
+  stage: fast
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $KIT_WHOLE_FILES == "1"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - |
+      set -eu
+      BASE_REV="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_REV" ] && [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+        git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+        BASE_REV="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      fi
+      [ -n "$BASE_REV" ] || { echo "ERROR: no base revision available" >&2; exit 1; }
+      git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null || { echo "ERROR: base revision ${BASE_REV} missing" >&2; exit 1; }
+      MERGE_BASE="$(git merge-base HEAD "$BASE_REV")" || { echo "ERROR: merge-base failed" >&2; exit 1; }
+      test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
+      scripts/check-changes.sh --base "$MERGE_BASE" --whole-files
+
+# -----------------------------------------------------------------------------
+# MR TESTS (brownfield + greenfield): compile, vet, unit + race tests.
+# Does not fail on historical linter findings in untouched files.
+# -----------------------------------------------------------------------------
+mr-test-race:
+  stage: validate
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $KIT_MODE == "brownfield"'
+  script:
+    - 'scripts/kit-check.sh test-race'
+
+# -----------------------------------------------------------------------------
+# MR FULL VALIDATION (greenfield only): full lint profile, architecture, race.
+# Set KIT_MODE: "greenfield" once legacy debt is burned down.
+# -----------------------------------------------------------------------------
+mr-verify:
+  stage: validate
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $KIT_MODE == "greenfield"'
+  script:
+    - 'scripts/kit-check.sh check'
+    - 'scripts/kit-check.sh check-architecture'
+    - 'scripts/kit-check.sh test-race'
+
+# -----------------------------------------------------------------------------
+# DEFAULT BRANCH VALIDATION:
+#   - greenfield: full blocking verify + report-only audit
+#   - brownfield: race tests + non-blocking debt audit report
+# -----------------------------------------------------------------------------
+default-branch-verify:
+  stage: validate
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - |
+      set -eu
+      if [ "${KIT_MODE:-brownfield}" = "greenfield" ]; then
+        scripts/kit-check.sh verify
+      else
+        scripts/kit-check.sh test-race
+      fi
+    - 'scripts/kit-check.sh audit --report-only'
+
+# -----------------------------------------------------------------------------
+# ENFORCEMENT-RULE-CHANGE REVIEW GATE
+# Flags added suppressions, // archcheck:dto, t.Skip, exclusions, or edits to
+# .golangci.yml, archcheck.yaml, AGENTS.md, docs/project-specific-rules.md, ci/,
+# and enforcement scripts. --strict turns warnings into a failing exit code.
+# Pair with CODEOWNERS + MR approval rules (see README.md).
+# -----------------------------------------------------------------------------
+gate-integrity:
+  stage: review
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - |
+      set -eu
+      BASE_REV="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      if [ -z "$BASE_REV" ] && [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+        git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+        BASE_REV="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      fi
+      [ -n "$BASE_REV" ] || { echo "ERROR: no base revision available" >&2; exit 1; }
+      git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null || { echo "ERROR: base revision ${BASE_REV} missing (shallow clone?)" >&2; exit 1; }
+      MERGE_BASE="$(git merge-base HEAD "$BASE_REV")" || { echo "ERROR: merge-base failed" >&2; exit 1; }
+      test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
+      scripts/check-gate-integrity.sh --base "$MERGE_BASE" --strict
+
+# -----------------------------------------------------------------------------
+# SCHEDULED / MANUAL HEALTH: debt trend, optional nilaway audit (non-blocking).
+# -----------------------------------------------------------------------------
+weekly-audit:
+  stage: review
+  image: $GO_IMAGE
+  extends:
+    - .go-cache
+    - .kit-tools
+  needs: ["prepare-tools"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_AUDIT == "1"'
+  script:
+    - 'scripts/kit-check.sh audit --report-only'

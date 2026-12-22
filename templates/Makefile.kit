@@ -1,0 +1,141 @@
+# Makefile.kit — includeable command interface for go-engineering-kit.
+#
+# Usage in your repo's Makefile (or as the whole Makefile):
+#
+#   include Makefile.kit
+#
+# This fragment is additive: it does not define `all` or alter existing targets.
+# Do not define the same target names yourself. Every target delegates to
+# scripts/kit-check.sh when present and executable, and falls back to plain Go
+# tooling otherwise. Every fallback recipe runs under `set -eu` so intermediate
+# failures are never swallowed. Override variables on the command line or `?=`.
+#
+#   make check-fast
+#   make check
+#   make check-architecture
+#   make check-changes KIT_BASE=origin/main
+#   make audit KIT_AUDIT_ARGS=--report-only
+#   make test
+#   make test-race
+#   make verify
+
+SHELL := /bin/sh
+
+KIT_SCRIPTS           ?= scripts
+KIT_GOLANGCI_CONFIG   ?= .golangci.yml
+KIT_ARCHCHECK_CONFIG  ?= archcheck.yaml
+KIT_BASE              ?= origin/main
+KIT_CHANGES_ARGS      ?=
+KIT_AUDIT_ARGS        ?=
+GO                    ?= go
+GOLANGCI_LINT         ?= golangci-lint
+ARCHCHECK             ?= archcheck
+
+KIT_CHECK_SH := $(KIT_SCRIPTS)/kit-check.sh
+
+.PHONY: kit-require-go check-fast check check-architecture check-changes audit test test-race verify
+
+kit-require-go:
+	@command -v "$(GO)" >/dev/null 2>&1 || { echo "error: go toolchain not found" >&2; exit 1; }
+
+check-fast: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" check-fast; \
+	else \
+		echo ">> gofmt + go vet + golangci-lint (kit fallback)"; \
+		files="$$(gofmt -l .)"; \
+		if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi; \
+		"$(GO)" vet ./...; \
+		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
+			"$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" ./...; \
+		else \
+			echo "warning: no $(KIT_GOLANGCI_CONFIG); skipping golangci-lint" >&2; \
+		fi; \
+	fi
+
+check: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" check; \
+	else \
+		echo ">> gofmt + go vet + golangci-lint + unit tests (kit fallback)"; \
+		files="$$(gofmt -l .)"; \
+		if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi; \
+		"$(GO)" vet ./...; \
+		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
+			"$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" ./...; \
+		else \
+			echo "warning: no $(KIT_GOLANGCI_CONFIG); skipping golangci-lint" >&2; \
+		fi; \
+		"$(GO)" test ./...; \
+	fi
+
+check-architecture: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" check-architecture; \
+	else \
+		echo ">> archcheck + package dependency tests (kit fallback)"; \
+		if [ -f "$(KIT_ARCHCHECK_CONFIG)" ]; then \
+			if command -v "$(ARCHCHECK)" >/dev/null 2>&1 || [ -x "$(ARCHCHECK)" ]; then \
+				"$(ARCHCHECK)" -config "$(KIT_ARCHCHECK_CONFIG)" ./...; \
+			else \
+				echo "error: $(KIT_ARCHCHECK_CONFIG) present but archcheck is not installed;" >&2; \
+				echo "       install it or run: go test -run TestArchitectureInternalPackageDependencies ./..." >&2; \
+				exit 1; \
+			fi; \
+		fi; \
+		"$(GO)" test -run 'TestArchitectureInternalPackageDependencies|Test.*Arch|TestPackageDependencies|TestEveryInternalPackage' ./...; \
+	fi
+
+check-changes: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_SCRIPTS)/check-changes.sh" ]; then \
+		"$(KIT_SCRIPTS)/check-changes.sh" --base "$(KIT_BASE)" $(KIT_CHANGES_ARGS); \
+	elif [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" check-changes --base "$(KIT_BASE)" $(KIT_CHANGES_ARGS); \
+	else \
+		echo "error: $(KIT_SCRIPTS)/check-changes.sh is required for incremental checks" >&2; \
+		exit 1; \
+	fi
+
+audit: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" audit $(KIT_AUDIT_ARGS); \
+	else \
+		echo ">> audit fallback: full golangci-lint + go vet + tests"; \
+		"$(GO)" vet ./...; \
+		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
+			"$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" ./...; \
+		fi; \
+		"$(GO)" test ./...; \
+	fi
+
+test: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" test; \
+	else \
+		"$(GO)" test ./...; \
+	fi
+
+test-race: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" test-race; \
+	else \
+		"$(GO)" test -race ./...; \
+	fi
+
+verify: kit-require-go
+	@set -eu; \
+	if [ -x "$(KIT_CHECK_SH)" ]; then \
+		"$(KIT_CHECK_SH)" verify; \
+	else \
+		echo ">> verify fallback: check + architecture + race tests"; \
+		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" check; \
+		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" check-architecture; \
+		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" test-race; \
+	fi

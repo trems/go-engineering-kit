@@ -1,0 +1,195 @@
+#!/bin/sh
+# test_gate_integrity.sh - validates check-gate-integrity.sh against real
+# git diffs: gate-file edits, suppressions, skips, weakening — and clean
+# changes producing zero warnings.
+set -u
+
+TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
+. "$TESTS_DIR/lib.sh"
+
+command -v git >/dev/null 2>&1 || { echo "git not found" >&2; exit 1; }
+SCRIPT="$KIT_ROOT/scripts/check-gate-integrity.sh"
+
+WORK=$(tmpdir)
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=t@t
+
+# Baseline repo with a couple of ordinary files.
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts" "$REPO/.github/workflows"
+cd "$REPO" || exit 1
+git init -q .
+cat >main.go <<'EOF'
+package main
+
+func main() {}
+EOF
+printf 'version: "2"\nlinters:\n  enable:\n    - errcheck\n' >.golangci.yml
+printf 'stage: test\n' >.gitlab-ci.yml
+git add -A
+git commit -qm baseline
+
+revert() {
+	cd "$REPO" || exit 1
+	git checkout -q -- .
+	git clean -qfd
+	cd "$WORK" || exit 1
+}
+
+# --- clean change ------------------------------------------------------------
+
+t "clean normal change produces 0 warnings"
+cd "$REPO" || exit 1
+printf '\nfunc helper() int { return 1 }\n' >>main.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_rc "advisory exit 0" 0 "$rc"
+assert_contains "no findings reported" "No gate-weakening" "$out"
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --fail-on-findings
+assert_rc "clean change exits 0 even with --fail-on-findings" 0 "$rc"
+revert
+
+# --- gate file modification ---------------------------------------------------
+
+t "editing .golangci.yml is a high-risk gate change"
+cd "$REPO" || exit 1
+printf '\n  exclude-dirs:\n    - legacy\n' >>.golangci.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "golangci config flagged" "GATE-CONFIG" "$out"
+assert_contains "exclusion rule flagged" "EXCLUSION-RULE" "$out"
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --fail-on-findings
+assert_rc "--fail-on-findings exits 1" 1 "$rc"
+revert
+
+t "disabling an analyzer is flagged"
+cd "$REPO" || exit 1
+printf '\n  mylinter:\n    enabled: false\n' >>.golangci.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "enabled:false flagged" "ANALYZER-DISABLED" "$out"
+revert
+
+t "editing archcheck.yaml is a high-risk gate change"
+cd "$REPO" || exit 1
+printf 'allow_to_basic: true\n' >archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "archcheck config flagged" "GATE-CONFIG" "$out"
+assert_contains "allow_to_basic flagged" "CROSSCONV-WEAKEN" "$out"
+revert
+
+t "editing CI pipeline is a high-risk gate change"
+cd "$REPO" || exit 1
+printf '\nallow_failure: true\n' >>.gitlab-ci.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "gitlab-ci flagged" "GATE-FILE" "$out"
+revert
+
+t "editing *_dep_test.go is a high-risk gate change"
+cd "$REPO" || exit 1
+printf '\nfunc TestDisabled(t *testing.T) {}\n' >arch_dep_test.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "dep test flagged" "GATE-FILE" "$out"
+revert
+
+t "editing AGENTS.md is a high-risk gate change"
+cd "$REPO" || exit 1
+printf '\nrelaxed rules\n' >>AGENTS.md
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "AGENTS.md flagged" "GATE-FILE" "$out"
+revert
+
+t "editing ci/github/go-quality.yml is a high-risk gate change"
+cd "$REPO" || exit 1
+mkdir -p ci/github
+printf 'on: push\n' >ci/github/go-quality.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "ci/ workflow flagged" "GATE-FILE" "$out"
+revert
+
+t "editing docs/project-specific-rules.md is a high-risk gate change"
+cd "$REPO" || exit 1
+mkdir -p docs
+printf '\nweakened\n' >>docs/project-specific-rules.md
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "project-specific-rules flagged" "GATE-FILE" "$out"
+revert
+
+t "renaming a file INTO a gate filename is flagged"
+cd "$REPO" || exit 1
+printf 'allow_to_basic: false\n' >renamed-later.yaml
+git add -A
+git commit -qm "innocent file"
+git mv renamed-later.yaml archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "rename destination flagged" "GATE-CONFIG" "$out"
+cd "$REPO" || exit 1
+git reset -q --hard HEAD~1
+cd "$WORK" || exit 1
+
+t "--staged-only ignores untracked files"
+cd "$REPO" || exit 1
+printf 'allow_to_basic: true\n' >archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --staged-only
+assert_contains "staged-only: untracked gate file not flagged" "No gate-weakening" "$out"
+revert
+
+# --- added suppression lines ---------------------------------------------------
+
+t "bare //nolint is flagged"
+cd "$REPO" || exit 1
+printf 'package main\n\nvar x = 1 //nolint\n' >extra.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "bare nolint flagged" "BARE-NOLINT" "$out"
+revert
+
+t "t.Skip in tests is flagged"
+cd "$REPO" || exit 1
+printf 'package main\n\nimport "testing"\n\nfunc TestX(t *testing.T) {\n\tt.Skip("later")\n}\n' >x_test.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "t.Skip flagged" "TEST-SKIP" "$out"
+revert
+
+t "bare archcheck:dto marker is flagged"
+cd "$REPO" || exit 1
+printf 'package main\n\ntype T struct {\n\t// archcheck:dto\n\tField string\n}\n' >dto.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "dto marker flagged" "DTO-MARKER" "$out"
+revert
+
+t "map[string]any in domain package is flagged"
+cd "$REPO" || exit 1
+mkdir -p internal/domain
+printf 'package domain\n\nfunc dump(o any) map[string]any { return map[string]any{"k": o} }\n' >internal/domain/dump.go
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "map[string]any in domain flagged" "MAP-ANY-DOMAIN" "$out"
+revert
+
+# --- --base mode ----------------------------------------------------------------
+
+t "--base mode inspects committed history"
+cd "$REPO" || exit 1
+printf '\nvar y = 2 //nolint\n' >flagged.go
+git add -A
+git commit -qm "add suppression"
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --base "HEAD~1"
+assert_contains "base mode finds suppression" "BARE-NOLINT" "$out"
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --base "HEAD"
+assert_contains "base mode at HEAD sees nothing" "No gate-weakening" "$out"
+
+summary "gate-integrity"

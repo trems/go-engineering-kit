@@ -1,0 +1,30 @@
+# golangci-lint config shipped with the nonstandard-layout fixture.
+# It proves the kit works on arbitrary layouts: depguard enforces the
+# dependency rule for pkg/core even though there is no internal/ directory.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        core-is-independent:
+          files:
+            - "**/pkg/core/**"
+            - "$example.com/fixtures/nonstandard-layout/pkg/core"
+          deny:
+            - pkg: "example.com/fixtures/nonstandard-layout/adapters"
+              desc: "pkg/core must not depend on persistence adapters"
+            - pkg: "example.com/fixtures/nonstandard-layout/api"
+              desc: "pkg/core must not depend on the HTTP layer"
+            - pkg: "net/http"
+              desc: "pkg/core must stay wire-agnostic"
+            - pkg: "database/sql"
+              desc: "pkg/core must stay storage-agnostic"

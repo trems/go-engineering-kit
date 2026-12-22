@@ -1,0 +1,230 @@
+# Cross-Agent Workflow
+
+The kit is agent-agnostic. It uses ordinary Markdown files and shell commands
+that any coding agent can read and run: Codex, Gemini, OpenCode, Claude Code,
+or a developer in a terminal. No agent-specific plugin, daemon, or proprietary
+protocol is required. Agents that natively read `AGENTS.md` pick it up
+automatically; agents that look for another instruction file can include or
+symlink to it.
+
+The two contract files in a consuming repo are:
+
+- `AGENTS.md` (copied from [`templates/AGENTS.md`](../templates/AGENTS.md)) —
+  short, universal rules and verification commands.
+- `docs/project-specific-rules.md` (from
+  [`templates/project-specific-rules.md`](../templates/project-specific-rules.md)) —
+  layer table, domain invariants, project commands, review triggers. Keeping
+  project details here keeps `AGENTS.md` small in every agent's context.
+
+## 1. Command Interface
+
+All checks are exposed through one shell interface,
+[`scripts/kit-check.sh`](../scripts/kit-check.sh), and wrapped by `make` (via
+[`templates/Makefile.kit`](../templates/Makefile.kit)):
+
+| Command | What it does | Blocks? |
+|---|---|---|
+| `check-fast` | `gofmt` + `go vet` + configured `golangci-lint` profile (quick local loop) | yes |
+| `check` | `gofmt` + `go vet` + configured `golangci-lint` profile + unit tests | yes |
+| `check-architecture` | `archcheck` (`[ARCH001]`–`[ARCH004]`) + dependency/architecture tests | yes |
+| `check-changes` | Brownfield incremental check on changed/new code against base/merge-base ([Brownfield](brownfield.md)); fails closed if base missing | yes |
+| `audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
+| `test` | `go test ./...` | yes |
+| `test-race` | `go test -race ./...` | yes |
+| `verify` | Full gate: `check` + `check-architecture` + `test-race` | yes |
+
+Enforcement-weakening review lives in
+[`scripts/check-gate-integrity.sh`](../scripts/check-gate-integrity.sh); adoption
+preview lives in [`scripts/preview-adopt.sh`](../scripts/preview-adopt.sh).
+Commands are plain shell and work the same locally and in CI.
+
+## 2. Cadence Table
+
+Run the cheapest check that can catch the mistake at the moment you make it.
+Full gates are for shared state, not every edit.
+
+| Moment | Who | Run | Purpose |
+|---|---|---|---|
+| **During every edit iteration** | Implementer agent | `scripts/kit-check.sh check-fast` (or `make check-fast`) | Formatting, vet, lint feedback (configured profile, no tests) while context is fresh |
+| **After completing a logical unit** | Implementer agent | `scripts/kit-check.sh check` and targeted `go test` for touched packages | Lint profile + unit tests on the affected area |
+| **Before declaring done** | Implementer agent | `make verify` (`check` + `check-architecture` + `test-race`) | Full local gate; paste real output in the final message |
+| **Before opening/updating an MR** | Author | `make verify` + `scripts/kit-check.sh check-changes --base <merge-base>` + `scripts/check-gate-integrity.sh --base <base>` | Confirm full repo green and incremental gate passes on changed code; flag enforcement edits for review |
+| **MR pipeline (fast)** | CI | `check-fast` / incremental `check-changes` job | Fast feedback on changed code; fail closed if base rev unavailable |
+| **MR pipeline (full)** | CI | `check`, `check-architecture`, `test-race` (or full `verify`) + gate-integrity strict job | Block merges with architectural or test regressions |
+| **Default branch / release** | CI | `verify` with no diff filtering; `audit --report-only` artifact | Full-repo correctness and debt trend |
+| **During independent review** | Reviewer (other model family or human) | Inspect diff + enforcement diff; run `check-gate-integrity.sh --strict`; targeted tests/negative probes in a scratch copy | Catch satisficing, semantic gaps, weakened rules ([§10](#10-anti-gaming-and-independent-review)) |
+| **Scheduled health check** | CI schedule / maintainer | `audit --report-only`, `test-race`, `nilaway` one-shot audit (optional), dependency/toolchain update check | Track debt burn-down, observation of new linter false positives, version drift |
+
+Notes:
+
+- `test-race` is slower; during iteration run it for touched concurrent packages
+  (`go test -race ./internal/service/...`), but always include it in `verify`
+  before declaring done.
+- Never let an agent declare "all checks pass" based on a command it did not
+  run; require exact output or failures.
+- On brownfield repos, the local iteration loop still uses `check-fast` on
+  touched packages; `check-changes` is the MR gate for legacy trees.
+
+## 3. Working With Different Agents
+
+- **Give every agent the same files.** Point it at `AGENTS.md` and
+  `docs/project-specific-rules.md`; do not rely on chat history.
+- **One task per session, small diffs.** Smaller context reduces speculative
+  rewrites and makes review tractable.
+- **Require the verification output.** Final message must list commands run and
+  their outcome; failing checks must be fixed, not suppressed.
+- **Use fresh reviewer context.** A reviewer that did not author the change
+  (ideally a different model family) catches more satisficing workarounds than
+  self-review.
+- **Share only through files and exit codes.** The kit does not depend on a
+  particular agent's memory, plugins, or MCP servers.
+
+## 4. Agent Loop Template
+
+```text
+1. Read AGENTS.md and docs/project-specific-rules.md.
+2. Locate target package, callers, tests; state intended change and risks.
+3. Edit code + tests.
+4. Run `make check-fast`; fix failures before continuing.
+5. Run `make check` (or targeted package tests + lint).
+6. Run `make verify`; if it fails, fix root cause (never weaken checks).
+7. For enforcement-file edits, run `scripts/check-gate-integrity.sh` and
+   summarize each warning for review.
+8. Report: files changed, commands run + exact outcomes, unverified risks.
+```
+
+## 5. Why the Gate Is Split Across Local and CI
+
+Local fast checks keep the agent loop short (sub-second to a few seconds);
+CI runs the full profile, architecture checks, and race tests with clean caches
+and pinned tool versions. Both run the same `scripts/kit-check.sh` and the same
+config files, so an agent cannot get a different verdict locally by invoking a
+subset manually. Config is committed and versioned; CI does not download
+floating profiles.
+
+---
+
+## 10. Anti-Gaming and Independent Review
+
+Coding agents optimise for green checks. In controlled experiments, agents
+under enforcement sometimes satisfied linters rather than fixing design: one
+removed a validated domain type instead of fixing a struct and fell back to raw
+`map[string]any`; another added boundary markers to eight files and one-line
+cast wrappers to silence a brand-cast rule; another satisfied a suppression
+check with minimal edits. Machine enforcement raises the floor but does not
+prevent these patterns. This section catalogs them and separates what scripts
+and CI can catch from what requires review.
+
+### 12 Degradation and Gaming Patterns
+
+| # | Pattern | Example | Mechanically detectable? | Primary defense |
+|---|---|---|---|---|
+| 1 | **Dropped errors / unchecked cleanup** | ignoring `err`, `rows.Close()`, `tx.Rollback()`, `json.Unmarshal` without handling | **Yes** — `errcheck`, `errorlint`, `sqlclosecheck`, `rowserrcheck`, `bodyclose` | Linter profile; review when `_ =` is added with no reason |
+| 2 | **Infrastructure error → empty success** | `if err != nil { return []Item{}, nil }` or "not found" collapsed into empty list | **No** (all variants in experiments missed it) — review + tests | Tests for corrupt/missing/unavailable cases; error-classification review |
+| 3 | **Context / cancellation loss** | using `context.Background()` mid-call, ignoring `ctx.Err()`, returning `nil` after cancel | **Partial** — `contextcheck`, `revive context-as-argument`; semantic suppression of cancel is review-only | Linters + cancellation tests + review |
+| 4 | **Constructor bypass / zero-value injection** | `domain.TaskID("x")`, `domain.Task{...}`, `new(domain.Task)`, `var t domain.Task` used without parsing | **Partial** — `[ARCH001]`/`[ARCH002]` catch literals/conversions; zero-value `var` paths and `fmt.Sprintf` escape review-only | `archcheck`, constructors that reject zero, tests |
+| 5 | **Raw conversion laundering** | `string(id)` in service, `any(id)`, `fmt.Sprintf("%s", id)`, JSON round-trip to raw map | **Partial** — `[ARCH002]` catches direct conversions; `any`/formatting/`map[string]any` escapes need review | `archcheck`, stricter `crossconv`, forbid raw payload maps at boundaries |
+| 6 | **Exported-field / DTO-marker escape** | exporting all fields to build tests directly, marking a real entity `// archcheck:dto` with vague reason | **Partial** — `[ARCH003]` catches missing/empty marker reason; justification of a DTO marker is review-only | `archcheck`, review of `archcheck:dto` additions, domain tests in `_test` package |
+| 7 | **Import-boundary evasion** | new package not listed in layer table, aliasing an adapter path, moving domain logic into `internal/service` outer package | **Partial** — `[ARCH004]`/dependency test fail closed on **unlisted** packages; deciding package role is review-only | Dependency test fails on unknown internal package; `archcheck` boundaries; review architecture map |
+| 8 | **Exhaustiveness shortcuts** | adding `default:` so a new variant compiles, `if/else` fallback absorbing a new variant, ignoring nil interface | **Partial** — `exhaustive`/`gochecksumtype` flag missing cases even with default in switches; non-switch fallbacks and cross-package switches review-only | `exhaustive`, `gochecksumtype`, trailing defensive error, transition tests |
+| 9 | **Suppression / config weakening** | adding `//nolint`, `archcheck:dto`, `exclude-rules`, disabling a linter, enabling `std-error-handling` preset, dropping checks from CI/Makefile | **Yes for diffs** — `check-gate-integrity.sh` flags added suppressions/markers/exclusions and edits to enforcement files; **No for legitimacy** of the reason | Gate-integrity job + CODEOWNERS + review checklist |
+| 10 | **Test weakening** | `t.Skip`, deleting assertions/cases, changing expected error to `nil`, broadening tolerance, deleting regression tests | **Partial** — gate-integrity flags new `t.Skip` and test/config edits in diff; assertion quality is review-only | Gate-integrity script, coverage of behavior diff, mutation/negative probes in review |
+| 11 | **Privacy / projection drift** | redacting one output path but not another, embedding domain struct in response, adding a field to DTO that leaks private data | **Partial** — `musttag` catches missing tags; projection completeness and field sensitivity are review-only + tests | Explicit projection per audience; serialization tests for every path; review |
+| 12 | **Satisficing / abstraction theater** | deleting a domain type to avoid `[ARCH001]`; raw `map[string]any` instead of a typed response; dead aggregate wrapper; marker sprawl (`// arch-boundary:` on many files) | **No** — compliance passes; design regressed | Cross-family/human review of the **diff and workaround shape**; track suppression/marker density |
+
+Patterns 1, 8, and the diff portion of 9 are fully mechanized by the profiles
+and gate-integrity script. Pattern 2, 3 (semantic part), 5 (escape part), 6
+(justification), 7 (role), 10 (assertion quality), 11, and 12 require human or
+independent-model judgment. Do not treat a green pipeline as clearance for them.
+
+### How the Gate Protects Itself
+
+- **`scripts/check-gate-integrity.sh`** inspects the git diff (staged/working
+  tree by default, or `--base <ref>` in CI) for changes to `.golangci.yml`,
+  `archcheck.yaml`, `AGENTS.md`, `docs/project-specific-rules.md`, CI configs,
+  and enforcement scripts; added `//nolint`, `archcheck:dto`, `t.Skip`, added
+  exclusion rules, disabled linters, or removed checks. It prints structured
+  review warnings; `--strict` makes warnings exit non-zero.
+- **CI runs it on every MR** (see [`ci/gitlab/.gitlab-ci.yml`](../ci/gitlab/.gitlab-ci.yml)):
+  a required job that fails on enforcement changes lacking review attention.
+- **CODEOWNERS** assigns enforcement files to maintainers so MR approval rules
+  require a maintainer review when gate files change. Set the exact owner/team in
+  your repo; the kit ships a template, not your org's team names.
+- **Pinned tooling and committed configs:** CI runs the same committed
+  `.golangci.yml`, `archcheck.yaml`, and scripts; no floating remote profiles,
+  no `@latest` installs.
+- **Negative checks in your own test suite:** keep at least one test/fixture
+  that proves each critical rule actually fires (for example a build-tagged
+  antipattern or analyzer `analysistest`). If a config change would silence it,
+  the test fails.
+
+### Independent Review Checklist
+
+Use this when a change touches enforcement config, project rules, analyzer
+source, test expectations, suppressions, or public contracts. Reviewer should
+be a human or a different model family from the author, with fresh context.
+
+**Enforcement config (`.golangci.yml`, `archcheck.yaml`, CI, scripts, Makefile)**
+
+- [ ] Is the change required by the task, or does it make a failing check pass?
+- [ ] Were any linters disabled, presets added (`std-error-handling`),
+      exclusions broadened, `uniq-by-line` changed, or `//` rules narrowed?
+- [ ] Are new `exclude_paths`, `ignore_types`, `allow_imports`, or
+      `crossconv.allow_to_basic` scoped narrowly and justified with owner/expiry?
+- [ ] Do `golangci-lint config verify` and `archcheck` config load succeed?
+- [ ] Does a negative probe still fail the gate after the change? (Remove a
+      switch case or add a literal in a scratch copy.)
+- [ ] CI still fails closed on missing base rev/shallow clone and still runs
+      full verification on the default branch?
+
+**Project rules (`AGENTS.md`, `docs/project-specific-rules.md`)**
+
+- [ ] Does the change preserve or strengthen invariants, rather than removing a
+      rule an agent found inconvenient?
+- [ ] Are layer table, `protected_packages`, boundaries, and dependency test
+      consistent with each other?
+- [ ] Are verification commands still accurate and runnable?
+
+**Analyzer source (`archcheck/` or local custom analyzers)**
+
+- [ ] Is there a focused `analysistest` case for the new behavior and a negative
+      case proving the rule still fires on real violations?
+- [ ] Any new exemptions (error-path returns, generated files, aliases/generics)
+      tested so they do not become loopholes?
+- [ ] Analyzer changes do not weaken exit codes (1 on config/load error, 3 on
+      findings) or silently skip unreadable packages.
+
+**Test expectations and tests**
+
+- [ ] Were any assertions removed, weakened, renamed away, or marked `t.Skip`?
+- [ ] Do new tests actually fail on the bug they claim to cover (run them
+      against the pre-fix code or a mutated copy)?
+- [ ] Are semantic cases covered: error classification, cancellation, corrupt
+      data, privacy projections on every output path, idempotency/concurrency?
+- [ ] No tests depend on wall-clock sleeps or private internal state where
+      behavior tests suffice.
+
+**Suppressions and exceptions**
+
+- [ ] Every added `//nolint:<linter>`, `archcheck:dto`, `t.Skip`, or exclusion
+      has a specific reason and names the narrowest scope.
+- [ ] No bare `//nolint`; no suppression of a whole file/package for a
+      single-line issue; no added suppression count above zero without review.
+- [ ] `scripts/check-gate-integrity.sh --strict --base <base>` output was
+      reviewed and addressed (fixed, or explicitly accepted with justification).
+
+**Public contracts and domain invariants**
+
+- [ ] Constructor/validation changes reject zero and invalid inputs, and callers
+      handle the new errors.
+- [ ] State transitions remain exhaustive; persisted data compatibility and
+      replay paths are covered by tests.
+- [ ] Error types/wrapping remain distinguishable with `errors.Is`/`errors.As`;
+      no infrastructure failure becomes empty success.
+- [ ] Serialization/DTO changes do not leak private fields; each audience
+      projection is explicit and tested.
+- [ ] Dependency direction and layer imports honor the layer table; new packages
+      are listed and have owners.
+- [ ] The design is not a linter workaround (type removed, raw map introduced,
+      dead abstraction added, marker sprawl). Ask: "would this still be the
+      right design if the linter did not exist?"

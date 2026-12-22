@@ -1,0 +1,174 @@
+# golangci-lint 2.16.0 configuration (schema version "2").
+# STANDARD enforcement profile: recommended default for new and brownfield Go
+# services and libraries. Correctness, error handling, exhaustiveness,
+# resource lifetime, architectural boundaries, and test hygiene.
+#
+# Verify:
+#   golangci-lint config verify -c profiles/standard/.golangci.yml
+# Run from the repo root:
+#   golangci-lint run -c /path/to/profiles/standard/.golangci.yml ./...
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  relative-path-mode: gomod
+
+linters:
+  default: none
+  enable:
+    # --- correctness / bug finding (standard set) ---
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    # --- error handling discipline ---
+    - errorlint
+    - nilerr
+    # --- exhaustiveness for enums and sealed sum types ---
+    - exhaustive
+    - gochecksumtype
+    # --- context and resource lifetime ---
+    - contextcheck
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - fatcontext
+    # --- domain-model / type discipline ---
+    - forcetypeassert
+    - unconvert
+    # --- architectural import boundary ---
+    - depguard
+    # --- test hygiene and suppressions ---
+    - thelper
+    - tparallel
+    - nolintlint
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+      # No std-error-handling preset: Close/Remove/Sync/Flock errors stay
+      # checked. Only program output writes are excluded.
+      exclude-functions:
+        - fmt.Print
+        - fmt.Printf
+        - fmt.Println
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+
+    govet:
+      enable:
+        - nilness
+        - unusedwrite
+
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comment: documentation is reviewed, not gated
+        - -ST1020 # comment on exported function
+        - -ST1021 # comment on exported type
+        - -ST1022 # comment on exported var
+
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: true
+      comparison: true
+
+    exhaustive:
+      # A default: branch must NOT hide a missing enum case.
+      default-signifies-exhaustive: false
+      # typeswitch is left to gochecksumtype (exhaustive would also demand
+      # pointer variants for value-receiver method sets).
+      check:
+        - switch
+        - mapliteral
+
+    gochecksumtype:
+      default-signifies-exhaustive: false
+      include-shared-interfaces: false
+
+    depguard:
+      rules:
+        # Example boundary for conventional domain packages. Adjust `files`
+        # for non-standard layouts (for example "**/pkg/core/{**/,}*.go" or
+        # "**/api/http/{**/,}*.go"), or use archcheck:domainboundary for
+        # glob-based same-module layering that depguard cannot express.
+        domain-no-infrastructure:
+          list-mode: lax
+          files:
+            - "**/domain/{**/,}*.go"
+          deny:
+            - pkg: "database/sql"
+              desc: "domain packages must not depend on database/sql; define a repository interface in domain and implement it in storage"
+            - pkg: "modernc.org/sqlite"
+              desc: "domain packages must not depend on a SQLite driver"
+            - pkg: "github.com/mattn/go-sqlite3"
+              desc: "domain packages must not depend on a SQLite driver"
+            - pkg: "os/exec"
+              desc: "domain packages must not spawn processes"
+            - pkg: "net/http"
+              desc: "domain packages must not depend on HTTP transport"
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    thelper:
+      test:
+        begin: true
+        first: true
+        name: true
+      benchmark:
+        begin: true
+        first: true
+        name: true
+      fuzz:
+        begin: true
+        first: true
+        name: true
+
+  exclusions:
+    generated: strict
+    # No presets: std-error-handling would exempt every ignored Close() error
+    # and fmt.Print* from errcheck; comments/legacy hide real signals.
+    rules:
+      # Tests legitimately ignore cleanup errors, use loose error comparisons,
+      # unchecked type assertions, and background contexts in helpers.
+      # Exhaustiveness, boundaries, resource leaks, thelper, tparallel and
+      # nolintlint remain active on tests.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - errorlint
+          - forcetypeassert
+          - contextcheck
+
+formatters:
+  enable:
+    - gofmt
+  settings:
+    gofmt:
+      simplify: true
+  exclusions:
+    generated: strict
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Keep every finding: two linters reporting on one line are two signals.
+  uniq-by-line: false
+
+output:
+  formats:
+    text:
+      path: stdout
+      print-linter-name: true
+      print-issued-lines: true
+      colors: false
+  sort-order:
+    - linter
+    - file

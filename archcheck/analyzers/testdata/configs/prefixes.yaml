@@ -1,0 +1,15 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  constructor_prefixes: ["New", "Parse", "Must"]
+  allow_in_external_tests: false
+  ignore_types: []
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []

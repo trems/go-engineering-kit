@@ -1,0 +1,45 @@
+# archcheck configuration for the modeling examples.
+# The `modeling` package is the "domain" of this module: constructors are the
+# only way in, raw conversions are banned, and every exported field on a
+# constructor-backed struct needs an explicit `// archcheck:dto <reason>`.
+version: 1
+exclude_generated: true
+exclude_paths: []
+protected_packages:
+  - "**/modeling"
+ctorbypass:
+  enabled: true
+  constructor_prefixes: ["New", "Parse"]
+  allow_in_external_tests: false
+  ignore_types: []
+crossconv:
+  enabled: true
+  allow_to_basic: false
+  ignore_types: []
+domainfields:
+  enabled: true
+  dto_marker: "archcheck:dto"
+  require_dto_reason: true
+  ignore_types: []
+boundaries:
+  - name: "modeling-no-infra"
+    from:
+      - "**/modeling"
+      - "**/modeling/**"
+    deny_imports:
+      - "database/sql"
+      - "net/http"
+      - "os/exec"
+      - "**/storage"
+      - "**/storage/**"
+      - "**/adapter"
+      - "**/adapter/**"
+      - "**/adapters/**"
+      - "**/cli"
+      - "**/cli/**"
+      - "**/transport"
+      - "**/transport/**"
+      - "**/service"
+      - "**/service/**"
+    allow_imports: []
+    reason: "the modeling package is a pure domain example and must not depend on infrastructure or outer layers"
