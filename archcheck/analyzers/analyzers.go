@@ -8,6 +8,7 @@ var All = []*analysis.Analyzer{ //nolint:gochecknoglobals // exported analyzer s
 	CrossConv,
 	DomainFields,
 	DomainBoundary,
+	PassThrough,
 }
 
 func init() {

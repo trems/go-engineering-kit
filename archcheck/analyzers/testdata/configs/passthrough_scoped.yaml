@@ -1,0 +1,12 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+passthrough:
+  enabled: true
+  ignore_tests: true
+  allow_in_paths:
+    - "**/pt_scoped/allowed/**"
+  ignore_funcs:
+    - "AllowedFunc"
+    - "(*Svc).AllowedMethod"

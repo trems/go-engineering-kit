@@ -193,6 +193,7 @@ type archcheckFile struct {
 	CtorBypass   *archAnalyzer  `yaml:"ctorbypass"`
 	CrossConv    *archAnalyzer  `yaml:"crossconv"`
 	DomainFields *archAnalyzer  `yaml:"domainfields"`
+	PassThrough  *archAnalyzer  `yaml:"passthrough"`
 	Boundaries   []archBoundary `yaml:"boundaries"`
 }
 
@@ -217,13 +218,22 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 		{"ARCH002", cfg.CrossConv},
 		{"ARCH003", cfg.DomainFields},
 	} {
-		lvl, set, err := analyzerLevel(path, item.rule, item.a)
+		lvl, set, err := analyzerLevel(path, item.rule, item.a, Blocking, false)
 		if err != nil {
 			return nil, err
 		}
 		if set {
 			m[item.rule] = lvl
 		}
+	}
+	// ARCH005 (experimental) defaults to audit and emits that default as an
+	// explicit entry, unlike the blocking-implicit ARCH001-ARCH003.
+	lvl, set, err := analyzerLevel(path, "ARCH005", cfg.PassThrough, Audit, true)
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		m["ARCH005"] = lvl
 	}
 	for _, b := range cfg.Boundaries {
 		if strings.TrimSpace(b.Severity) == "" {
@@ -243,25 +253,33 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 }
 
 // analyzerLevel resolves one analyzer's configured level: disabled means
-// off, an explicit severity wins, unset means default blocking. set reports
-// whether the analyzer configured a level at all.
-func analyzerLevel(path, rule string, a *archAnalyzer) (lvl Level, set bool, err error) {
+// off, an explicit severity wins, and an enabled analyzer without a
+// severity uses defaultLevel. set reports whether the analyzer configured
+// a level at all; the enabled-default becomes an explicit entry only when
+// emitEnabledDefault is true (ARCH005's experimental audit default, vs the
+// implicit blocking default of ARCH001-ARCH003).
+func analyzerLevel(path, rule string, a *archAnalyzer, defaultLevel Level, emitEnabledDefault bool) (lvl Level, set bool, err error) {
 	if a == nil {
 		return "", false, nil
 	}
-	lvl = Blocking
 	if a.Enabled != nil && !*a.Enabled {
-		lvl = Off
+		if s := strings.TrimSpace(a.Severity); s != "" {
+			parsed, parseErr := ParseLevel(s)
+			if parseErr != nil {
+				return "", false, fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, parseErr)
+			}
+			if parsed != Off {
+				return "", false, fmt.Errorf("invalid archcheck config %q: %s.enabled is false but severity is %q", path, rule, a.Severity)
+			}
+		}
+		return Off, true, nil
 	}
-	if strings.TrimSpace(a.Severity) == "" {
-		return lvl, a.Enabled != nil && !*a.Enabled, nil
+	if s := strings.TrimSpace(a.Severity); s != "" {
+		parsed, parseErr := ParseLevel(s)
+		if parseErr != nil {
+			return "", false, fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, parseErr)
+		}
+		return parsed, true, nil
 	}
-	parsed, err := ParseLevel(a.Severity)
-	if err != nil {
-		return "", false, fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, err)
-	}
-	if lvl == Off && parsed != Off {
-		return "", false, fmt.Errorf("invalid archcheck config %q: %s.enabled is false but severity is %q", path, rule, a.Severity)
-	}
-	return parsed, true, nil
+	return defaultLevel, emitEnabledDefault && a.Enabled != nil, nil
 }

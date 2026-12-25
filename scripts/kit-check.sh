@@ -40,6 +40,7 @@
 #   --rule-severity <r>=<lvl> per-rule severity override, repeatable
 #                             (blocking | advisory | audit | off)
 #   --fail-on-advisory        fail when advisory findings exist
+#   --design-metrics          audit: include informational design telemetry (kit-engine only)
 #   --format <text|json|markdown>  report format (kit-engine output)
 #   --kit-root <path>         kit root for profiles/binaries (default: this
 #                             script's kit checkout)
@@ -69,7 +70,7 @@ KIT_ROOT=$(CDPATH= cd -P -- "$SCRIPT_DIR/.." && pwd)
 die() { printf 'kit-check: %s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf 'kit-check: %s\n' "$1" >&2; }
 
-usage() { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; }
 
 DIR=.
 PROFILE=standard
@@ -86,6 +87,7 @@ GATE_SKIP_ARCH=0
 SEVERITY_CONFIG=""
 RULE_SEVERITY=""
 FAIL_ON_ADVISORY=0
+DESIGN_METRICS=0
 FORMAT=""
 KIT_ROOT_ARG=""
 KIT_ENGINE_BIN=""
@@ -113,6 +115,7 @@ while [ $# -gt 0 ]; do
 			case "$2" in *=blocking|*=advisory|*=audit|*=off) ;; *) die "--rule-severity wants <rule>=<level> with level blocking|advisory|audit|off" ;; esac
 			RULE_SEVERITY="$RULE_SEVERITY $2"; shift ;;
 		--fail-on-advisory) FAIL_ON_ADVISORY=1 ;;
+		--design-metrics) DESIGN_METRICS=1 ;;
 		--format) [ $# -ge 2 ] || die "--format needs a value"; FORMAT=$2; shift ;;
 		--kit-root) [ $# -ge 2 ] || die "--kit-root needs a value"; KIT_ROOT_ARG=$2; shift ;;
 		--kit-engine-bin) [ $# -ge 2 ] || die "--kit-engine-bin needs a value"; KIT_ENGINE_BIN=$2; shift ;;
@@ -229,6 +232,15 @@ if [ -z "$ENGINE" ] && { [ -n "$RULE_SEVERITY" ] || [ -n "$SEVERITY_CONFIG" ]; }
 	esac
 fi
 
+# --design-metrics is a kit-engine audit feature: fail closed without engine.
+if [ "$DESIGN_METRICS" = "1" ] && [ -z "$ENGINE" ]; then
+	case "$SUB" in
+		audit)
+			die "--design-metrics requires kit-engine (build bin/kit-engine or pass --kit-engine-bin); the shell fallback cannot collect design telemetry" 2
+			;;
+	esac
+fi
+
 # Engine kit root: explicit --kit-root wins; otherwise this kit checkout is
 # the best guess for PATH-installed binaries that cannot find profiles.
 ENGINE_KIT_ROOT=$KIT_ROOT
@@ -270,6 +282,7 @@ case "$SUB" in
 					[ -n "$ENGINE_PARALLEL" ] && set -- "$@" "$ENGINE_PARALLEL"
 					[ "$REPORT_ONLY" = "1" ] && set -- "$@" --report-only
 					[ "$FAIL_ON_ADVISORY" = "1" ] && set -- "$@" --fail-on-advisory
+					[ "$DESIGN_METRICS" = "1" ] && set -- "$@" --design-metrics
 					;;
 				check-architecture)
 					[ -n "$ARCHCHECK_CONFIG" ] && set -- "$@" --archcheck-config "$ARCHCHECK_CONFIG"
@@ -844,7 +857,7 @@ audit_report() {
 		set -- $(classify_arch_findings "$_tmp")
 		_arc_blk=$1; _arc_adv=$2; _arc_aud=$3
 		echo "archcheck: $_arc_total findings (exit $_arc_rc; blocking=$_arc_blk advisory=$_arc_adv audit=$_arc_aud)"
-		for rule in ARCH001 ARCH002 ARCH003 ARCH004; do
+		for rule in ARCH001 ARCH002 ARCH003 ARCH004 ARCH005; do
 			_n=$(grep -Ec ": \[$rule\][[:space:]]+[^[:space:]]" "$_tmp" || true)
 			[ "$_n" = "0" ] || echo "  $rule: $_n"
 		done

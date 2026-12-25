@@ -20,6 +20,7 @@ const (
 	RuleCrossConv      = "ARCH002"
 	RuleDomainFields   = "ARCH003"
 	RuleDomainBoundary = "ARCH004"
+	RulePassThrough    = "ARCH005"
 )
 
 func addConfigFlag(a *analysis.Analyzer) {

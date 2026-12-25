@@ -46,6 +46,7 @@ type Config struct {
 	CtorBypass        CtorBypassConfig   `yaml:"ctorbypass"`
 	CrossConv         CrossConvConfig    `yaml:"crossconv"`
 	DomainFields      DomainFieldsConfig `yaml:"domainfields"`
+	PassThrough       PassThroughConfig  `yaml:"passthrough"`
 	Boundaries        []Boundary         `yaml:"boundaries"`
 }
 
@@ -81,6 +82,15 @@ type DomainFieldsConfig struct {
 	IgnoreTypes      []string `yaml:"ignore_types"`
 }
 
+// PassThroughConfig configures the [ARCH005] passthrough analyzer.
+type PassThroughConfig struct {
+	Enabled      bool     `yaml:"enabled"`
+	Severity     Severity `yaml:"severity"`
+	IgnoreTests  bool     `yaml:"ignore_tests"`
+	AllowInPaths []string `yaml:"allow_in_paths"`
+	IgnoreFuncs  []string `yaml:"ignore_funcs"`
+}
+
 // Boundary is one [ARCH004] domainboundary import rule.
 type Boundary struct {
 	Name         string   `yaml:"name"`
@@ -108,18 +118,28 @@ func (c DomainFieldsConfig) EffectiveSeverity() Severity {
 	return effectiveSeverity(c.Enabled, c.Severity)
 }
 
+// EffectiveSeverity returns the passthrough reporting tier. Omitted severity
+// defaults to audit when enabled and off when disabled.
+func (c PassThroughConfig) EffectiveSeverity() Severity {
+	return effectiveSeverityDefault(c.Enabled, c.Severity, SeverityAudit)
+}
+
 // EffectiveSeverity returns the boundary reporting tier (default blocking).
 func (b Boundary) EffectiveSeverity() Severity {
 	return effectiveSeverity(true, b.Severity)
 }
 
 func effectiveSeverity(enabled bool, raw Severity) Severity {
+	return effectiveSeverityDefault(enabled, raw, SeverityBlocking)
+}
+
+func effectiveSeverityDefault(enabled bool, raw, defaultSev Severity) Severity {
 	if !enabled {
 		return SeverityOff
 	}
 	sev := normalizeSeverity(raw)
 	if sev == "" {
-		return SeverityBlocking
+		return defaultSev
 	}
 	return sev
 }
@@ -370,6 +390,9 @@ func (c *Config) validateRules() error {
 	if err := validateRuleSeverity("domainfields", c.DomainFields.Enabled, c.DomainFields.Severity); err != nil {
 		return err
 	}
+	if err := validateRuleSeverity("passthrough", c.PassThrough.Enabled, c.PassThrough.Severity); err != nil {
+		return err
+	}
 	if c.CtorBypass.Enabled && len(c.CtorBypass.ConstructorPrefixes) == 0 {
 		return errors.New("ctorbypass.constructor_prefixes must not be empty when ctorbypass is enabled")
 	}
@@ -386,6 +409,8 @@ func (c *Config) validateRules() error {
 		{"crossconv.ignore_types", c.CrossConv.IgnoreTypes},
 		{"crossconv.allow_target_packages", c.CrossConv.AllowTargetPackages},
 		{"domainfields.ignore_types", c.DomainFields.IgnoreTypes},
+		{"passthrough.allow_in_paths", c.PassThrough.AllowInPaths},
+		{"passthrough.ignore_funcs", c.PassThrough.IgnoreFuncs},
 	}
 	for _, check := range checks {
 		if err := validatePatterns(check.field, check.patterns); err != nil {

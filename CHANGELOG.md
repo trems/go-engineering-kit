@@ -4,6 +4,33 @@ All notable changes to `go-engineering-kit` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+M5 (v0.3.0-dev) — Ousterhout Phase 2: opt-in design telemetry and an
+experimental pass-through audit analyzer.
+
+### Added
+
+- **Structural design telemetry (`kit-engine audit --design-metrics`)**:
+  stdlib-only `kit/internal/metrics` package computing per-package `files`,
+  `impl_loc`, `exported_symbols`, `depth_ratio`, `internal_fan_in`,
+  `internal_fan_out`, `max_interface_methods`, and `top_functions` (top 5
+  longest non-test, non-generated functions) with build-tag awareness.
+  Strictly informational (never affects `DecideExit` or exit codes); omitted
+  from text/json/markdown unless `--design-metrics` is passed. Forwarded by
+  `scripts/kit-check.sh audit --design-metrics` (fail-closed exit `2`
+  without `kit-engine`).
+- **Experimental `[ARCH005]` `passthrough` analyzer** (`archcheck/`): flags
+  single-statement functions/methods that forward parameters verbatim to
+  another non-builtin, non-type-conversion callee, plus 0-arg same-name
+  field forwarding (`r.dep.Foo()`) excluding Go protocol methods. Disabled
+  (`off`) when omitted from `archcheck.yaml`; defaults to `audit`
+  (non-blocking) when `enabled: true` without explicit `severity`. Supports
+  `ignore_tests`, `allow_in_paths`, `ignore_funcs`, and `--rule-severity
+  ARCH005=...`.
+- **Verification suite**: `tests/test_m5_telemetry.sh` (wired into
+  `tests/verify_all.sh`).
+
 ## [v0.2.0] - 2026-12-25
 
 Three-tier severity, a hardened Go core for incremental enforcement,

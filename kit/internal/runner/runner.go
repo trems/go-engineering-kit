@@ -103,6 +103,7 @@ type Options struct {
 	FailOnAdvisory       bool
 	AllowParallelRunners bool
 	ReportOnly           bool
+	DesignMetrics        bool
 	Format               string
 	Env                  []string
 	Exec                 Executor

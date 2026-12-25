@@ -155,6 +155,7 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.ReportOnly, "report-only", false, "always exit 0 after printing the report")
+	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect structural design telemetry (packages, LOC, fan-in/out)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")

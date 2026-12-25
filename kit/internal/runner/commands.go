@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go-engineering-kit/kit/internal/diff"
+	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/modules"
 	"go-engineering-kit/kit/internal/report"
 	"go-engineering-kit/kit/internal/severity"
@@ -419,6 +420,16 @@ func Audit(opts Options) (string, int, error) {
 	rep.Context = p.reportContext()
 	rep.Versions = reportVersions()
 	rep.ToolStats = auditToolStats(rep, stats)
+	// Telemetry is advisory: a collection failure degrades to a note and
+	// never alters the rendered report or the exit code.
+	if opts.DesignMetrics {
+		dm, dmErr := metrics.Collect(p.mods, p.tags)
+		if dmErr != nil {
+			rep.Notes = append(rep.Notes, "design metrics skipped: "+dmErr.Error())
+		} else {
+			rep.DesignMetrics = dm
+		}
+	}
 	out, err := p.render(rep)
 	if err != nil {
 		return "", 2, err

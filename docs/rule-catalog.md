@@ -92,7 +92,7 @@ Notes:
 - Exact enablement is defined by the committed profile files. If you customize
   a profile, update this table and your project rules in the same change.
 
-## `archcheck` Rules (`ARCH001`–`ARCH004`)
+## `archcheck` Rules (`ARCH001`–`ARCH005`)
 
 `archcheck` is a standalone `go/analysis` multichecker built from
 `archcheck/cmd/archcheck` (own `go.mod`). Run as:
@@ -125,6 +125,10 @@ type aliases and generics; the config schema is in
   domain → generated-DTO conversions while still blocking raw → domain and
   domain → other-domain.
 - On each `boundaries[i]`: `severity:` and `ignore_tests: true`.
+- Optional `passthrough` block (`[ARCH005]`, experimental): disabled (`off`)
+  when omitted; defaults to `audit` (non-blocking) when `enabled: true`
+  without an explicit `severity`. Supports `ignore_tests`, `allow_in_paths`,
+  and `ignore_funcs`.
 - Invalid values fail closed (exit 1); v0.1.0 configs without these keys
   behave exactly as before.
 
@@ -145,7 +149,7 @@ Overrides, lowest precedence first: `severity:` in `archcheck.yaml`, a
 `rules: { <id>: <level> }`; the version key is required and validated
 fail-closed),
 `--rule-severity <rule>=<level>` (repeatable; rule can be a linter name like
-`errcheck`, an `ARCH001`–`ARCH004` ID, or `ARCH004:<boundary-name>`).
+`errcheck`, an `ARCH001`–`ARCH005` ID, or `ARCH004:<boundary-name>`).
 `archcheck` itself accepts `-min-severity <blocking|advisory|audit>`
 (env `ARCHCHECK_MIN_SEVERITY`, default `audit` = emit all non-`off` rules);
 `Makefile.kit` passes `KIT_ARCHCHECK_MIN_SEVERITY` (default `audit`) to
@@ -172,6 +176,28 @@ finding.
 | `[ARCH002]` | `crossconv` | Direct conversion between a named basic type declared in `protected_packages` and its raw underlying basic type, another named basic type, or an untyped constant outside the declaring package; aliases resolved | Keep conversions inside the declaring package; expose `String()`, `Int()`, `ParseT(...)` and use them. In brownfield mode set `crossconv.allow_to_basic: true` (allows `string(id)` while still blocking `TaskID(raw)` and `SessionID(taskID)`). Use `ignore_types` sparingly for legacy identifiers with a review note. | Does not catch `any(id)`, `fmt.Sprintf("%s", id)`, JSON round-trips, or composite conversions like `[]byte(id)`. |
 | `[ARCH003]` | `domainfields` | Exported struct fields on a struct in `protected_packages` that has a `NewT`/`ParseT` constructor returning `T`/`*T`, unless the struct is annotated with `archcheck:dto` | Unexport fields and add read accessors; mutation via validated methods returning new values. If the struct is genuinely a read model/projection, annotate it: `// archcheck:dto <reason>`. With `require_dto_reason: true`, a bare `// archcheck:dto` without explanation is flagged. | Only applies to constructor-backed structs in protected packages. Justification of a DTO marker is a review concern; a marker does not prove privacy safety. |
 | `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
+| `[ARCH005]` | `passthrough` (experimental) | Single-statement function/method forwarding all parameters verbatim in order to a non-builtin, non-type-conversion callee; or 0-arg method forwarding to a same-named method on a receiver field (`r.dep.Foo()`), excluding Go protocol methods (`Close`, `String`, `Error`, `Unwrap`, `GoString`, `MarshalJSON`, `UnmarshalJSON`, `MarshalText`, `UnmarshalText`) | Remove shallow forwarding layers or pull real decisions (validation, normalization, retries, defaults) into the callee. Use `allow_in_paths` / `ignore_funcs` for intentional facade/adapter packages. | Disabled (`off`) when `passthrough:` is omitted from `archcheck.yaml`. Defaults to `audit` (non-blocking) when `enabled: true` without explicit `severity`; promote with `severity: advisory\|blocking` or `--rule-severity ARCH005=blocking`. 0-arg top-level helpers and field getters are never flagged. |
+
+## Informational Design Telemetry (`--design-metrics`)
+
+`kit-engine audit --design-metrics` (also forwarded by `scripts/kit-check.sh
+audit --design-metrics`; fails closed with exit `2` when `kit-engine` is
+unavailable) attaches optional, **informational-only** structural telemetry
+for every non-generated, non-test Go package in the selected modules (honoring
+build tags):
+
+- Per package (`design_metrics.packages`): `files`, `impl_loc` (non-empty,
+  non-comment code lines), `exported_symbols`, `depth_ratio`
+  (`impl_loc / max(exported_symbols, 1)` rounded to 1 decimal),
+  `internal_fan_in`, `internal_fan_out` (deduplicated intra-module imports),
+  and `max_interface_methods` (explicit method specs).
+- Across selected modules (`design_metrics.top_functions`): the 5 longest
+  non-test, non-generated functions (`module`, `file`, `line`, `name`,
+  `lines`).
+
+`design_metrics` is omitted from JSON/text/markdown output unless
+`--design-metrics` is passed, and it **never** affects `DecideExit` or exit
+codes. Treat it as a human-review radar, not a pass/fail gate.
 
 ## Rule Lifecycle Audit: Retained, Modified, and Rejected
 

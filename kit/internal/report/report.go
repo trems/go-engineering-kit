@@ -74,6 +74,34 @@ type ReportContext struct {
 	GoWork         string `json:"go_work,omitempty"`
 }
 
+// PackageMetrics aggregates structural design telemetry for one Go package.
+type PackageMetrics struct {
+	Package             string  `json:"package"`
+	Module              string  `json:"module"`
+	Files               int     `json:"files"`
+	ImplLOC             int     `json:"impl_loc"`
+	ExportedSymbols     int     `json:"exported_symbols"`
+	DepthRatio          float64 `json:"depth_ratio"`
+	InternalFanIn       int     `json:"internal_fan_in"`
+	InternalFanOut      int     `json:"internal_fan_out"`
+	MaxInterfaceMethods int     `json:"max_interface_methods"`
+}
+
+// FunctionMetric locates one of the longest implementation functions.
+type FunctionMetric struct {
+	Module string `json:"module"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Name   string `json:"name"`
+	Lines  int    `json:"lines"`
+}
+
+// DesignMetrics is the optional --design-metrics telemetry block.
+type DesignMetrics struct {
+	Packages     []PackageMetrics `json:"packages"`
+	TopFunctions []FunctionMetric `json:"top_functions"`
+}
+
 // Report is the JSON output schema shared by all commands.
 type Report struct {
 	Tool       string              `json:"tool"`
@@ -88,6 +116,8 @@ type Report struct {
 	Versions   map[string]string   `json:"versions,omitempty"`
 	ToolStats  map[string]ToolStat `json:"tool_stats,omitempty"`
 	Notes      []string            `json:"notes,omitempty"`
+
+	DesignMetrics *DesignMetrics `json:"design_metrics,omitempty"`
 }
 
 // NewReport builds a report with non-nil collections and computed summary.
@@ -265,6 +295,9 @@ func RenderText(r *Report) string {
 			b.WriteString("  " + FormatFindingLine(f) + "\n")
 		}
 	}
+	if r.DesignMetrics != nil {
+		writeDesignMetricsText(&b, r.DesignMetrics)
+	}
 	if r.Command == "audit" {
 		fmt.Fprintf(&b, "audit summary: golangci-lint=%d archcheck=%d blocking=%d advisory=%d audit=%d\n",
 			r.Summary.ByTool["golangci-lint"], r.Summary.ByTool["archcheck"],
@@ -274,6 +307,37 @@ func RenderText(r *Report) string {
 			r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
 	}
 	return b.String()
+}
+
+// writeDesignMetricsText renders a compact design telemetry block.
+func writeDesignMetricsText(b *strings.Builder, dm *DesignMetrics) {
+	fmt.Fprintln(b, "Design Metrics:")
+	for _, p := range dm.Packages {
+		fmt.Fprintf(b, "  %s (module %s): files=%d impl_loc=%d exported=%d depth_ratio=%.1f fan_in=%d fan_out=%d max_iface_methods=%d\n",
+			p.Package, p.Module, p.Files, p.ImplLOC, p.ExportedSymbols, p.DepthRatio,
+			p.InternalFanIn, p.InternalFanOut, p.MaxInterfaceMethods)
+	}
+	fmt.Fprintln(b, "Top Functions:")
+	for _, fn := range dm.TopFunctions {
+		fmt.Fprintf(b, "  %s:%d %s (%d lines)\n", fn.File, fn.Line, fn.Name, fn.Lines)
+	}
+}
+
+// writeDesignMetricsMarkdown renders the design telemetry tables.
+func writeDesignMetricsMarkdown(b *strings.Builder, dm *DesignMetrics) {
+	b.WriteString("## Design Metrics\n\n")
+	b.WriteString("| Package | Module | Files | Impl LOC | Exported | Depth Ratio | Fan In | Fan Out | Max Iface Methods |\n")
+	b.WriteString("|---|---|---:|---:|---:|---:|---:|---:|---:|\n")
+	for _, p := range dm.Packages {
+		fmt.Fprintf(b, "| `%s` | `%s` | %d | %d | %d | %.1f | %d | %d | %d |\n",
+			mdEscape(p.Package), mdEscape(p.Module), p.Files, p.ImplLOC, p.ExportedSymbols, p.DepthRatio,
+			p.InternalFanIn, p.InternalFanOut, p.MaxInterfaceMethods)
+	}
+	b.WriteString("\n**Top Functions**\n\n| Location | Name | Lines |\n|---|---|---:|\n")
+	for _, fn := range dm.TopFunctions {
+		fmt.Fprintf(b, "| `%s:%d` | `%s` | %d |\n", mdEscape(fn.File), fn.Line, mdEscape(fn.Name), fn.Lines)
+	}
+	b.WriteByte('\n')
 }
 
 // FormatFindingLine formats one finding preserving linter suffixes and
@@ -319,7 +383,12 @@ func RenderMarkdown(r *Report) string {
 		r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
 	if len(r.Findings) == 0 {
 		b.WriteString("No findings.\n")
-		return b.String()
+		if r.DesignMetrics == nil {
+			return b.String()
+		}
+	}
+	if r.DesignMetrics != nil {
+		writeDesignMetricsMarkdown(&b, r.DesignMetrics)
 	}
 	sections := []struct {
 		sev   string

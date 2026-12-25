@@ -155,3 +155,15 @@ boundaries:
   #     - "**/adapter/**"
   #   allow_imports: []
   #   reason: "core domain must not depend on infrastructure"
+
+# [ARCH005] passthrough (experimental): flag single-statement functions/methods
+# that forward all parameters verbatim to another non-builtin function/method
+# without adding decisions or hiding complexity.
+# Omitted = disabled (severity: off) for backward compatibility.
+# When enabled: true with no explicit severity, defaults to audit (non-blocking).
+# passthrough:
+#   enabled: false
+#   severity: audit
+#   ignore_tests: false
+#   allow_in_paths: []
+#   ignore_funcs: []
