@@ -68,6 +68,14 @@ else
 	skip_step "archcheck build+tests" "archcheck/ missing"
 fi
 
+if [ -d "$KIT_ROOT/kit" ]; then
+	step "kit-engine: build" "cd '$KIT_ROOT' && make build-kit-engine"
+	step "kit-engine: module tests" "cd '$KIT_ROOT/kit' && go vet ./... && go test -race -count=1 ./..."
+else
+	# Fail-closed: kit-engine is a required v0.2.0 component, never silently absent.
+	skip_step "kit-engine build+tests" "kit/ missing"
+fi
+
 if [ "$HAVE_PROFILES" = "1" ] && [ "$HAVE_GOLANGCI" = "1" ]; then
 	step "profiles: config verify" \
 		"golangci-lint config verify -c '$KIT_ROOT/profiles/minimal/.golangci.yml' && \
@@ -82,9 +90,51 @@ fi
 step "suite: s38 semantic" "sh '$TESTS_DIR/test_s38_semantic.sh'"
 step "suite: gate integrity" "sh '$TESTS_DIR/test_gate_integrity.sh'"
 step "suite: makefile & ci" "sh '$TESTS_DIR/test_makefile_and_ci.sh'"
+# Skip (never silently pass) if the suite script is absent — sandbox copies
+# of verify_all stub only a subset of suites, and a missing suite must keep
+# the run INCOMPLETE.
+if [ -f "$TESTS_DIR/test_m0_reliability.sh" ]; then
+	step "suite: m0 reliability" "sh '$TESTS_DIR/test_m0_reliability.sh'"
+else
+	skip_step "suite: m0 reliability" "test_m0_reliability.sh missing"
+fi
+
+if [ -f "$TESTS_DIR/test_m1_incremental.sh" ]; then
+	step "suite: m1 incremental" "sh '$TESTS_DIR/test_m1_incremental.sh'"
+else
+	skip_step "suite: m1 incremental" "test_m1_incremental.sh missing"
+fi
+
+if [ -f "$TESTS_DIR/test_m2_coverage.sh" ]; then
+	step "suite: m2 coverage" "sh '$TESTS_DIR/test_m2_coverage.sh'"
+else
+	skip_step "suite: m2 coverage" "test_m2_coverage.sh missing"
+fi
+
+if [ -f "$TESTS_DIR/test_m3_policy_and_adoption.sh" ]; then
+	step "suite: m3 policy & adoption" "sh '$TESTS_DIR/test_m3_policy_and_adoption.sh'"
+else
+	skip_step "suite: m3 policy & adoption" "test_m3_policy_and_adoption.sh missing"
+fi
 
 if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
-	step "suite: brownfield" "sh '$TESTS_DIR/test_brownfield.sh'"
+	# The brownfield suite exits 2 when its kit-engine block is skipped
+	# (kit/ absent): count that as a skip, not a failure — the shell-fallback
+	# checks inside it still ran. No set -e here, so the rc capture is plain.
+	printf '\n==> suite: brownfield\n'
+	_bf_start=$(date +%s)
+	sh "$TESTS_DIR/test_brownfield.sh"
+	_bf_rc=$?
+	_bf_end=$(date +%s)
+	if [ "$_bf_rc" = "0" ]; then
+		printf '%-28s %-6s %3ds\n' "suite: brownfield" PASS "$((_bf_end - _bf_start))" >>"$RESULTS"
+	elif [ "$_bf_rc" = "2" ]; then
+		SKIPPED=$((SKIPPED + 1))
+		printf '%-28s SKIP (%s)\n' "suite: brownfield" "kit-engine block skipped, kit/ missing" >>"$RESULTS"
+	else
+		FAILED=$((FAILED + 1))
+		printf '%-28s %-6s %3ds\n' "suite: brownfield" FAIL "$((_bf_end - _bf_start))" >>"$RESULTS"
+	fi
 else
 	skip_step "suite: brownfield" "profiles/ or golangci-lint missing"
 fi

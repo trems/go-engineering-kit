@@ -85,6 +85,76 @@ run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" 
 assert_nonzero "make verify fails on unformatted file" "$rc"
 rm -f "$MOD/fmt.go"
 
+# --- 1b. Makefile.kit must not clobber the adopting repo's environment -------
+
+PARENT="$WORK/parent"
+mkdir -p "$PARENT"
+cp "$KIT_ROOT/templates/Makefile.kit" "$PARENT/Makefile.kit"
+cp "$MOD/go.mod" "$MOD/main.go" "$MOD/main_test.go" "$PARENT/"
+cp "$KIT_ROOT/profiles/minimal/.golangci.yml" "$PARENT/.golangci.yml"
+
+t "Makefile.kit does NOT clobber a parent SHELL := /bin/bash"
+cat >"$PARENT/Makefile" <<'EOF'
+SHELL := /bin/bash
+include Makefile.kit
+
+show-shell:
+	@echo "SHELL=$(SHELL)"
+EOF
+run_capture out rc make -C "$PARENT" show-shell
+assert_rc "parent Makefile with include runs" 0 "$rc"
+assert_contains "SHELL stays /bin/bash after include" "SHELL=/bin/bash" "$out"
+
+t "KIT_NO_TEST_ALIAS := 1 preserves the repo's own test: target (kit tests not run)"
+cat >"$PARENT/Makefile" <<'EOF'
+KIT_NO_TEST_ALIAS := 1
+include Makefile.kit
+
+test:
+	@echo "PARENT-TEST-TARGET-RAN"
+EOF
+run_capture out rc make -C "$PARENT" test
+assert_rc "parent test target runs" 0 "$rc"
+assert_contains "parent test target not overridden" "PARENT-TEST-TARGET-RAN" "$out"
+assert_not_contains "kit tests did not run under the alias" "mkfallback" "$out"
+run_capture out rc make -C "$PARENT" kit-test
+assert_rc "make kit-test still works with aliases disabled" 0 "$rc"
+
+t "KIT_NO_TEST_ALIAS=0 (or unset) keeps the aliases; kit-test runs via test:"
+# Command-line override beats the Makefile's := 1 and proves value semantics.
+run_capture out rc make -C "$PARENT" test KIT_NO_TEST_ALIAS=0
+assert_rc "make test with alias runs kit tests + parent recipe" 0 "$rc"
+assert_contains "kit-test ran as prerequisite" "mkfallback" "$out"
+assert_contains "parent recipe still ran" "PARENT-TEST-TARGET-RAN" "$out"
+
+t "KIT_GO_TAGS=integration reaches fallback go test"
+TAGMOD="$WORK/tagmod"
+mkdir -p "$TAGMOD"
+cp "$KIT_ROOT/templates/Makefile.kit" "$TAGMOD/Makefile.kit"
+cp "$MOD/go.mod" "$TAGMOD/"
+cat >"$TAGMOD/main.go" <<'EOF'
+package main
+
+func main() {}
+EOF
+cat >"$TAGMOD/integration_test.go" <<'EOF'
+//go:build integration
+
+package main
+
+import "testing"
+
+// Fatal on purpose: a non-zero exit proves the test compiled and ran,
+// which is exactly the KIT_GO_TAGS propagation being tested.
+func TestIntegrationTag(t *testing.T) {
+	t.Fatal("integration build tag file was compiled and run")
+}
+EOF
+run_capture out rc make -C "$TAGMOD" -f Makefile.kit kit-test
+assert_rc "kit-test passes without the tag (file not compiled)" 0 "$rc"
+run_capture out rc make -C "$TAGMOD" -f Makefile.kit KIT_GO_TAGS=integration kit-test
+assert_nonzero "tagged test compiled and ran under KIT_GO_TAGS=integration" "$rc"
+
 # --- 2. GitLab CI & GitHub Actions YAML + brownfield schema checks ------------
 
 t "CI YAML: valid YAML, every script item is a plain String, brownfield mode consistent"

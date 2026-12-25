@@ -334,4 +334,301 @@ run_capture out rc make -C "$E2E" -f Makefile.kit check-fast
 assert_nonzero "adopted make check-fast runs golangci-lint and catches legacy violations" "$rc"
 cd "$KIT_ROOT"
 
+# --- scenario 6f: kit-engine Go core (gated on bin/kit-engine) ---------------
+# kit/ is built in a sibling worktree and may be absent here. When kit/
+# exists, bin/kit-engine is rebuilt from source on every suite run (fast,
+# cached) so a stale binary can never mask engine changes; when neither
+# exists the block is SKIPPED and the suite reports INCOMPLETE instead of
+# PASS — skipped core tests never turn the gate green.
+
+KIT_ENGINE="$KIT_ROOT/bin/kit-engine"
+KIT_ENGINE_SKIPPED=0
+if [ -f "$KIT_ROOT/kit/cmd/kit-engine/main.go" ]; then
+	(cd "$KIT_ROOT/kit" && go build -o "$KIT_ENGINE" ./cmd/kit-engine) \
+		|| { echo "kit-engine build failed" >&2; exit 1; }
+elif [ ! -x "$KIT_ENGINE" ]; then
+	KIT_ENGINE_SKIPPED=1
+fi
+
+# Quoted wrappers instead of a flat ENGINE_ARGS string: paths with spaces
+# survive, and every call site passes the same kit-root/archcheck-bin pair.
+kit_check_changes() {
+	run_capture out rc sh "$KIT_CHECK" check-changes --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" "$@"
+}
+
+engine_check_changes() {
+	run_capture out rc sh "$KIT_ENGINE" check-changes --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" "$@"
+}
+
+if [ "$KIT_ENGINE_SKIPPED" = "0" ]; then
+	# Hunk-level archcheck filtering: legacy ARCH001 on an untouched line must
+	# not block a benign edit to the same file; a NEW ARCH001 line must fail.
+
+	HUNK="$WORK/hunk"
+	cp -R "$LAYERED" "$HUNK"
+	rm -rf "$HUNK/.git"
+	cd "$HUNK"
+	run_capture out rc git init -q .
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "legacy state"
+	cat >internal/service/legacy_bypass.go <<EOF
+package service
+
+import "$MODULE/internal/domain"
+
+// LegacyBypass is historical debt: a raw composite literal on a line this
+// repo will not touch again.
+func LegacyBypass() *domain.Order {
+	o := &domain.Order{}
+	return o
+}
+EOF
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "legacy arch violation"
+	run_capture out rc "$ARCHCHECK" -config archcheck.yaml ./...
+	assert_rc "kit-engine: sanity legacy ARCH violation present" 3 "$rc"
+
+	t "kit-engine: benign edit to a legacy-ARCH file passes (hunk-level filter)"
+	printf '\n// benign comment\n' >>internal/service/legacy_bypass.go
+	run_capture out rc git commit -qam "benign edit to legacy file"
+	kit_check_changes --dir "$HUNK" --base HEAD~1
+	assert_rc "hunk filter: untouched ARCH001 line does not block" 0 "$rc"
+	[ "$rc" != "0" ] && printf '%s\n' "$out" >&2
+	true
+
+	t "kit-engine: ARCH001 on a changed line fails"
+	cat >internal/service/new_bypass.go <<EOF
+package service
+
+import "$MODULE/internal/domain"
+
+// NewBypass adds a fresh raw composite literal in changed code.
+func NewBypass() *domain.Order {
+	o := &domain.Order{}
+	return o
+}
+EOF
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "new arch violation"
+	kit_check_changes --dir "$HUNK" --base HEAD~1
+	assert_rc "hunk filter: new ARCH001 line fails" 1 "$rc"
+	assert_contains "hunk filter failure names ARCH001" "[ARCH001]" "$out"
+
+	# Multi-module: root go.mod + nested cmd/tool/go.mod; a change inside the
+	# nested module is caught automatically when checking from the repo root.
+
+	MULTI="$WORK/multimod"
+	mkdir -p "$MULTI/cmd/tool"
+	cp -R "$BROWNFIELD/internal" "$BROWNFIELD/cmd" "$BROWNFIELD/go.mod" "$MULTI/"
+	cat >"$MULTI/cmd/tool/go.mod" <<'EOF'
+module example.com/tool
+
+go 1.26.0
+EOF
+	printf 'package main\n\nfunc main() {}\n' >"$MULTI/cmd/tool/main.go"
+	cd "$MULTI"
+	run_capture out rc git init -q .
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "multi-module baseline"
+
+	t "kit-engine: change in nested module caught from repo root"
+	printf 'package main\n\nimport "os"\n\nfunc ToolBad() {\n\tf, _ := os.Create("t.txt")\n\tf.Close()\n}\n' >"$MULTI/cmd/tool/bad.go"
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "nested module violation"
+	kit_check_changes --dir "$MULTI" --base HEAD~1
+	assert_rc "nested module violation fails from root" 1 "$rc"
+	assert_contains "nested failure is errcheck" "(errcheck)" "$out"
+
+	t "kit-engine: benign multi-module diff passes"
+	printf '\n// benign tool comment\n' >>"$MULTI/cmd/tool/main.go"
+	run_capture out rc git commit -qam "benign nested change"
+	kit_check_changes --dir "$MULTI" --base HEAD~1
+	assert_rc "benign nested change passes" 0 "$rc"
+	[ "$rc" != "0" ] && printf '%s\n' "$out" >&2
+	true
+
+	# Build tags: a violation inside //go:build integration is invisible until
+	# --tags integration is passed.
+
+	TAGREPO="$WORK/tagrepo"
+	mkdir -p "$TAGREPO"
+	cp -R "$BROWNFIELD/internal" "$BROWNFIELD/cmd" "$BROWNFIELD/go.mod" "$TAGREPO/"
+	cd "$TAGREPO"
+	run_capture out rc git init -q .
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "tag baseline"
+	cat >tagged_violation.go <<'EOF'
+//go:build integration
+
+package main
+
+import "os"
+
+// TaggedBad only compiles under -tags integration.
+func TaggedBad() {
+	f, _ := os.Create("tag.txt")
+	f.Close()
+}
+EOF
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "tagged violation"
+
+	t "kit-engine: tagged violation invisible without --tags"
+	kit_check_changes --dir "$TAGREPO" --base HEAD~1
+	assert_rc "no tags: violation not compiled, passes" 0 "$rc"
+	[ "$rc" != "0" ] && printf '%s\n' "$out" >&2
+	true
+
+	t "kit-engine: --tags integration catches the tagged violation"
+	kit_check_changes --dir "$TAGREPO" --base HEAD~1 --tags integration
+	assert_rc "--tags integration fails on tagged violation" 1 "$rc"
+	assert_contains "--tags output mentions active tags" "integration" "$out"
+
+	t "kit-engine: space-separated --tags normalized and honored"
+	kit_check_changes --dir "$TAGREPO" --base HEAD~1 --tags "integration os"
+	assert_rc "space-separated tags still catch the tagged violation" 1 "$rc"
+
+	# 3-tier severity: per-rule overrides change only the exit contract.
+
+	SEV="$WORK/sev"
+	mkdir -p "$SEV"
+	cp -R "$BROWNFIELD/internal" "$BROWNFIELD/cmd" "$BROWNFIELD/go.mod" "$SEV/"
+	cd "$SEV"
+	run_capture out rc git init -q .
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "severity baseline"
+	printf 'package legacy\n\nimport "os"\n\nfunc SevViolation() {\n\tf, _ := os.Create("s.txt")\n\tf.Close()\n}\n' >internal/legacy/sev_bad.go
+	run_capture out rc git add -A
+	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "severity violation"
+
+	sev_check_changes() {
+		run_capture out rc "$KIT_ENGINE" check-changes --dir "$SEV" --base HEAD~1 \
+			--profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" "$@"
+	}
+
+	t "kit-engine: default severity (blocking) fails"
+	sev_check_changes
+	assert_rc "blocking violation exits 1" 1 "$rc"
+
+	t "kit-engine: --rule-severity errcheck=advisory exits 0 with warning"
+	sev_check_changes --rule-severity errcheck=advisory
+	assert_rc "advisory exits 0" 0 "$rc"
+	assert_contains "advisory section printed" "ADVISORY" "$out"
+
+	t "kit-engine: --fail-on-advisory fails on advisory finding"
+	sev_check_changes --rule-severity errcheck=advisory --fail-on-advisory
+	assert_rc "fail-on-advisory exits 1" 1 "$rc"
+
+	t "kit-engine: --rule-severity errcheck=audit exits 0 summarized"
+	sev_check_changes --rule-severity errcheck=audit
+	assert_rc "audit exits 0" 0 "$rc"
+	assert_contains "audit section printed" "AUDIT" "$out"
+
+	# Structured JSON output.
+
+	engine_audit_json() {
+		run_capture out rc "$KIT_ENGINE" audit --dir "$SEV" --format json \
+			--report-only --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	}
+
+	t "kit-engine: --format json audit output is valid JSON"
+	if command -v python3 >/dev/null 2>&1; then
+		engine_audit_json
+		assert_rc "json audit exits 0 with --report-only" 0 "$rc"
+		json_check=$(printf '%s\n' "$out" | python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+assert data.get("tool") == "kit-engine", "wrong tool"
+assert data.get("command") == "audit", "wrong command"
+assert isinstance(data.get("findings"), list), "findings missing"
+assert "summary" in data, "summary missing"
+print("JSON_OK")
+' ) || json_check="JSON_PARSE_FAILED"
+		assert_contains "json payload validates" "JSON_OK" "$json_check"
+	elif command -v ruby >/dev/null 2>&1; then
+		engine_audit_json
+		assert_rc "json audit exits 0 with --report-only" 0 "$rc"
+		json_check=$(printf '%s\n' "$out" | ruby -rjson -e 'd = JSON.parse(STDIN.read); raise "wrong tool" unless d["tool"] == "kit-engine"; raise "wrong command" unless d["command"] == "audit"; puts "JSON_OK"' ) || json_check="JSON_PARSE_FAILED"
+		assert_contains "json payload validates" "JSON_OK" "$json_check"
+	else
+		fail "json audit test requires python3 or ruby"
+	fi
+
+	t "wrapper: check-architecture delegation forwards only engine flags (C1)"
+	run_capture out rc sh "$KIT_CHECK" check-architecture --dir "$SEV" \
+		--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	assert_not_contains "no flag-parse error via wrapper check-architecture" "flag provided but not defined" "$out"
+	if [ "$rc" = "2" ]; then fail "check-architecture via wrapper exited 2 (engine flag mismatch)"; else ok; fi
+
+	t "wrapper: audit delegation forwards --fail-on-advisory; --report-only keeps exit 0"
+	run_capture out rc sh "$KIT_CHECK" audit --dir "$SEV" --profile minimal \
+		--kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --report-only --fail-on-advisory
+	assert_rc "audit via wrapper exits 0 with --report-only" 0 "$rc"
+	assert_not_contains "no flag-parse error on audit via wrapper" "flag provided but not defined" "$out"
+
+	cd "$KIT_ROOT"
+else
+	printf '  SKIP kit-engine core tests (kit/ and bin/kit-engine absent in this worktree)\n'
+fi
+
+# --- scenario 8: audit parses columnless file:line: diagnostics ---------------
+# ALWAYS runs (both with and without kit/): the shell fallback counts
+# file.go:12: diagnostics from --output.text.path; kit-engine audit parses
+# golangci JSON emitted to --output.json.path=<file>. The fake on PATH is
+# consumed by whichever backend kit-check.sh delegates to.
+
+t "audit: columnless file:line: diagnostics are counted"
+FAKEBIN="$WORK/fakebin-colless"
+mkdir -p "$FAKEBIN"
+cat >"$FAKEBIN/golangci-lint" <<'EOF'
+#!/bin/sh
+emitted=0
+for a in "$@"; do
+	case "$a" in
+		--output.text.path=*)
+			out=${a#--output.text.path=}
+			if [ "$out" != "/dev/null" ] && [ "$out" != "stdout" ]; then
+				printf 'internal/legacy/legacy.go:10: columnless diagnostic (fake)\n' >"$out"
+				emitted=1
+			fi
+			;;
+		--output.json.path=*)
+			out=${a#--output.json.path=}
+			if [ "$out" != "/dev/null" ] && [ "$out" != "stdout" ]; then
+				# golangci-lint JSON schema as consumed by kit-engine (exit 1 with issues).
+				printf '{"Issues":[{"FromLinter":"errcheck","Text":"columnless diagnostic (fake)","Pos":{"Filename":"internal/legacy/legacy.go","Line":10,"Column":0}}]}\n' >"$out"
+				emitted=1
+			fi
+			;;
+	esac
+done
+[ "$emitted" = "1" ] && exit 1
+exit 0
+EOF
+chmod +x "$FAKEBIN/golangci-lint"
+run_capture out rc env PATH="$FAKEBIN:$PATH" sh "$KIT_CHECK" audit --dir "$WORK/repo" --report-only
+assert_rc "audit with fake golangci-lint exits 0" 0 "$rc"
+assert_contains "columnless diagnostic counted" "golangci-lint: 1 findings" "$out"
+
+# --- preview-adopt: .gitignore preflight --------------------------------------
+# ALWAYS runs: this behavior ships in the shell script itself.
+
+t "preview-adopt: warns when .gitignore ignores .golangci.yml"
+IGNORE_REPO="$WORK/ignored-adopt"
+mkdir -p "$IGNORE_REPO"
+cd "$IGNORE_REPO"
+run_capture out rc git init -q .
+printf '.golangci.yml\n' >.gitignore
+run_capture out rc sh "$PREVIEW" --target "$IGNORE_REPO" --profile standard
+assert_rc "dry-run preview still exits 0" 0 "$rc"
+assert_contains "gitignore warning printed" "WARNING: .gitignore ignores .golangci.yml" "$out"
+cd "$KIT_ROOT"
+
+# Skipped core tests must be visible, never folded into a green SUITE PASS:
+# report INCOMPLETE only after every fallback-only test above has run.
+if [ "$KIT_ENGINE_SKIPPED" = "1" ]; then
+	printf 'SUITE INCOMPLETE brownfield: kit-engine tests skipped (kit/ absent)\n' >&2
+	exit 2
+fi
+
 summary "brownfield"

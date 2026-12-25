@@ -179,6 +179,108 @@ run_capture out rc sh "$SCRIPT" --repo "$REPO"
 assert_contains "map[string]any in domain flagged" "MAP-ANY-DOMAIN" "$out"
 revert
 
+t "editing .gitlab-ci.kit.yml variant is a high-risk gate change"
+cd "$REPO" || exit 1
+printf 'stage: test\n' >.gitlab-ci.kit.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "gitlab-ci.kit.yml flagged" "GATE-FILE" "$out"
+revert
+
+# --- v0.2.0: exemption widening, severity downgrades, gitignore hiding -------
+
+t "wider exclusions (ignore-package-globs) are flagged as EXEMPTION-WIDEN"
+cd "$REPO" || exit 1
+printf 'ignore-package-globs:\n  - legacy/**\n' >>.golangci.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "ignore-package-globs flagged" "EXEMPTION-WIDEN" "$out"
+revert
+
+t "errcheck check-blank: false is flagged as EXEMPTION-WIDEN"
+cd "$REPO" || exit 1
+printf 'linters:\n  settings:\n    errcheck:\n      check-blank: false\n' >.golangci.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "check-blank: false flagged" "EXEMPTION-WIDEN" "$out"
+revert
+
+t "archcheck exclude_tests: true is flagged as EXEMPTION-WIDEN"
+cd "$REPO" || exit 1
+printf 'exclude_tests: true\n' >>archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "exclude_tests: true flagged" "EXEMPTION-WIDEN" "$out"
+revert
+
+t "severity downgrade to advisory is flagged as SEVERITY-DOWNGRADE"
+cd "$REPO" || exit 1
+printf 'severity: advisory\n' >>archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "severity: advisory flagged" "SEVERITY-DOWNGRADE" "$out"
+revert
+
+t "kit-severity.yml is a gate config file"
+cd "$REPO" || exit 1
+printf 'severity: off\n' >kit-severity.yml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "kit-severity.yml flagged" "GATE-CONFIG" "$out"
+assert_contains "severity: off in kit-severity flagged" "SEVERITY-DOWNGRADE" "$out"
+revert
+
+t "editing Makefile.kit is a high-risk gate change"
+cd "$REPO" || exit 1
+printf '\n# relaxed\n' >>Makefile.kit
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "Makefile.kit flagged" "GATE-FILE" "$out"
+revert
+
+t "gate file hidden by .gitignore is flagged as GITIGNORE-HIDDEN"
+cd "$REPO" || exit 1
+printf '.golangci.yml\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains ".golangci.yml hidden by .gitignore flagged" "GITIGNORE-HIDDEN" "$out"
+run_capture out rc sh "$SCRIPT" --repo "$REPO" --fail-on-findings
+assert_rc "--fail-on-findings exits 1 on hidden gate file" 1 "$rc"
+revert
+
+t "non-gate files ignored by .gitignore are not flagged"
+cd "$REPO" || exit 1
+printf '*.log\nbuild/\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_not_contains "ordinary ignores not flagged" "GITIGNORE-HIDDEN" "$out"
+revert
+
+t "archcheck allow_in_paths widening is flagged as EXEMPTION-WIDEN"
+cd "$REPO" || exit 1
+printf 'allow_in_paths:\n  - "**/repository/**"\n' >>archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "allow_in_paths flagged" "EXEMPTION-WIDEN" "$out"
+revert
+
+t "quoted severity downgrade is flagged as SEVERITY-DOWNGRADE"
+cd "$REPO" || exit 1
+printf 'severity: "audit"\n' >>archcheck.yaml
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains "quoted severity flagged" "SEVERITY-DOWNGRADE" "$out"
+revert
+
+t "hidden .go-kit-version is flagged as GITIGNORE-HIDDEN"
+cd "$REPO" || exit 1
+printf 'v0.2.0\n' >.go-kit-version
+printf '.go-kit-version\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc sh "$SCRIPT" --repo "$REPO"
+assert_contains ".go-kit-version hidden flagged" "GITIGNORE-HIDDEN" "$out"
+revert
+
 # --- --base mode ----------------------------------------------------------------
 
 t "--base mode inspects committed history"
