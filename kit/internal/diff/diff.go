@@ -91,9 +91,9 @@ type diffSection struct {
 
 // FindGitRoot returns the canonical top-level directory of the git work tree
 // containing dir.
-func FindGitRoot(dir string) (string, error) {
+func FindGitRoot(ctx context.Context, dir string) (string, error) {
 	abs := EvalSymlinks(dir)
-	out, err := runGit(abs, "rev-parse", "--show-toplevel")
+	out, err := runGit(ctx, abs, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", fmt.Errorf("target is not inside a git repository: %s", dir)
 	}
@@ -106,7 +106,7 @@ func FindGitRoot(dir string) (string, error) {
 
 // ResolveBaseline resolves the baseline revision in the documented order and
 // fails closed when no usable merge-base exists.
-func ResolveBaseline(gitRoot, explicitBase string, getenv func(string) string) (*Baseline, error) {
+func ResolveBaseline(ctx context.Context, gitRoot, explicitBase string, getenv func(string) string) (*Baseline, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -118,7 +118,7 @@ func ResolveBaseline(gitRoot, explicitBase string, getenv func(string) string) (
 			baseRef = "origin/" + v
 		} else {
 			for _, candidate := range []string{"origin/HEAD", "origin/main", "origin/master", "main", "master"} {
-				if _, err := runGit(gitRoot, "rev-parse", "--verify", "--quiet", candidate+"^{commit}"); err == nil {
+				if _, err := runGit(ctx, gitRoot, "rev-parse", "--verify", "--quiet", candidate+"^{commit}"); err == nil {
 					baseRef = candidate
 					break
 				}
@@ -128,15 +128,15 @@ func ResolveBaseline(gitRoot, explicitBase string, getenv func(string) string) (
 	if baseRef == "" {
 		return nil, errors.New("could not determine a base revision (pass --base <ref>, set CI_MERGE_REQUEST_DIFF_BASE_SHA, or fetch origin). NEVER treat a missing baseline as passing. If this is a shallow clone, fix with 'git fetch --unshallow' or GIT_DEPTH: 0")
 	}
-	if _, err := runGit(gitRoot, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}"); err != nil {
+	if _, err := runGit(ctx, gitRoot, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}"); err != nil {
 		return nil, fmt.Errorf("base revision does not resolve: '%s'. Fetch the branch/history first (e.g. git fetch origin). Refusing to pass without a baseline. If this is a shallow clone, fix with 'git fetch --unshallow' or GIT_DEPTH: 0", baseRef)
 	}
-	shallowOut, shallowErr := runGit(gitRoot, "rev-parse", "--is-shallow-repository")
+	shallowOut, shallowErr := runGit(ctx, gitRoot, "rev-parse", "--is-shallow-repository")
 	if shallowErr != nil {
 		return nil, fmt.Errorf("failed to inspect repository shallowness: %w", shallowErr)
 	}
 	shallow := strings.TrimSpace(shallowOut) == "true"
-	mbOut, mbErr := runGit(gitRoot, "merge-base", "HEAD", baseRef)
+	mbOut, mbErr := runGit(ctx, gitRoot, "merge-base", "HEAD", baseRef)
 	mergeBase := strings.TrimSpace(mbOut)
 	if mbErr != nil || mergeBase == "" {
 		if shallow {
@@ -144,7 +144,7 @@ func ResolveBaseline(gitRoot, explicitBase string, getenv func(string) string) (
 		}
 		return nil, fmt.Errorf("no merge-base between HEAD and '%s' (histories unrelated?). Pass --base with a common ancestor. Refusing to pass without a baseline", baseRef)
 	}
-	if _, err := runGit(gitRoot, "cat-file", "-e", mergeBase+"^{commit}"); err != nil {
+	if _, err := runGit(ctx, gitRoot, "cat-file", "-e", mergeBase+"^{commit}"); err != nil {
 		if shallow {
 			return nil, fmt.Errorf("shallow clone: merge-base commit %s is not present locally. Fix with 'git fetch --unshallow' or GIT_DEPTH: 0", mergeBase)
 		}
@@ -156,8 +156,8 @@ func ResolveBaseline(gitRoot, explicitBase string, getenv func(string) string) (
 // Compute builds the authoritative changed-file set from NUL-delimited
 // --name-status and exact hunks from a strict machine-readable unified diff
 // (working tree vs merge-base), then marks untracked Go files as new.
-func Compute(gitRoot, mergeBase string) (*Set, error) {
-	nsOut, err := runGit(gitRoot, "diff", "-z", "--name-status", "-M", "--no-color", "--no-ext-diff", "--no-textconv", mergeBase)
+func Compute(ctx context.Context, gitRoot, mergeBase string) (*Set, error) {
+	nsOut, err := runGit(ctx, gitRoot, "diff", "-z", "--name-status", "-M", "--no-color", "--no-ext-diff", "--no-textconv", mergeBase)
 	if err != nil {
 		return nil, fmt.Errorf("git diff --name-status against merge-base failed: %w", err)
 	}
@@ -170,7 +170,7 @@ func Compute(gitRoot, mergeBase string) (*Set, error) {
 		return nil, err
 	}
 
-	diffOut, err := runGit(gitRoot, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
+	diffOut, err := runGit(ctx, gitRoot, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
 		"--src-prefix=a/", "--dst-prefix=b/", mergeBase)
 	if err != nil {
 		return nil, fmt.Errorf("git diff against merge-base failed: %w", err)
@@ -192,7 +192,7 @@ func Compute(gitRoot, mergeBase string) (*Set, error) {
 		if !isTrickyEntry(e) && matched[e.Path] {
 			continue
 		}
-		hunks, isBinary, found, err := fetchFileHunks(gitRoot, mergeBase, *e)
+		hunks, isBinary, found, err := fetchFileHunks(ctx, gitRoot, mergeBase, *e)
 		if err != nil {
 			return nil, err
 		}
@@ -209,7 +209,7 @@ func Compute(gitRoot, mergeBase string) (*Set, error) {
 		}
 	}
 
-	untracked, err := runGit(gitRoot, "ls-files", "-z", "--others", "--exclude-standard")
+	untracked, err := runGit(ctx, gitRoot, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files untracked failed: %w", err)
 	}
@@ -266,53 +266,77 @@ func parseNameStatus(data string) ([]statusEntry, error) {
 		if st == "" {
 			return nil, errors.New("empty status record")
 		}
-		code := st[0]
-		switch code {
+		var e statusEntry
+		var err error
+		switch st[0] {
 		case 'A', 'M', 'D', 'T':
-			if len(st) != 1 {
-				return nil, fmt.Errorf("malformed status record %q", st)
-			}
-			if i >= len(tokens) {
-				return nil, fmt.Errorf("truncated path for status %q", st)
-			}
-			raw := tokens[i]
-			i++
-			if raw == "" {
-				return nil, fmt.Errorf("empty path for status %q", st)
-			}
-			p := normalizeRel(raw)
-			if p == "" || p == "." {
-				return nil, fmt.Errorf("invalid path %q", raw)
-			}
-			out = append(out, statusEntry{Code: code, Path: p})
+			e, i, err = parseSinglePathStatus(st, tokens, i)
 		case 'R', 'C':
-			if len(st) < 2 {
-				return nil, fmt.Errorf("malformed status record %q", st)
-			}
-			score := st[1:]
-			for _, r := range score {
-				if r < '0' || r > '9' {
-					return nil, fmt.Errorf("malformed status record %q", st)
-				}
-			}
-			if i+1 >= len(tokens) {
-				return nil, fmt.Errorf("truncated paths for status %q", st)
-			}
-			oldRaw, newRaw := tokens[i], tokens[i+1]
-			i += 2
-			if oldRaw == "" || newRaw == "" {
-				return nil, fmt.Errorf("empty path for status %q", st)
-			}
-			oldP, newP := normalizeRel(oldRaw), normalizeRel(newRaw)
-			if oldP == "" || oldP == "." || newP == "" || newP == "." {
-				return nil, fmt.Errorf("invalid paths for status %q", st)
-			}
-			out = append(out, statusEntry{Code: code, Score: score, OldPath: oldP, Path: newP})
+			e, i, err = parseRenameCopyStatus(st, tokens, i)
 		default:
 			return nil, fmt.Errorf("unknown status record %q", st)
 		}
+		if err != nil {
+			return nil, err
+		}
+		e.Code = st[0]
+		out = append(out, e)
 	}
 	return out, nil
+}
+
+// parseSinglePathStatus parses an A/M/D/T record: the status token is followed
+// by exactly one path.
+func parseSinglePathStatus(st string, tokens []string, i int) (statusEntry, int, error) {
+	if len(st) != 1 {
+		return statusEntry{}, i, fmt.Errorf("malformed status record %q", st)
+	}
+	if i >= len(tokens) {
+		return statusEntry{}, i, fmt.Errorf("truncated path for status %q", st)
+	}
+	raw := tokens[i]
+	i++
+	p, err := validateStatusPath(raw, st)
+	return statusEntry{Path: p}, i, err
+}
+
+// parseRenameCopyStatus parses an R/C record: status token with optional
+// score, followed by old and new paths.
+func parseRenameCopyStatus(st string, tokens []string, i int) (statusEntry, int, error) {
+	if len(st) < 2 {
+		return statusEntry{}, i, fmt.Errorf("malformed status record %q", st)
+	}
+	score := st[1:]
+	for _, r := range score {
+		if r < '0' || r > '9' {
+			return statusEntry{}, i, fmt.Errorf("malformed status record %q", st)
+		}
+	}
+	if i+1 >= len(tokens) {
+		return statusEntry{}, i, fmt.Errorf("truncated paths for status %q", st)
+	}
+	oldRaw, newRaw := tokens[i], tokens[i+1]
+	i += 2
+	oldP, err := validateStatusPath(oldRaw, st)
+	if err != nil {
+		return statusEntry{}, i, err
+	}
+	newP, err := validateStatusPath(newRaw, st)
+	if err != nil {
+		return statusEntry{}, i, err
+	}
+	return statusEntry{Score: score, OldPath: oldP, Path: newP}, i, nil
+}
+
+func validateStatusPath(raw, st string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("empty path for status %q", st)
+	}
+	p := normalizeRel(raw)
+	if p == "" || p == "." {
+		return "", fmt.Errorf("invalid path %q", raw)
+	}
+	return p, nil
 }
 
 func (e *statusEntry) isTricky() bool {
@@ -366,27 +390,12 @@ func applyBulkSections(set *Set, entries []statusEntry, byPath map[string]*statu
 	matched := map[string]bool{}
 	states := map[string]*sectionState{}
 	for _, sec := range sections {
-		cand := sec.candidatePath()
-		// Tricky paths make the whitespace-split parse of the diff --git
-		// line ambiguous, so candidatePath can collide with an ordinary
-		// entry (e.g. "dir b/README.md" vs "README.md"): match the exact
-		// line git emits for a tricky entry first.
-		te := matchTrickySection(sec, entries)
-		e := te
-		if e == nil {
-			if cand == "" {
-				if sectionReferencesTricky(sec, entries) {
-					continue
-				}
-				return nil, fmt.Errorf("git diff section has no recognizable path: %q", sec.diffLine)
-			}
-			e = byPath[cand]
-			if e == nil {
-				if sectionReferencesTricky(sec, entries) {
-					continue
-				}
-				return nil, fmt.Errorf("git diff section path %q is not in --name-status output", cand)
-			}
+		e, skip, err := resolveSectionEntry(sec, entries, byPath)
+		if err != nil {
+			return nil, err
+		}
+		if skip {
+			continue
 		}
 		if isTrickyEntry(e) {
 			// Tricky entries carry no bulk hunks: fetchFileHunks resolves
@@ -411,26 +420,54 @@ func applyBulkSections(set *Set, entries []statusEntry, byPath map[string]*statu
 		if err != nil {
 			return nil, err
 		}
-		if e.Code == 'T' {
-			// Only the new half (or a plain single section) contributes
-			// content; the delete half describes removed content only.
-			if kind != 'd' {
-				if sec.isBinary {
-					fc.IsBinary = true
-				}
-				fc.Hunks = append(fc.Hunks, sec.hunks...)
-			}
-		} else {
-			if sec.isBinary {
-				fc.IsBinary = true
-			}
-			if e.Code != 'D' {
-				fc.Hunks = append(fc.Hunks, sec.hunks...)
-			}
-		}
+		applySectionContent(fc, sec, e, kind)
 		matched[e.Path] = true
 	}
 	return matched, nil
+}
+
+// resolveSectionEntry matches a diff section to its --name-status entry. skip
+// reports a section that must be ignored (it only references tricky paths
+// that fetchFileHunks handles per file).
+func resolveSectionEntry(sec diffSection, entries []statusEntry, byPath map[string]*statusEntry) (e *statusEntry, skip bool, err error) {
+	// Tricky paths make the whitespace-split parse of the diff --git
+	// line ambiguous, so candidatePath can collide with an ordinary
+	// entry (e.g. "dir b/README.md" vs "README.md"): match the exact
+	// line git emits for a tricky entry first.
+	if te := matchTrickySection(sec, entries); te != nil {
+		return te, false, nil
+	}
+	cand := sec.candidatePath()
+	if cand == "" {
+		if sectionReferencesTricky(sec, entries) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("git diff section has no recognizable path: %q", sec.diffLine)
+	}
+	e = byPath[cand]
+	if e == nil {
+		if sectionReferencesTricky(sec, entries) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("git diff section path %q is not in --name-status output", cand)
+	}
+	return e, false, nil
+}
+
+// applySectionContent appends a section's hunks to the file change. For a
+// typechange only the new half (or a plain single section) contributes
+// content; the delete half describes removed content only. Deleted paths
+// never gain hunks.
+func applySectionContent(fc *FileChange, sec diffSection, e *statusEntry, kind byte) {
+	if e.Code == 'T' && kind == 'd' {
+		return
+	}
+	if sec.isBinary {
+		fc.IsBinary = true
+	}
+	if e.Code != 'D' {
+		fc.Hunks = append(fc.Hunks, sec.hunks...)
+	}
 }
 
 // sectionState tracks how many diff sections a path already contributed.
@@ -463,26 +500,32 @@ func trackSectionState(states map[string]*sectionState, e *statusEntry, sec diff
 	}
 	kind := sectionKind(sec)
 	if e.Code == 'T' && kind != 'p' {
-		if kind == 'd' {
-			if st.deleteHalf {
-				return 0, fmt.Errorf("duplicate delete half of typechange section for %q", e.Path)
-			}
-			st.deleteHalf = true
-		} else {
-			if st.newHalf {
-				return 0, fmt.Errorf("duplicate new half of typechange section for %q", e.Path)
-			}
-			st.newHalf = true
-		}
-		if st.plain {
-			return 0, fmt.Errorf("mixed half and plain sections for typechange %q", e.Path)
-		}
-		return kind, nil
+		return trackTypechangeHalf(st, e, kind)
 	}
 	if st.deleteHalf || st.newHalf || st.plain {
 		return 0, fmt.Errorf("duplicate git diff section for %q", e.Path)
 	}
 	st.plain = true
+	return kind, nil
+}
+
+// trackTypechangeHalf records one half (delete or new) of a split typechange
+// section and rejects duplicates and mixes with plain sections.
+func trackTypechangeHalf(st *sectionState, e *statusEntry, kind byte) (byte, error) {
+	if kind == 'd' {
+		if st.deleteHalf {
+			return 0, fmt.Errorf("duplicate delete half of typechange section for %q", e.Path)
+		}
+		st.deleteHalf = true
+	} else {
+		if st.newHalf {
+			return 0, fmt.Errorf("duplicate new half of typechange section for %q", e.Path)
+		}
+		st.newHalf = true
+	}
+	if st.plain {
+		return 0, fmt.Errorf("mixed half and plain sections for typechange %q", e.Path)
+	}
 	return kind, nil
 }
 
@@ -580,30 +623,62 @@ func (sec diffSection) candidatePath() string {
 }
 
 func verifySection(sec diffSection, e *statusEntry) error {
-	wantOld, wantNew := e.Path, e.Path
-	if e.Code == 'R' || e.Code == 'C' {
-		wantOld, wantNew = e.OldPath, e.Path
-	}
-	if !sec.diffPathsOK && !isTrickyEntry(e) {
-		return fmt.Errorf("unparseable diff --git line %q", sec.diffLine)
-	}
-	// Tricky diff --git lines cannot be split unambiguously, so their parsed
-	// old/new paths are not trustworthy; the per-line headers below are.
-	if !isTrickyEntry(e) && (sec.diffOld != wantOld || sec.diffNew != wantNew) {
-		return fmt.Errorf("diff --git paths %q -> %q do not match name-status (%q -> %q)", sec.diffOld, sec.diffNew, wantOld, wantNew)
+	code := effectiveStatusCode(sec, e)
+	if err := verifySectionPaths(sec, e); err != nil {
+		return err
 	}
 	if sec.deletedFileMode && sec.newFileMode {
 		return errors.New("combined deleted and new file mode headers")
 	}
-	// Typechange splits into a delete-half and a new-half section; verify
-	// each against the deletion/addition rules it represents.
-	code := e.Code
+	if err := verifyStatusHeaders(sec, code, e); err != nil {
+		return err
+	}
+	if err := verifyMinusHeader(sec, code, e); err != nil {
+		return err
+	}
+	if err := verifyPlusHeader(sec, code, e); err != nil {
+		return err
+	}
+	return verifySectionConsistency(sec, code, e)
+}
+
+// effectiveStatusCode maps each half of a split typechange to the plain
+// status code it represents (a delete half acts as 'D', a new half as 'A').
+func effectiveStatusCode(sec diffSection, e *statusEntry) byte {
 	switch {
 	case e.Code == 'T' && sec.deletedFileMode:
-		code = 'D'
+		return 'D'
 	case e.Code == 'T' && sec.newFileMode:
-		code = 'A'
+		return 'A'
+	default:
+		return e.Code
 	}
+}
+
+func statusPaths(e *statusEntry) (wantOld, wantNew string) {
+	if e.Code == 'R' || e.Code == 'C' {
+		return e.OldPath, e.Path
+	}
+	return e.Path, e.Path
+}
+
+// verifySectionPaths cross-checks the parsed diff --git paths against the
+// name-status entry; tricky lines are exempt because they cannot be split
+// unambiguously (the per-line headers below are checked instead).
+func verifySectionPaths(sec diffSection, e *statusEntry) error {
+	if !sec.diffPathsOK && !isTrickyEntry(e) {
+		return fmt.Errorf("unparseable diff --git line %q", sec.diffLine)
+	}
+	wantOld, wantNew := statusPaths(e)
+	if !isTrickyEntry(e) && (sec.diffOld != wantOld || sec.diffNew != wantNew) {
+		return fmt.Errorf("diff --git paths %q -> %q do not match name-status (%q -> %q)", sec.diffOld, sec.diffNew, wantOld, wantNew)
+	}
+	return nil
+}
+
+// verifyStatusHeaders checks the rename/copy/add/delete header rules that
+// follow from the status code.
+func verifyStatusHeaders(sec diffSection, code byte, e *statusEntry) error {
 	switch code {
 	case 'R':
 		if !sec.hasRename || sec.hasCopy || sec.renameFrom != e.OldPath || sec.renameTo != e.Path {
@@ -626,38 +701,54 @@ func verifySection(sec diffSection, e *statusEntry) error {
 			return errors.New("unexpected rename/copy header on modified file")
 		}
 	}
-	if sec.minusSet {
-		switch code {
-		case 'A':
-			if !sec.minusDevNull {
-				return errors.New("added file must have /dev/null old header")
-			}
-		case 'D', 'M', 'T':
-			if sec.minusDevNull || sec.minusPath != e.Path {
-				return fmt.Errorf("old header %q does not match %q", sec.minusPath, e.Path)
-			}
-		case 'R', 'C':
-			if sec.minusDevNull || sec.minusPath != e.OldPath {
-				return fmt.Errorf("old header %q does not match %q", sec.minusPath, e.OldPath)
-			}
+	return nil
+}
+
+func verifyMinusHeader(sec diffSection, code byte, e *statusEntry) error {
+	if !sec.minusSet {
+		return nil
+	}
+	switch code {
+	case 'A':
+		if !sec.minusDevNull {
+			return errors.New("added file must have /dev/null old header")
+		}
+	case 'D', 'M', 'T':
+		if sec.minusDevNull || sec.minusPath != e.Path {
+			return fmt.Errorf("old header %q does not match %q", sec.minusPath, e.Path)
+		}
+	case 'R', 'C':
+		if sec.minusDevNull || sec.minusPath != e.OldPath {
+			return fmt.Errorf("old header %q does not match %q", sec.minusPath, e.OldPath)
 		}
 	}
-	if sec.plusSet {
-		switch code {
-		case 'D':
-			if !sec.plusDevNull {
-				return errors.New("deleted file must have /dev/null new header")
-			}
-		case 'A', 'M', 'T':
-			if sec.plusDevNull || sec.plusPath != e.Path {
-				return fmt.Errorf("new header %q does not match %q", sec.plusPath, e.Path)
-			}
-		case 'R', 'C':
-			if sec.plusDevNull || sec.plusPath != e.Path {
-				return fmt.Errorf("new header %q does not match %q", sec.plusPath, e.Path)
-			}
+	return nil
+}
+
+func verifyPlusHeader(sec diffSection, code byte, e *statusEntry) error {
+	if !sec.plusSet {
+		return nil
+	}
+	switch code {
+	case 'D':
+		if !sec.plusDevNull {
+			return errors.New("deleted file must have /dev/null new header")
+		}
+	case 'A', 'M', 'T':
+		if sec.plusDevNull || sec.plusPath != e.Path {
+			return fmt.Errorf("new header %q does not match %q", sec.plusPath, e.Path)
+		}
+	case 'R', 'C':
+		if sec.plusDevNull || sec.plusPath != e.Path {
+			return fmt.Errorf("new header %q does not match %q", sec.plusPath, e.Path)
 		}
 	}
+	return nil
+}
+
+// verifySectionConsistency rejects hunks without headers, hunks in binary
+// diffs, and added lines in a typechange's delete half.
+func verifySectionConsistency(sec diffSection, code byte, e *statusEntry) error {
 	if len(sec.hunks) > 0 && (!sec.minusSet || !sec.plusSet) {
 		return errors.New("hunks without ---/+++ headers")
 	}
@@ -671,7 +762,7 @@ func verifySection(sec diffSection, e *statusEntry) error {
 	return nil
 }
 
-func fetchFileHunks(gitRoot, mergeBase string, e statusEntry) ([]LineRange, bool, bool, error) {
+func fetchFileHunks(ctx context.Context, gitRoot, mergeBase string, e statusEntry) ([]LineRange, bool, bool, error) {
 	paths := []string{e.Path}
 	if (e.Code == 'R' || e.Code == 'C') && e.OldPath != "" && e.OldPath != e.Path {
 		paths = []string{e.OldPath, e.Path}
@@ -679,7 +770,7 @@ func fetchFileHunks(gitRoot, mergeBase string, e statusEntry) ([]LineRange, bool
 	args := []string{"--literal-pathspecs", "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
 		"--src-prefix=a/", "--dst-prefix=b/", mergeBase, "--"}
 	args = append(args, paths...)
-	out, err := runGit(gitRoot, args...)
+	out, err := runGit(ctx, gitRoot, args...)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("git diff for %q failed: %w", e.Path, err)
 	}
@@ -693,37 +784,44 @@ func fetchFileHunks(gitRoot, mergeBase string, e statusEntry) ([]LineRange, bool
 	if e.Code == 'T' {
 		// A typechange splits into a delete-half and a new-half section;
 		// only the new (non-deleted) half carries the current content.
-		if len(sections) > 2 {
-			return nil, false, false, fmt.Errorf("git diff for %q produced %d file sections", e.Path, len(sections))
-		}
-		states := map[string]*sectionState{}
-		var hunks []LineRange
-		isBinary := false
-		for _, sec := range sections {
-			if err := verifySection(sec, &e); err != nil {
-				return nil, false, false, fmt.Errorf("git diff for %q: %w", e.Path, err)
-			}
-			kind, err := trackSectionState(states, &e, sec)
-			if err != nil {
-				return nil, false, false, fmt.Errorf("git diff for %q: %w", e.Path, err)
-			}
-			if kind == 'd' {
-				if len(sec.hunks) > 0 {
-					return nil, false, false, fmt.Errorf("git diff for %q: typechange delete half contains added lines", e.Path)
-				}
-				continue
-			}
-			hunks = append(hunks, sec.hunks...)
-			if sec.isBinary {
-				isBinary = true
-			}
-		}
-		return hunks, isBinary, true, nil
+		hunks, isBinary, err := typechangeFileHunks(e, sections)
+		return hunks, isBinary, true, err
 	}
 	if len(sections) > 1 {
 		return nil, false, false, fmt.Errorf("git diff for %q produced %d file sections", e.Path, len(sections))
 	}
 	return sections[0].hunks, sections[0].isBinary, true, nil
+}
+
+// typechangeFileHunks verifies the delete/new halves of a typechange section
+// pair and collects only the new half's hunks.
+func typechangeFileHunks(e statusEntry, sections []diffSection) ([]LineRange, bool, error) {
+	if len(sections) > 2 {
+		return nil, false, fmt.Errorf("git diff for %q produced %d file sections", e.Path, len(sections))
+	}
+	states := map[string]*sectionState{}
+	var hunks []LineRange
+	isBinary := false
+	for _, sec := range sections {
+		if err := verifySection(sec, &e); err != nil {
+			return nil, false, fmt.Errorf("git diff for %q: %w", e.Path, err)
+		}
+		kind, err := trackSectionState(states, &e, sec)
+		if err != nil {
+			return nil, false, fmt.Errorf("git diff for %q: %w", e.Path, err)
+		}
+		if kind == 'd' {
+			if len(sec.hunks) > 0 {
+				return nil, false, fmt.Errorf("git diff for %q: typechange delete half contains added lines", e.Path)
+			}
+			continue
+		}
+		hunks = append(hunks, sec.hunks...)
+		if sec.isBinary {
+			isBinary = true
+		}
+	}
+	return hunks, isBinary, nil
 }
 
 // Matches reports whether a finding at line in file should be reported.
@@ -751,10 +849,7 @@ func (s *Set) Matches(file string, line int, wholeFiles bool) bool {
 			return true
 		}
 	}
-	if wholeFiles {
-		return true
-	}
-	return false
+	return wholeFiles
 }
 
 // GoFiles returns repo-relative paths of non-deleted changed .go files.
@@ -889,23 +984,17 @@ func parseUnifiedDiff(data string) ([]diffSection, error) {
 	if data == "" {
 		return nil, nil
 	}
-	if strings.HasSuffix(data, "\n") {
-		data = data[:len(data)-1]
-	}
-	lines := strings.Split(data, "\n")
+	lines := strings.Split(strings.TrimSuffix(data, "\n"), "\n")
 	var sections []diffSection
 	var cur *diffSection
 	inBinaryPatch := false
 	for i := 0; i < len(lines); {
 		line := lines[i]
-		if inBinaryPatch {
-			if strings.HasPrefix(line, "diff --git ") {
-				inBinaryPatch = false
-			} else {
-				i++
-				continue
-			}
+		if inBinaryPatch && !strings.HasPrefix(line, "diff --git ") {
+			i++
+			continue
 		}
+		inBinaryPatch = false
 		if strings.Contains(line, "\x1b[") {
 			return nil, fmt.Errorf("ANSI escape in diff header: %q", line)
 		}
@@ -913,10 +1002,7 @@ func parseUnifiedDiff(data string) ([]diffSection, error) {
 			if cur != nil {
 				sections = append(sections, *cur)
 			}
-			cur = &diffSection{diffLine: line, rawHeaders: []string{line}}
-			if oldP, newP, ok := ParseDiffGitPaths(line); ok {
-				cur.diffOld, cur.diffNew, cur.diffPathsOK = oldP, newP, true
-			}
+			cur = newDiffSection(line)
 			i++
 			continue
 		}
@@ -924,146 +1010,229 @@ func parseUnifiedDiff(data string) ([]diffSection, error) {
 			return nil, fmt.Errorf("diff header line before any file section: %q", line)
 		}
 		if strings.HasPrefix(line, "@@") {
-			m := hunkRe.FindStringSubmatch(line)
-			if m == nil {
-				return nil, fmt.Errorf("malformed hunk header: %q", line)
+			next, err := parseHunk(lines, i, cur)
+			if err != nil {
+				return nil, err
 			}
-			oldRem := 1
-			if m[2] != "" {
-				oldRem, _ = strconv.Atoi(m[2])
-			}
-			newStart, _ := strconv.Atoi(m[3])
-			newRem := 1
-			if m[4] != "" {
-				newRem, _ = strconv.Atoi(m[4])
-			}
-			newTotal := newRem
-			j := i + 1
-			for oldRem > 0 || newRem > 0 {
-				if j >= len(lines) {
-					return nil, fmt.Errorf("truncated hunk in %q", cur.diffLine)
-				}
-				body := lines[j]
-				if strings.HasPrefix(body, `\`) {
-					j++
-					continue
-				}
-				if body == "" {
-					return nil, fmt.Errorf("invalid empty hunk body line in %q", cur.diffLine)
-				}
-				switch body[0] {
-				case ' ':
-					if oldRem <= 0 || newRem <= 0 {
-						return nil, fmt.Errorf("unexpected context line in hunk for %q", cur.diffLine)
-					}
-					oldRem--
-					newRem--
-				case '-':
-					if oldRem <= 0 {
-						return nil, fmt.Errorf("unexpected deletion line in hunk for %q", cur.diffLine)
-					}
-					oldRem--
-				case '+':
-					if newRem <= 0 {
-						return nil, fmt.Errorf("unexpected addition line in hunk for %q", cur.diffLine)
-					}
-					newRem--
-				default:
-					return nil, fmt.Errorf("unexpected hunk body line %q in %q", body, cur.diffLine)
-				}
-				j++
-			}
-			for j < len(lines) && strings.HasPrefix(lines[j], `\`) {
-				j++
-			}
-			if newTotal > 0 {
-				cur.hunks = append(cur.hunks, LineRange{Start: newStart, End: newStart + newTotal - 1})
-			}
-			i = j
+			i = next
 			continue
 		}
-		cur.rawHeaders = append(cur.rawHeaders, line)
-		switch {
-		case strings.HasPrefix(line, "old mode "):
-			if !modeRe.MatchString(strings.TrimPrefix(line, "old mode ")) {
-				return nil, fmt.Errorf("malformed mode header: %q", line)
-			}
-		case strings.HasPrefix(line, "new mode "):
-			if !modeRe.MatchString(strings.TrimPrefix(line, "new mode ")) {
-				return nil, fmt.Errorf("malformed mode header: %q", line)
-			}
-		case strings.HasPrefix(line, "deleted file mode "):
-			if !modeRe.MatchString(strings.TrimPrefix(line, "deleted file mode ")) {
-				return nil, fmt.Errorf("malformed mode header: %q", line)
-			}
-			cur.deletedFileMode = true
-		case strings.HasPrefix(line, "new file mode "):
-			if !modeRe.MatchString(strings.TrimPrefix(line, "new file mode ")) {
-				return nil, fmt.Errorf("malformed mode header: %q", line)
-			}
-			cur.newFileMode = true
-		case strings.HasPrefix(line, "similarity index "):
-			if !percentRe.MatchString(strings.TrimPrefix(line, "similarity index ")) {
-				return nil, fmt.Errorf("malformed similarity header: %q", line)
-			}
-		case strings.HasPrefix(line, "dissimilarity index "):
-			if !percentRe.MatchString(strings.TrimPrefix(line, "dissimilarity index ")) {
-				return nil, fmt.Errorf("malformed dissimilarity header: %q", line)
-			}
-		case strings.HasPrefix(line, "index "):
-			if !indexRe.MatchString(strings.TrimPrefix(line, "index ")) {
-				return nil, fmt.Errorf("malformed index header: %q", line)
-			}
-		case strings.HasPrefix(line, "rename from "):
-			p, err := parsePathValue(strings.TrimPrefix(line, "rename from "))
-			if err != nil {
-				return nil, fmt.Errorf("malformed rename header: %w", err)
-			}
-			cur.renameFrom, cur.hasRename = p, true
-		case strings.HasPrefix(line, "rename to "):
-			p, err := parsePathValue(strings.TrimPrefix(line, "rename to "))
-			if err != nil {
-				return nil, fmt.Errorf("malformed rename header: %w", err)
-			}
-			cur.renameTo, cur.hasRename = p, true
-		case strings.HasPrefix(line, "copy from "):
-			p, err := parsePathValue(strings.TrimPrefix(line, "copy from "))
-			if err != nil {
-				return nil, fmt.Errorf("malformed copy header: %w", err)
-			}
-			cur.copyFrom, cur.hasCopy = p, true
-		case strings.HasPrefix(line, "copy to "):
-			p, err := parsePathValue(strings.TrimPrefix(line, "copy to "))
-			if err != nil {
-				return nil, fmt.Errorf("malformed copy header: %w", err)
-			}
-			cur.copyTo, cur.hasCopy = p, true
-		case strings.HasPrefix(line, "--- "):
-			p, devNull, err := parseFileHeaderStrict(strings.TrimPrefix(line, "--- "), "a/")
-			if err != nil {
-				return nil, fmt.Errorf("malformed old file header: %w", err)
-			}
-			cur.minusSet, cur.minusDevNull, cur.minusPath = true, devNull, p
-		case strings.HasPrefix(line, "+++ "):
-			p, devNull, err := parseFileHeaderStrict(strings.TrimPrefix(line, "+++ "), "b/")
-			if err != nil {
-				return nil, fmt.Errorf("malformed new file header: %w", err)
-			}
-			cur.plusSet, cur.plusDevNull, cur.plusPath = true, devNull, p
-		case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ") && strings.Contains(line, " and "):
-			cur.isBinary = true
-		case line == "GIT binary patch":
-			cur.isBinary = true
-			inBinaryPatch = true
-		default:
-			return nil, fmt.Errorf("unrecognized diff header line: %q", line)
+		binaryPatch, err := parseHeaderLine(line, cur)
+		if err != nil {
+			return nil, err
 		}
+		inBinaryPatch = binaryPatch
 		i++
 	}
 	if cur != nil {
 		sections = append(sections, *cur)
 	}
 	return sections, nil
+}
+
+func newDiffSection(diffLine string) *diffSection {
+	cur := &diffSection{diffLine: diffLine, rawHeaders: []string{diffLine}}
+	if oldP, newP, ok := ParseDiffGitPaths(diffLine); ok {
+		cur.diffOld, cur.diffNew, cur.diffPathsOK = oldP, newP, true
+	}
+	return cur
+}
+
+// parseHunk scans one @@ hunk: header range, counted body lines, and trailing
+// "\ No newline" markers, appending the added-line range to cur. It returns
+// the index of the first line after the hunk.
+func parseHunk(lines []string, i int, cur *diffSection) (int, error) {
+	m := hunkRe.FindStringSubmatch(lines[i])
+	if m == nil {
+		return i, fmt.Errorf("malformed hunk header: %q", lines[i])
+	}
+	oldRem := 1
+	if m[2] != "" {
+		oldRem, _ = strconv.Atoi(m[2])
+	}
+	newStart, _ := strconv.Atoi(m[3])
+	newRem := 1
+	if m[4] != "" {
+		newRem, _ = strconv.Atoi(m[4])
+	}
+	newTotal := newRem
+	j, err := scanHunkBody(lines, i+1, oldRem, newRem, cur.diffLine)
+	if err != nil {
+		return i, err
+	}
+	for j < len(lines) && strings.HasPrefix(lines[j], `\`) {
+		j++
+	}
+	if newTotal > 0 {
+		cur.hunks = append(cur.hunks, LineRange{Start: newStart, End: newStart + newTotal - 1})
+	}
+	return j, nil
+}
+
+// scanHunkBody walks the counted body lines of a hunk (context, deletions,
+// additions) and returns the index just past the counted body. "\ No newline"
+// markers carry no count.
+func scanHunkBody(lines []string, j, oldRem, newRem int, diffLine string) (int, error) {
+	for oldRem > 0 || newRem > 0 {
+		if j >= len(lines) {
+			return j, fmt.Errorf("truncated hunk in %q", diffLine)
+		}
+		body := lines[j]
+		if strings.HasPrefix(body, `\`) {
+			j++
+			continue
+		}
+		if body == "" {
+			return j, fmt.Errorf("invalid empty hunk body line in %q", diffLine)
+		}
+		var err error
+		switch body[0] {
+		case ' ':
+			err = hunkCountError(oldRem > 0 && newRem > 0, "context", diffLine)
+			oldRem--
+			newRem--
+		case '-':
+			err = hunkCountError(oldRem > 0, "deletion", diffLine)
+			oldRem--
+		case '+':
+			err = hunkCountError(newRem > 0, "addition", diffLine)
+			newRem--
+		default:
+			return j, fmt.Errorf("unexpected hunk body line %q in %q", body, diffLine)
+		}
+		if err != nil {
+			return j, err
+		}
+		j++
+	}
+	return j, nil
+}
+
+func hunkCountError(ok bool, what, diffLine string) error {
+	if ok {
+		return nil
+	}
+	return fmt.Errorf("unexpected %s line in hunk for %q", what, diffLine)
+}
+
+// parseHeaderLine parses one non-hunk diff header line into cur and reports
+// whether it opens a GIT binary patch body.
+func parseHeaderLine(line string, cur *diffSection) (binaryPatch bool, err error) {
+	cur.rawHeaders = append(cur.rawHeaders, line)
+	switch {
+	case strings.HasPrefix(line, "old mode "), strings.HasPrefix(line, "new mode "),
+		strings.HasPrefix(line, "deleted file mode "), strings.HasPrefix(line, "new file mode "),
+		strings.HasPrefix(line, "similarity index "), strings.HasPrefix(line, "dissimilarity index "),
+		strings.HasPrefix(line, "index "):
+		return false, parseMetaHeader(line, cur)
+	case strings.HasPrefix(line, "rename from "), strings.HasPrefix(line, "rename to "),
+		strings.HasPrefix(line, "copy from "), strings.HasPrefix(line, "copy to "),
+		strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "),
+		strings.HasPrefix(line, "Binary files "), line == "GIT binary patch":
+		return parsePathHeader(line, cur)
+	default:
+		return false, fmt.Errorf("unrecognized diff header line: %q", line)
+	}
+}
+
+// parseMetaHeader validates the path-less metadata headers: file modes,
+// similarity percentages, and index lines. New/deleted file modes are
+// recorded on the section.
+func parseMetaHeader(line string, cur *diffSection) error {
+	switch {
+	case strings.HasPrefix(line, "old mode "):
+		return validateModeHeader(line, "old mode ")
+	case strings.HasPrefix(line, "new mode "):
+		return validateModeHeader(line, "new mode ")
+	case strings.HasPrefix(line, "deleted file mode "):
+		if err := validateModeHeader(line, "deleted file mode "); err != nil {
+			return err
+		}
+		cur.deletedFileMode = true
+		return nil
+	case strings.HasPrefix(line, "new file mode "):
+		if err := validateModeHeader(line, "new file mode "); err != nil {
+			return err
+		}
+		cur.newFileMode = true
+		return nil
+	case strings.HasPrefix(line, "similarity index "):
+		if !percentRe.MatchString(strings.TrimPrefix(line, "similarity index ")) {
+			return fmt.Errorf("malformed similarity header: %q", line)
+		}
+		return nil
+	case strings.HasPrefix(line, "dissimilarity index "):
+		if !percentRe.MatchString(strings.TrimPrefix(line, "dissimilarity index ")) {
+			return fmt.Errorf("malformed dissimilarity header: %q", line)
+		}
+		return nil
+	default:
+		if !indexRe.MatchString(strings.TrimPrefix(line, "index ")) {
+			return fmt.Errorf("malformed index header: %q", line)
+		}
+		return nil
+	}
+}
+
+func validateModeHeader(line, prefix string) error {
+	if !modeRe.MatchString(strings.TrimPrefix(line, prefix)) {
+		return fmt.Errorf("malformed mode header: %q", line)
+	}
+	return nil
+}
+
+// parsePathHeader parses path-carrying headers (rename/copy, ---/+++,
+// binary) into cur. It returns true for a "GIT binary patch" line, whose
+// body lines are skipped until the next file section.
+func parsePathHeader(line string, cur *diffSection) (binaryPatch bool, err error) {
+	switch {
+	case strings.HasPrefix(line, "rename from "):
+		p, err := parsePathValue(strings.TrimPrefix(line, "rename from "))
+		if err != nil {
+			return false, fmt.Errorf("malformed rename header: %w", err)
+		}
+		cur.renameFrom, cur.hasRename = p, true
+	case strings.HasPrefix(line, "rename to "):
+		p, err := parsePathValue(strings.TrimPrefix(line, "rename to "))
+		if err != nil {
+			return false, fmt.Errorf("malformed rename header: %w", err)
+		}
+		cur.renameTo, cur.hasRename = p, true
+	case strings.HasPrefix(line, "copy from "):
+		p, err := parsePathValue(strings.TrimPrefix(line, "copy from "))
+		if err != nil {
+			return false, fmt.Errorf("malformed copy header: %w", err)
+		}
+		cur.copyFrom, cur.hasCopy = p, true
+	case strings.HasPrefix(line, "copy to "):
+		p, err := parsePathValue(strings.TrimPrefix(line, "copy to "))
+		if err != nil {
+			return false, fmt.Errorf("malformed copy header: %w", err)
+		}
+		cur.copyTo, cur.hasCopy = p, true
+	case strings.HasPrefix(line, "--- "):
+		p, devNull, err := parseFileHeaderStrict(strings.TrimPrefix(line, "--- "), "a/")
+		if err != nil {
+			return false, fmt.Errorf("malformed old file header: %w", err)
+		}
+		cur.minusSet, cur.minusDevNull, cur.minusPath = true, devNull, p
+	case strings.HasPrefix(line, "+++ "):
+		p, devNull, err := parseFileHeaderStrict(strings.TrimPrefix(line, "+++ "), "b/")
+		if err != nil {
+			return false, fmt.Errorf("malformed new file header: %w", err)
+		}
+		cur.plusSet, cur.plusDevNull, cur.plusPath = true, devNull, p
+	case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ") && strings.Contains(line, " and "):
+		cur.isBinary = true
+	case line == "GIT binary patch":
+		cur.isBinary = true
+		return true, nil
+	default:
+		// Includes malformed "Binary files ..." headers: the strict parser
+		// must fail closed, never treat them as a binary patch body.
+		return false, fmt.Errorf("unrecognized diff header line: %q", line)
+	}
+	return false, nil
 }
 
 func parseFileHeaderStrict(value, wantPrefix string) (string, bool, error) {
@@ -1164,21 +1333,34 @@ func CleanGitPath(p string) string {
 // ParseFileHeader extracts the path from a "--- "/"+++ " diff header value.
 // devNull is true for /dev/null.
 func ParseFileHeader(value string) (path string, devNull bool) {
-	if strings.HasPrefix(value, `"`) {
-		if first, rest, ok := cutQuoted(value); ok && (rest == "" || rest == "\t") {
-			if u, err := strconv.Unquote(first); err == nil {
-				if u == "/dev/null" {
-					return "", true
-				}
-				return CleanGitPath(u), false
-			}
-		}
+	if u, devNull, quoted := unquoteFileHeader(value); quoted {
+		return u, devNull
 	}
 	p := DecodeGitPath(strings.TrimSuffix(value, "\t"))
 	if p == "/dev/null" {
 		return "", true
 	}
 	return CleanGitPath(p), false
+}
+
+// unquoteFileHeader resolves a C-quoted header value; quoted is false when
+// the value is not a well-formed quoted path.
+func unquoteFileHeader(value string) (path string, devNull, quoted bool) {
+	if !strings.HasPrefix(value, `"`) {
+		return "", false, false
+	}
+	first, rest, ok := cutQuoted(value)
+	if !ok || (rest != "" && rest != "\t") {
+		return "", false, false
+	}
+	u, err := strconv.Unquote(first)
+	if err != nil {
+		return "", false, false
+	}
+	if u == "/dev/null" {
+		return "", true, true
+	}
+	return CleanGitPath(u), false, true
 }
 
 // ParseDiffGitPaths extracts the old and new paths from a "diff --git" line,
@@ -1241,9 +1423,6 @@ func cutQuoted(s string) (first, rest string, ok bool) {
 // index refresh or lock (GIT_OPTIONAL_LOCKS=0), and a process group that is
 // killed as a whole on cancellation.
 func NewReadOnlyGitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	full := append([]string{
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
@@ -1278,8 +1457,8 @@ func NewReadOnlyGitCmd(ctx context.Context, dir string, args ...string) *exec.Cm
 	return cmd
 }
 
-func runGit(dir string, args ...string) (string, error) {
-	cmd := NewReadOnlyGitCmd(context.Background(), dir, args...)
+func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := NewReadOnlyGitCmd(ctx, dir, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

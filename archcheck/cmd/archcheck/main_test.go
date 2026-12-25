@@ -89,7 +89,7 @@ func TestBinaryAndGoVetIntegration(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	bin := filepath.Join(binDir, "archcheck")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/archcheck")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/archcheck")
 	build.Dir = moduleRoot
 	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -149,7 +149,7 @@ func Use(s string) (*domain.Task, error) {
 }
 `,
 		})
-		cmd := exec.Command("go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -179,7 +179,7 @@ func Bad(raw string) domain.TaskID {
 }
 `,
 		})
-		cmd := exec.Command("go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -213,7 +213,7 @@ var _ = domain.Task{}
 		})
 		cfgPath := filepath.Join(t.TempDir(), "custom.yaml")
 		mustWriteFile(t, cfgPath, cfg)
-		cmd := exec.Command(bin, "-config", cfgPath, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "-config", cfgPath, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -245,7 +245,7 @@ import "example.com/e2e/domain"
 var _ = domain.Task{}
 `,
 		})
-		cmd := exec.Command(bin, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -266,7 +266,7 @@ var _ = domain.Task{}
 			"domain/domain.go":   "package domain\n",
 			"service/service.go": `package service`,
 		})
-		cmd := exec.Command("go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -280,7 +280,7 @@ var _ = domain.Task{}
 
 	t.Run("missing explicit -config path exits 1", func(t *testing.T) {
 		dir := writeModule(t, "", map[string]string{"domain/domain.go": "package domain\n"})
-		cmd := exec.Command(bin, "-config", filepath.Join(t.TempDir(), "nope.yaml"), "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "-config", filepath.Join(t.TempDir(), "nope.yaml"), "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -389,7 +389,7 @@ func Bad(raw string) []any {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				cmd := exec.Command(bin, tc.args...)
+				cmd := exec.CommandContext(t.Context(), bin, tc.args...)
 				cmd.Dir = dir
 				cmd.Env = append(cleanEnv(), tc.env...)
 				out, err := cmd.CombinedOutput()
@@ -441,7 +441,7 @@ import "example.com/e2e/domain"
 var _ = domain.Task{}
 `,
 		})
-		cmd := exec.Command(bin, "-min-severity", "blocking", "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "-min-severity", "blocking", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -465,7 +465,7 @@ var _ = domain.Task{}
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				cmd := exec.Command(bin, tc.args...)
+				cmd := exec.CommandContext(t.Context(), bin, tc.args...)
 				cmd.Dir = dir
 				cmd.Env = append(cleanEnv(), tc.env...)
 				out, err := cmd.CombinedOutput()
@@ -497,7 +497,7 @@ var _ = domain.Task{}
 				})
 				cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
 				mustWriteFile(t, cfgPath, tc.cfg)
-				cmd := exec.Command(bin, "-config", cfgPath, "./...")
+				cmd := exec.CommandContext(t.Context(), bin, "-config", cfgPath, "./...")
 				cmd.Dir = dir
 				cmd.Env = cleanEnv()
 				out, err := cmd.CombinedOutput()

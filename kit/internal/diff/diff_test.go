@@ -48,7 +48,7 @@ func TestComputeHunksAndMatches(t *testing.T) {
 	repo, base := initRepo(t)
 	// Modify line 4 of a.go and add a line.
 	writeFile(t, filepath.Join(repo, "a.go"), "package a\n\nfunc A() int {\n\tx := 1\n\t_ = x\n\treturn 1\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestComputeHunksAndMatches(t *testing.T) {
 	// Staged edits are included in working tree vs merge-base.
 	writeFile(t, filepath.Join(repo, "b.go"), "package a\n\nfunc B() int {\n\treturn 22\n}\n")
 	gitRun(t, repo, "add", "b.go")
-	set, err = Compute(repo, base)
+	set, err = Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestComputeHunksAndMatches(t *testing.T) {
 func TestPureRenameDoesNotMatch(t *testing.T) {
 	repo, base := initRepo(t)
 	gitRun(t, repo, "mv", "a.go", "renamed.go")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestPureRenameDoesNotMatch(t *testing.T) {
 	}
 	// Adding a line to the renamed file matches only the added line.
 	writeFile(t, filepath.Join(repo, "renamed.go"), "package a\n\nfunc A() int {\n\treturn 1\n}\n\nfunc Extra() {}\n")
-	set, err = Compute(repo, base)
+	set, err = Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestPureRenameDoesNotMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRun(t, xrepo, "mv", "plain/x.go", "domain/x.go")
-	xset, err := Compute(xrepo, xbase)
+	xset, err := Compute(t.Context(), xrepo, xbase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestUntrackedGoFileIsNew(t *testing.T) {
 	repo, base := initRepo(t)
 	writeFile(t, filepath.Join(repo, "new.go"), "package a\n\nfunc New() {}\n")
 	writeFile(t, filepath.Join(repo, "notes.txt"), "hi\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestDeletedLinesOnlyDoNotMatch(t *testing.T) {
 	repo, base := initRepo(t)
 	// Remove a line without adding any.
 	writeFile(t, filepath.Join(repo, "a.go"), "package a\nfunc A() int {\n\treturn 1\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,14 +184,14 @@ func TestResolveBaselineExplicitAndErrors(t *testing.T) {
 	env := func(m map[string]string) func(string) string {
 		return func(k string) string { return m[k] }
 	}
-	bl, err := ResolveBaseline(repo, "master", env(nil))
+	bl, err := ResolveBaseline(t.Context(), repo, "master", env(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bl.MergeBase == "" || bl.BaseRef != "master" {
 		t.Fatalf("unexpected baseline: %+v", bl)
 	}
-	if _, err := ResolveBaseline(repo, "no-such-ref", env(nil)); err == nil || !strings.Contains(err.Error(), "base revision") {
+	if _, err := ResolveBaseline(t.Context(), repo, "no-such-ref", env(nil)); err == nil || !strings.Contains(err.Error(), "base revision") {
 		t.Fatalf("missing ref error: %v", err)
 	}
 	// A repo with no conventional baseline ref fails closed.
@@ -201,19 +201,19 @@ func TestResolveBaselineExplicitAndErrors(t *testing.T) {
 	writeFile(t, filepath.Join(nb, "a.go"), "package a\n")
 	gitRun(t, nb, "add", "-A")
 	gitRun(t, nb, "commit", "-qm", "work")
-	if _, err := ResolveBaseline(nb, "", env(nil)); err == nil || !strings.Contains(err.Error(), "base revision") {
+	if _, err := ResolveBaseline(t.Context(), nb, "", env(nil)); err == nil || !strings.Contains(err.Error(), "base revision") {
 		t.Fatalf("no baseline error: %v", err)
 	}
 	// Orphan history -> merge-base failure.
 	gitRun(t, repo, "checkout", "-q", "--orphan", "stray")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "orphan")
 	gitRun(t, repo, "checkout", "-q", "feature")
-	if _, err := ResolveBaseline(repo, "stray", env(nil)); err == nil || !strings.Contains(err.Error(), "merge-base") {
+	if _, err := ResolveBaseline(t.Context(), repo, "stray", env(nil)); err == nil || !strings.Contains(err.Error(), "merge-base") {
 		t.Fatalf("orphan baseline error: %v", err)
 	}
 	// Env resolution order: CI_MERGE_REQUEST_DIFF_BASE_SHA.
 	mb := bl.MergeBase
-	bl2, err := ResolveBaseline(repo, "", env(map[string]string{"CI_MERGE_REQUEST_DIFF_BASE_SHA": mb}))
+	bl2, err := ResolveBaseline(t.Context(), repo, "", env(map[string]string{"CI_MERGE_REQUEST_DIFF_BASE_SHA": mb}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestResolveBaselineExplicitAndErrors(t *testing.T) {
 	}
 	// origin/<target> branch.
 	gitRun(t, repo, "update-ref", "refs/remotes/origin/master", "master")
-	bl3, err := ResolveBaseline(repo, "", env(map[string]string{"CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "master"}))
+	bl3, err := ResolveBaseline(t.Context(), repo, "", env(map[string]string{"CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "master"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,14 +243,14 @@ func TestShallowCloneFailsClosedWithGITDEPTH(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
-	_, err := ResolveBaseline(shallow, "origin/master", func(string) string { return "" })
+	_, err := ResolveBaseline(t.Context(), shallow, "origin/master", func(string) string { return "" })
 	if err == nil {
 		t.Fatal("shallow clone baseline should fail")
 	}
 	if !strings.Contains(err.Error(), "GIT_DEPTH") || !strings.Contains(err.Error(), "base revision") {
 		t.Fatalf("shallow error should mention base revision and GIT_DEPTH: %v", err)
 	}
-	_, err = ResolveBaseline(shallow, "", func(string) string { return "" })
+	_, err = ResolveBaseline(t.Context(), shallow, "", func(string) string { return "" })
 	if err == nil {
 		t.Fatal("shallow clone with no refs should fail")
 	}
@@ -288,7 +288,7 @@ func TestNonASCIIAndQuotedPathParsing(t *testing.T) {
 	gitRun(t, repo, "commit", "-qm", "add non-ascii")
 	base2 := gitRun(t, repo, "rev-parse", "HEAD")
 	writeFile(t, filepath.Join(repo, name), "package a\n\nfunc Cafe() int {\n\treturn 2\n}\n")
-	set, err := Compute(repo, base2)
+	set, err := Compute(t.Context(), repo, base2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestHunkBodyHeaderLookalikesDoNotTruncate(t *testing.T) {
 	gitRun(t, repo, "commit", "-qm", "base")
 	base := gitRun(t, repo, "rev-parse", "HEAD")
 	writeFile(t, filepath.Join(repo, "hunk.go"), "package a\n\nfunc H() {\n++ b/decoy.go\nnew()\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestFilenameWithSpacesAndTrailingTabHeader(t *testing.T) {
 	gitRun(t, repo, "commit", "-qm", "base")
 	base := gitRun(t, repo, "rev-parse", "HEAD")
 	writeFile(t, filepath.Join(repo, "a b.go"), "package a\n\nfunc A() int {\n\treturn 2\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestColorAndPrefixConfigIgnored(t *testing.T) {
 	gitRun(t, repo, "config", "diff.relative", "true")
 	gitRun(t, repo, "config", "core.quotePath", "true")
 	writeFile(t, filepath.Join(repo, "a.go"), "package a\n\nfunc A() int {\n\treturn 2\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestTrickyFilenames(t *testing.T) {
 	for _, name := range names {
 		writeFile(t, filepath.Join(repo, filepath.FromSlash(name)), "changed\n")
 	}
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,14 +422,14 @@ func TestTrickyFilenames(t *testing.T) {
 }
 
 func TestBinaryDiffAlongsideGoEdit(t *testing.T) {
-	repo, base := initRepo(t)
+	repo, _ := initRepo(t)
 	writeFile(t, filepath.Join(repo, "img.bin"), string([]byte{0x00, 0x01, 0x02, 0x03}))
 	gitRun(t, repo, "add", "-A")
 	gitRun(t, repo, "commit", "-qm", "add binary")
-	base = gitRun(t, repo, "rev-parse", "HEAD")
+	base := gitRun(t, repo, "rev-parse", "HEAD")
 	writeFile(t, filepath.Join(repo, "a.go"), "package a\n\nfunc A() int {\n\treturn 2\n}\n")
 	writeFile(t, filepath.Join(repo, "img.bin"), string([]byte{0x00, 0x01, 0x02, 0x04}))
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestRenameWithEditSemantics(t *testing.T) {
 	base := gitRun(t, repo, "rev-parse", "HEAD")
 	gitRun(t, repo, "mv", "a.go", "renamed.go")
 	writeFile(t, filepath.Join(repo, "renamed.go"), "package a\n\nfunc A() int {\n\treturn 2\n}\n")
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestRenameWithEditSemantics(t *testing.T) {
 	}
 	gitRun(t, xrepo, "mv", "plain/x.go", "domain/x.go")
 	writeFile(t, filepath.Join(xrepo, "domain", "x.go"), strings.Replace(baseContent, "line3()", "line3new()", 1))
-	xset, err := Compute(xrepo, xbase)
+	xset, err := Compute(t.Context(), xrepo, xbase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestDeletedFileTrackedAndNeverMatches(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo, "a.go")); err != nil {
 		t.Fatal(err)
 	}
-	set, err := Compute(repo, base)
+	set, err := Compute(t.Context(), repo, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestTypechangeFileAndSymlink(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(repo, "a.go"), "package a\n\nfunc A() int {\n\treturn 42\n}\n")
 
-		set, err := Compute(repo, base)
+		set, err := Compute(t.Context(), repo, base)
 		if err != nil {
 			t.Fatalf("typechange file->symlink failed: %v", err)
 		}
@@ -666,7 +666,7 @@ func TestTypechangeFileAndSymlink(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(repo, "sym.go"), "package a\n\nfunc Sym() int {\n\treturn 7\n}\n")
 
-		set, err := Compute(repo, base)
+		set, err := Compute(t.Context(), repo, base)
 		if err != nil {
 			t.Fatalf("typechange symlink->file failed: %v", err)
 		}
@@ -693,7 +693,7 @@ func TestTypechangeFileAndSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		set, err := Compute(repo, base)
+		set, err := Compute(t.Context(), repo, base)
 		if err != nil {
 			t.Fatalf("tricky typechange failed: %v", err)
 		}
@@ -835,7 +835,7 @@ func TestTrickyPathBSlashCollision(t *testing.T) {
 		writeFile(t, filepath.Join(repo, "README.md"), "ordinary edited\n")
 		writeFile(t, filepath.Join(repo, "a.go"), "package a\n\nfunc A() int {\n\treturn 99\n}\n")
 
-		set, err := Compute(repo, base)
+		set, err := Compute(t.Context(), repo, base)
 		if err != nil {
 			t.Fatalf("tricky ' b/' collision failed: %v", err)
 		}
@@ -891,4 +891,11 @@ func TestTrickyPathBSlashCollision(t *testing.T) {
 			t.Fatal("mismatched ---/+++ under tricky diff --git line must fail closed")
 		}
 	})
+}
+
+func TestParseUnifiedDiffRejectsMalformedBinaryHeader(t *testing.T) {
+	data := "diff --git a/bin.dat b/bin.dat\nBinary files a/bin.dat truncated\n"
+	if secs, err := parseUnifiedDiff(data); err == nil {
+		t.Fatalf("malformed Binary files header must fail closed, got %+v", secs)
+	}
 }

@@ -29,7 +29,6 @@ type Options struct {
 	IncludeWorkingTreeSet bool
 	FailOnFindings        bool
 	Format                string
-	Context               context.Context
 }
 
 // Finding is one gate-integrity signal.
@@ -48,8 +47,9 @@ type Result struct {
 	Format   string
 }
 
-// Run performs the gate-integrity check and returns rendered output and exit code.
-func Run(opts Options) (string, int, error) {
+// Run performs the gate-integrity check bound to ctx and returns rendered
+// output and exit code.
+func Run(ctx context.Context, opts Options) (string, int, error) {
 	if opts.Repo == "" {
 		opts.Repo = "."
 	}
@@ -69,19 +69,33 @@ func Run(opts Options) (string, int, error) {
 	if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
 		return "", 2, fmt.Errorf("repository directory not found: %s", opts.Repo)
 	}
-	ctx := opts.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return "", 2, err
 	}
 	if _, err := git(ctx, repo, "rev-parse", "--is-inside-work-tree"); err != nil {
 		return "", 2, fmt.Errorf("not a git repository: %s", opts.Repo)
 	}
-	diffTexts, untracked, err := collectChanges(ctx, repo, opts)
+	findings, err := collectFindings(ctx, repo, opts)
 	if err != nil {
 		return "", 2, err
+	}
+	res := Result{Repo: repo, Findings: findings, Format: opts.Format}
+	out, err := render(res)
+	if err != nil {
+		return "", 2, err
+	}
+	if opts.FailOnFindings && len(findings) > 0 {
+		return out, 1, nil
+	}
+	return out, 0, nil
+}
+
+// collectFindings gathers every gate-integrity signal: touched gate files,
+// newly added weakening lines, and gate files hidden by .gitignore.
+func collectFindings(ctx context.Context, repo string, opts Options) ([]Finding, error) {
+	diffTexts, untracked, err := collectChanges(ctx, repo, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	touched := map[string]bool{}
@@ -122,6 +136,34 @@ func Run(opts Options) (string, int, error) {
 	}
 
 	seenReview := map[string]bool{}
+	findings, err = appendReviewFindings(ctx, repo, findings, added, seenReview)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(findings, func(i, j int) bool {
+		if findings[i].High != findings[j].High {
+			return findings[i].High
+		}
+		if findings[i].File != findings[j].File {
+			return findings[i].File < findings[j].File
+		}
+		if findings[i].Line != findings[j].Line {
+			return findings[i].Line < findings[j].Line
+		}
+		if findings[i].Tag != findings[j].Tag {
+			return findings[i].Tag < findings[j].Tag
+		}
+		return findings[i].Text < findings[j].Text
+	})
+	return findings, nil
+}
+
+// appendReviewFindings adds per-line weakening findings and gitignore-hidden
+// gate files, deduplicating through seenReview.
+func appendReviewFindings(ctx context.Context, repo string, findings []Finding, added []addedLine, seenReview map[string]bool) ([]Finding, error) {
 	for _, a := range added {
 		for _, tag := range reviewTags(a.File, a.Text) {
 			key := fmt.Sprintf("%s|%s|%d", tag, a.File, a.Line)
@@ -140,46 +182,19 @@ func Run(opts Options) (string, int, error) {
 	} {
 		ignored, err := isGitIgnored(ctx, repo, candidate)
 		if err != nil {
-			return "", 2, err
+			return nil, err
 		}
 		if ignored {
 			tag := "GITIGNORE-HIDDEN"
 			key := tag + "|" + candidate
-			if !seenReview[key] {
-				seenReview[key] = true
-				findings = append(findings, Finding{Tag: tag, File: candidate, Text: "ignored by .gitignore"})
+			if seenReview[key] {
+				continue
 			}
+			seenReview[key] = true
+			findings = append(findings, Finding{Tag: tag, File: candidate, Text: "ignored by .gitignore"})
 		}
 	}
-
-	if err := ctx.Err(); err != nil {
-		return "", 2, err
-	}
-	sort.SliceStable(findings, func(i, j int) bool {
-		if findings[i].High != findings[j].High {
-			return findings[i].High
-		}
-		if findings[i].File != findings[j].File {
-			return findings[i].File < findings[j].File
-		}
-		if findings[i].Line != findings[j].Line {
-			return findings[i].Line < findings[j].Line
-		}
-		if findings[i].Tag != findings[j].Tag {
-			return findings[i].Tag < findings[j].Tag
-		}
-		return findings[i].Text < findings[j].Text
-	})
-
-	res := Result{Repo: repo, Findings: findings, Format: opts.Format}
-	out, err := render(res)
-	if err != nil {
-		return "", 2, err
-	}
-	if opts.FailOnFindings && len(findings) > 0 {
-		return out, 1, nil
-	}
-	return out, 0, nil
+	return findings, nil
 }
 
 // collectChanges gathers the diff texts and untracked file list for the
@@ -189,67 +204,75 @@ func collectChanges(ctx context.Context, repo string, opts Options) ([]string, [
 	if !opts.IncludeWorkingTreeSet {
 		includeWT = opts.Base == ""
 	}
-	var diffTexts []string
-	addDiff := func(args ...string) error {
+	switch {
+	case opts.Base != "":
+		return baseChanges(ctx, repo, opts.Base, includeWT)
+	case opts.StagedOnly || !includeWT:
+		texts, err := runDiffs(ctx, repo, [][]string{{"--cached"}})
+		return texts, nil, err
+	default:
+		return worktreeChanges(ctx, repo)
+	}
+}
+
+// baseChanges diffs a base range, optionally layering the working tree and
+// untracked files on top.
+func baseChanges(ctx context.Context, repo string, base string, includeWT bool) ([]string, []string, error) {
+	baseTexts, err := runDiffs(ctx, repo, [][]string{{base + "...HEAD"}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot diff base %q: %w", base, err)
+	}
+	if !includeWT {
+		return baseTexts, nil, nil
+	}
+	wtTexts, err := runDiffs(ctx, repo, [][]string{{"HEAD"}})
+	if err != nil {
+		return nil, nil, err
+	}
+	untracked, err := listUntracked(ctx, repo)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot list untracked files: %w", err)
+	}
+	return append(baseTexts, wtTexts...), untracked, nil
+}
+
+// worktreeChanges diffs the working tree against HEAD, or against the index
+// plus an empty tree side when HEAD is unborn.
+func worktreeChanges(ctx context.Context, repo string) ([]string, []string, error) {
+	head, err := hasHead(ctx, repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	scopes := [][]string{{"HEAD"}}
+	if !head {
+		scopes = [][]string{{"--cached"}, {}}
+	}
+	texts, err := runDiffs(ctx, repo, scopes)
+	if err != nil {
+		return nil, nil, err
+	}
+	untracked, err := listUntracked(ctx, repo)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot list untracked files: %w", err)
+	}
+	return texts, untracked, nil
+}
+
+// runDiffs executes one `git diff` per scope (each scope holds the trailing
+// args, possibly none) and collects the outputs.
+func runDiffs(ctx context.Context, repo string, scopes [][]string) ([]string, error) {
+	var texts []string
+	for _, scope := range scopes {
 		out, err := git(ctx, repo, append([]string{
 			"diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
 			"--src-prefix=a/", "--dst-prefix=b/",
-		}, args...)...)
+		}, scope...)...)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		diffTexts = append(diffTexts, out)
-		return nil
+		texts = append(texts, out)
 	}
-	if opts.Base != "" {
-		if err := addDiff(opts.Base + "...HEAD"); err != nil {
-			return nil, nil, fmt.Errorf("cannot diff base %q: %w", opts.Base, err)
-		}
-		if includeWT {
-			if err := addDiff("HEAD"); err != nil {
-				return nil, nil, err
-			}
-			untracked, err := listUntracked(ctx, repo)
-			if err != nil {
-				return nil, nil, fmt.Errorf("cannot list untracked files: %w", err)
-			}
-			return diffTexts, untracked, nil
-		}
-		return diffTexts, nil, nil
-	}
-	if opts.StagedOnly {
-		if err := addDiff("--cached"); err != nil {
-			return nil, nil, err
-		}
-		return diffTexts, nil, nil
-	}
-	if includeWT {
-		head, err := hasHead(ctx, repo)
-		if err != nil {
-			return nil, nil, err
-		}
-		if head {
-			if err := addDiff("HEAD"); err != nil {
-				return nil, nil, err
-			}
-		} else {
-			if err := addDiff("--cached"); err != nil {
-				return nil, nil, err
-			}
-			if err := addDiff(); err != nil {
-				return nil, nil, err
-			}
-		}
-		untracked, err := listUntracked(ctx, repo)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cannot list untracked files: %w", err)
-		}
-		return diffTexts, untracked, nil
-	}
-	if err := addDiff("--cached"); err != nil {
-		return nil, nil, err
-	}
-	return diffTexts, nil, nil
+	return texts, nil
 }
 
 type addedLine struct {
@@ -399,40 +422,53 @@ func isRisky(p string) bool {
 	return false
 }
 
+// reviewTags classifies one added line into review tags; .go and YAML lines
+// carry different weakening patterns.
 func reviewTags(path, line string) []string {
-	var tags []string
-	if strings.HasSuffix(path, ".go") {
-		if bareNolintRe.MatchString(line) {
-			tags = append(tags, "BARE-NOLINT")
-		}
-		if strings.Contains(line, "archcheck:dto") {
-			tags = append(tags, "DTO-MARKER")
-		}
-		if strings.Contains(line, "t.Skip(") || strings.Contains(line, "t.Skipf(") {
-			tags = append(tags, "TEST-SKIP")
-		}
-		if strings.Contains(path, "domain") || strings.Contains(path, "core") {
-			if strings.Contains(line, "map[string]any") || strings.Contains(line, "map[string]interface{}") {
-				tags = append(tags, "MAP-ANY-DOMAIN")
-			}
-		}
+	switch {
+	case strings.HasSuffix(path, ".go"):
+		return goReviewTags(path, line)
+	case strings.HasSuffix(path, ".yml"), strings.HasSuffix(path, ".yaml"):
+		return yamlReviewTags(line)
+	default:
+		return nil
 	}
-	if strings.HasSuffix(path, ".yml") || strings.HasSuffix(path, ".yaml") {
-		if exclusionRe.MatchString(line) {
-			tags = append(tags, "EXCLUSION-RULE")
-		}
-		if crossconvRe.MatchString(line) {
-			tags = append(tags, "CROSSCONV-WEAKEN")
-		}
-		if analyzerDisabledRe.MatchString(line) {
-			tags = append(tags, "ANALYZER-DISABLED")
-		}
-		if exemptionWidenRe.MatchString(line) {
-			tags = append(tags, "EXEMPTION-WIDEN")
-		}
-		if severityDowngradeRe.MatchString(line) {
-			tags = append(tags, "SEVERITY-DOWNGRADE")
-		}
+}
+
+func goReviewTags(path, line string) []string {
+	var tags []string
+	if bareNolintRe.MatchString(line) {
+		tags = append(tags, "BARE-NOLINT")
+	}
+	if strings.Contains(line, "archcheck:dto") {
+		tags = append(tags, "DTO-MARKER")
+	}
+	if strings.Contains(line, "t.Skip(") || strings.Contains(line, "t.Skipf(") {
+		tags = append(tags, "TEST-SKIP")
+	}
+	if (strings.Contains(path, "domain") || strings.Contains(path, "core")) &&
+		(strings.Contains(line, "map[string]any") || strings.Contains(line, "map[string]interface{}")) {
+		tags = append(tags, "MAP-ANY-DOMAIN")
+	}
+	return tags
+}
+
+func yamlReviewTags(line string) []string {
+	var tags []string
+	if exclusionRe.MatchString(line) {
+		tags = append(tags, "EXCLUSION-RULE")
+	}
+	if crossconvRe.MatchString(line) {
+		tags = append(tags, "CROSSCONV-WEAKEN")
+	}
+	if analyzerDisabledRe.MatchString(line) {
+		tags = append(tags, "ANALYZER-DISABLED")
+	}
+	if exemptionWidenRe.MatchString(line) {
+		tags = append(tags, "EXEMPTION-WIDEN")
+	}
+	if severityDowngradeRe.MatchString(line) {
+		tags = append(tags, "SEVERITY-DOWNGRADE")
 	}
 	return tags
 }
@@ -495,9 +531,6 @@ func newGitCmd(ctx context.Context, repo string, args ...string) *exec.Cmd {
 }
 
 func git(ctx context.Context, repo string, args ...string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	cmd := newGitCmd(ctx, repo, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

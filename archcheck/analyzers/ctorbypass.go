@@ -21,7 +21,7 @@ import (
 //   - variable declarations such as `var id domain.TaskID`
 //   - an empty `T{}` or `&T{}` returned as one result of a multi-result return
 //     that also returns a non-nil error value, e.g. `return domain.Order{}, err`.
-var CtorBypass = &analysis.Analyzer{
+var CtorBypass = &analysis.Analyzer{ //nolint:gochecknoglobals // exported *analysis.Analyzer is the package's public API
 	Name: "ctorbypass",
 	Doc:  "report composite literals and new(T) that bypass exported constructors on protected domain types",
 	Run:  runCtorBypass,
@@ -34,83 +34,100 @@ func runCtorBypass(pass *analysis.Pass) (any, error) {
 	}
 	sev := cfg.CtorBypass.EffectiveSeverity()
 	if sev == config.SeverityOff {
-		return nil, nil
+		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
 	if cfg.CtorBypass.AllowInExternalTests && isExternalTestPackage(pass) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
-	prefixes := cfg.ConstructorPrefixes()
-
-	check := func(node ast.Node, t types.Type, isNew bool) {
-		named := namedOf(t)
-		if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
-			return
-		}
-		obj := named.Obj()
-		if obj.Pkg() == pass.Pkg {
-			return
-		}
-		if !cfg.Protected(obj.Pkg().Path()) {
-			return
-		}
-		if typeIgnored(cfg.CtorBypass.IgnoreTypes, named) {
-			return
-		}
-		ctor := constructorFor(named, prefixes)
-		if ctor == nil {
-			return
-		}
-		label := typeLabel(t)
-		ctorLabel := funcLabel(ctor)
-		if isNew {
-			reportf(pass, sev, minSev, node.Pos(), RuleCtorBypass,
-				"ctorbypass: new(%s) bypasses constructor %s; call %s(...) instead to preserve validation",
-				label, ctorLabel, ctorLabel)
-			return
-		}
-		reportf(pass, sev, minSev, node.Pos(), RuleCtorBypass,
-			"ctorbypass: composite literal of %s bypasses constructor %s; call %s(...) instead to preserve validation",
-			label, ctorLabel, ctorLabel)
+	c := ctorBypassChecker{
+		pass:     pass,
+		cfg:      cfg,
+		sev:      sev,
+		minSev:   minSev,
+		prefixes: cfg.ConstructorPrefixes(),
 	}
-
 	for _, file := range pass.Files {
-		filename := filenameOf(pass, file)
-		if cfg.ShouldSkipFileFor(filename, pass.Pkg.Path(), file, cfg.CtorBypass.IgnoreTests) {
-			continue
-		}
-		if config.MatchesFilePatterns(cfg.CtorBypass.AllowInPaths, filename, pass.Pkg.Path()) {
-			continue
-		}
-		allowed := errorReturnZeroLiterals(pass, file)
-		stack := make([]bool, 0, 8)
-		ast.Inspect(file, func(n ast.Node) bool {
-			if n == nil {
-				stack = stack[:len(stack)-1]
-				return true
-			}
-			allowedCtx := len(stack) > 0 && stack[len(stack)-1]
-			if fn, ok := n.(*ast.FuncDecl); ok {
-				allowedCtx = funcAllowed(fn, cfg.CtorBypass.AllowInFuncs)
-			}
-			stack = append(stack, allowedCtx)
-			if allowedCtx {
-				return true
-			}
-			switch n := n.(type) {
-			case *ast.CompositeLit:
-				if len(n.Elts) == 0 && allowed[n] {
-					return true
-				}
-				check(n, pass.TypesInfo.TypeOf(n), false)
-			case *ast.CallExpr:
-				if isNewBuiltin(pass, n) {
-					check(n, pass.TypesInfo.TypeOf(n.Args[0]), true)
-				}
-			}
-			return true
-		})
+		c.checkFile(file)
 	}
-	return nil, nil
+	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
+}
+
+type ctorBypassChecker struct {
+	pass     *analysis.Pass
+	cfg      *config.Config
+	sev      config.Severity
+	minSev   config.Severity
+	prefixes []string
+}
+
+func (c ctorBypassChecker) checkFile(file *ast.File) {
+	filename := filenameOf(c.pass, file)
+	if c.cfg.ShouldSkipFileFor(filename, c.pass.Pkg.Path(), file, c.cfg.CtorBypass.IgnoreTests) {
+		return
+	}
+	if config.MatchesFilePatterns(c.cfg.CtorBypass.AllowInPaths, filename, c.pass.Pkg.Path()) {
+		return
+	}
+	allowed := errorReturnZeroLiterals(c.pass, file)
+	stack := make([]bool, 0, 8)
+	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		allowedCtx := len(stack) > 0 && stack[len(stack)-1]
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			allowedCtx = funcAllowed(fn, c.cfg.CtorBypass.AllowInFuncs)
+		}
+		stack = append(stack, allowedCtx)
+		if !allowedCtx {
+			c.checkBypassNode(n, allowed)
+		}
+		return true
+	})
+}
+
+func (c ctorBypassChecker) checkBypassNode(n ast.Node, allowed map[*ast.CompositeLit]bool) {
+	switch n := n.(type) {
+	case *ast.CompositeLit:
+		if len(n.Elts) == 0 && allowed[n] {
+			return
+		}
+		c.reportBypass(n, c.pass.TypesInfo.TypeOf(n), false)
+	case *ast.CallExpr:
+		if isNewBuiltin(c.pass, n) {
+			c.reportBypass(n, c.pass.TypesInfo.TypeOf(n.Args[0]), true)
+		}
+	}
+}
+
+func (c ctorBypassChecker) reportBypass(node ast.Node, t types.Type, isNew bool) {
+	named := namedOf(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return
+	}
+	obj := named.Obj()
+	if obj.Pkg() == c.pass.Pkg || !c.cfg.Protected(obj.Pkg().Path()) {
+		return
+	}
+	if typeIgnored(c.cfg.CtorBypass.IgnoreTypes, named) {
+		return
+	}
+	ctor := constructorFor(named, c.prefixes)
+	if ctor == nil {
+		return
+	}
+	label := typeLabel(t)
+	ctorLabel := funcLabel(ctor)
+	if isNew {
+		reportf(c.pass, c.sev, c.minSev, node.Pos(), RuleCtorBypass,
+			"ctorbypass: new(%s) bypasses constructor %s; call %s(...) instead to preserve validation",
+			label, ctorLabel, ctorLabel)
+		return
+	}
+	reportf(c.pass, c.sev, c.minSev, node.Pos(), RuleCtorBypass,
+		"ctorbypass: composite literal of %s bypasses constructor %s; call %s(...) instead to preserve validation",
+		label, ctorLabel, ctorLabel)
 }
 
 // funcAllowed reports whether fn's name or receiver-qualified name matches

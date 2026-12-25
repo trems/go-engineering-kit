@@ -79,6 +79,8 @@ func rejectDuplicateJSONKeys(data []byte, what string) error {
 	return nil
 }
 
+// checkUniqueJSONValue verifies that no object in the value's subtree
+// repeats a key (case-insensitively, like encoding/json).
 func checkUniqueJSONValue(dec *json.Decoder, first json.Token, what string) error {
 	delim, ok := first.(json.Delim)
 	if !ok {
@@ -86,45 +88,59 @@ func checkUniqueJSONValue(dec *json.Decoder, first json.Token, what string) erro
 	}
 	switch delim {
 	case '{':
-		seen := map[string]bool{}
-		for dec.More() {
-			keyTok, err := dec.Token()
-			if err != nil {
-				return fmt.Errorf("%s: invalid JSON: %w", what, err)
-			}
-			key, ok := keyTok.(string)
-			if !ok {
-				return fmt.Errorf("%s: invalid JSON object key", what)
-			}
-			normKey := canonicalFoldKey(key)
-			if seen[normKey] {
-				return fmt.Errorf("%s: duplicate JSON key %q", what, key)
-			}
-			seen[normKey] = true
-			valTok, err := dec.Token()
-			if err != nil {
-				return fmt.Errorf("%s: invalid JSON: %w", what, err)
-			}
-			if err := checkUniqueJSONValue(dec, valTok, what); err != nil {
-				return err
-			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return fmt.Errorf("%s: invalid JSON: %w", what, err)
-		}
+		return checkUniqueJSONObject(dec, what)
 	case '[':
-		for dec.More() {
-			elemTok, err := dec.Token()
-			if err != nil {
-				return fmt.Errorf("%s: invalid JSON: %w", what, err)
-			}
-			if err := checkUniqueJSONValue(dec, elemTok, what); err != nil {
-				return err
-			}
-		}
-		if _, err := dec.Token(); err != nil {
+		return checkUniqueJSONArray(dec, what)
+	}
+	return nil
+}
+
+// checkUniqueJSONObject walks one object's key/value pairs.
+func checkUniqueJSONObject(dec *json.Decoder, what string) error {
+	seen := map[string]bool{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
 			return fmt.Errorf("%s: invalid JSON: %w", what, err)
 		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fmt.Errorf("%s: invalid JSON object key", what)
+		}
+		normKey := canonicalFoldKey(key)
+		if seen[normKey] {
+			return fmt.Errorf("%s: duplicate JSON key %q", what, key)
+		}
+		seen[normKey] = true
+		valTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("%s: invalid JSON: %w", what, err)
+		}
+		if err := checkUniqueJSONValue(dec, valTok, what); err != nil {
+			return err
+		}
+	}
+	_, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("%s: invalid JSON: %w", what, err)
+	}
+	return nil
+}
+
+// checkUniqueJSONArray walks one array's elements.
+func checkUniqueJSONArray(dec *json.Decoder, what string) error {
+	for dec.More() {
+		elemTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("%s: invalid JSON: %w", what, err)
+		}
+		if err := checkUniqueJSONValue(dec, elemTok, what); err != nil {
+			return err
+		}
+	}
+	_, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("%s: invalid JSON: %w", what, err)
 	}
 	return nil
 }
@@ -229,59 +245,87 @@ func ParseArchcheckJSONStrict(data []byte) ([]Finding, error) {
 	sort.Strings(pkgs)
 	var out []Finding
 	for _, pkg := range pkgs {
-		pkgObj, err := decodeJSONObject(obj[pkg], "archcheck JSON package "+pkg)
+		findings, err := parseArchcheckPackage(pkg, obj[pkg])
 		if err != nil {
 			return nil, err
 		}
-		analyzers := make([]string, 0, len(pkgObj))
-		for a := range pkgObj {
-			analyzers = append(analyzers, a)
+		out = append(out, findings...)
+	}
+	return out, nil
+}
+
+// parseArchcheckPackage parses one package's analyzer map, in sorted
+// analyzer order.
+func parseArchcheckPackage(pkg string, rawPkg json.RawMessage) ([]Finding, error) {
+	pkgObj, err := decodeJSONObject(rawPkg, "archcheck JSON package "+pkg)
+	if err != nil {
+		return nil, err
+	}
+	analyzers := make([]string, 0, len(pkgObj))
+	for a := range pkgObj {
+		analyzers = append(analyzers, a)
+	}
+	sort.Strings(analyzers)
+	var out []Finding
+	for _, analyzer := range analyzers {
+		findings, err := parseArchcheckAnalyzer(pkg, analyzer, pkgObj[analyzer])
+		if err != nil {
+			return nil, err
 		}
-		sort.Strings(analyzers)
-		for _, analyzer := range analyzers {
-			raw := bytes.TrimSpace(pkgObj[analyzer])
-			if len(raw) == 0 {
-				return nil, fmt.Errorf("archcheck %s/%s: empty value", pkg, analyzer)
-			}
-			switch raw[0] {
-			case '{':
-				var e struct {
-					Error string `json:"error"`
-				}
-				if err := json.Unmarshal(raw, &e); err != nil {
-					return nil, fmt.Errorf("archcheck %s/%s: invalid analyzer object: %w", pkg, analyzer, err)
-				}
-				if strings.TrimSpace(e.Error) == "" {
-					return nil, fmt.Errorf("archcheck %s/%s: unexpected analyzer object without error", pkg, analyzer)
-				}
-				return nil, fmt.Errorf("archcheck %s/%s: %s", pkg, analyzer, e.Error)
-			case '[':
-				var diags []json.RawMessage
-				if err := json.Unmarshal(raw, &diags); err != nil {
-					return nil, fmt.Errorf("archcheck %s/%s: invalid diagnostics: %w", pkg, analyzer, err)
-				}
-				for i, rawDiag := range diags {
-					d := bytes.TrimSpace(rawDiag)
-					if len(d) == 0 || d[0] != '{' {
-						return nil, fmt.Errorf("archcheck %s/%s: diagnostic %d is not an object", pkg, analyzer, i)
-					}
-					var diag struct {
-						Posn    string `json:"posn"`
-						Message string `json:"message"`
-					}
-					if err := json.Unmarshal(d, &diag); err != nil {
-						return nil, fmt.Errorf("archcheck %s/%s: invalid diagnostic %d: %w", pkg, analyzer, i, err)
-					}
-					finding, err := parseArchcheckDiag(diag.Posn, diag.Message)
-					if err != nil {
-						return nil, fmt.Errorf("archcheck %s/%s diagnostic %d: %w", pkg, analyzer, i, err)
-					}
-					out = append(out, finding)
-				}
-			default:
-				return nil, fmt.Errorf("archcheck %s/%s: unexpected value", pkg, analyzer)
-			}
+		out = append(out, findings...)
+	}
+	return out, nil
+}
+
+// parseArchcheckAnalyzer parses one analyzer's value: either an error object
+// (fail closed) or an array of diagnostics.
+func parseArchcheckAnalyzer(pkg, analyzer string, rawValue json.RawMessage) ([]Finding, error) {
+	raw := bytes.TrimSpace(rawValue)
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("archcheck %s/%s: empty value", pkg, analyzer)
+	}
+	switch raw[0] {
+	case '{':
+		var e struct {
+			Error string `json:"error"`
 		}
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, fmt.Errorf("archcheck %s/%s: invalid analyzer object: %w", pkg, analyzer, err)
+		}
+		if strings.TrimSpace(e.Error) == "" {
+			return nil, fmt.Errorf("archcheck %s/%s: unexpected analyzer object without error", pkg, analyzer)
+		}
+		return nil, fmt.Errorf("archcheck %s/%s: %s", pkg, analyzer, e.Error)
+	case '[':
+		return parseArchcheckDiags(pkg, analyzer, raw)
+	default:
+		return nil, fmt.Errorf("archcheck %s/%s: unexpected value", pkg, analyzer)
+	}
+}
+
+func parseArchcheckDiags(pkg, analyzer string, raw []byte) ([]Finding, error) {
+	var diags []json.RawMessage
+	if err := json.Unmarshal(raw, &diags); err != nil {
+		return nil, fmt.Errorf("archcheck %s/%s: invalid diagnostics: %w", pkg, analyzer, err)
+	}
+	var out []Finding
+	for i, rawDiag := range diags {
+		d := bytes.TrimSpace(rawDiag)
+		if len(d) == 0 || d[0] != '{' {
+			return nil, fmt.Errorf("archcheck %s/%s: diagnostic %d is not an object", pkg, analyzer, i)
+		}
+		var diag struct {
+			Posn    string `json:"posn"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(d, &diag); err != nil {
+			return nil, fmt.Errorf("archcheck %s/%s: invalid diagnostic %d: %w", pkg, analyzer, i, err)
+		}
+		finding, err := parseArchcheckDiag(diag.Posn, diag.Message)
+		if err != nil {
+			return nil, fmt.Errorf("archcheck %s/%s diagnostic %d: %w", pkg, analyzer, i, err)
+		}
+		out = append(out, finding)
 	}
 	return out, nil
 }

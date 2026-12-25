@@ -53,10 +53,10 @@ func loadSettings(pass *analysis.Pass) (*config.Config, config.Severity, error) 
 	return cfg, minSev, nil
 }
 
-// reportf emits a rule diagnostic at sev if it passes min, preserving the
+// reportf emits a rule diagnostic at sev if it passes minSev, preserving the
 // blocking format `[ARCHxxx] name: ...` and marking advisory/audit tiers.
-func reportf(pass *analysis.Pass, sev, min config.Severity, pos token.Pos, rule, suffix string, args ...any) bool {
-	if !sev.ReportAt(min) {
+func reportf(pass *analysis.Pass, sev, minSev config.Severity, pos token.Pos, rule, suffix string, args ...any) bool {
+	if !sev.ReportAt(minSev) {
 		return false
 	}
 	body := fmt.Sprintf(suffix, args...)

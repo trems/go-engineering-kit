@@ -209,29 +209,6 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 		return nil, fmt.Errorf("invalid archcheck config %q: %w", path, err)
 	}
 	m := map[string]Level{}
-	addAnalyzer := func(rule string, a *archAnalyzer) error {
-		if a == nil {
-			return nil
-		}
-		lvl := Blocking
-		if a.Enabled != nil && !*a.Enabled {
-			lvl = Off
-		}
-		if strings.TrimSpace(a.Severity) != "" {
-			parsed, err := ParseLevel(a.Severity)
-			if err != nil {
-				return fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, err)
-			}
-			if lvl == Off && parsed != Off {
-				return fmt.Errorf("invalid archcheck config %q: %s.enabled is false but severity is %q", path, rule, a.Severity)
-			}
-			lvl = parsed
-		}
-		if (a.Enabled != nil && !*a.Enabled) || strings.TrimSpace(a.Severity) != "" {
-			m[rule] = lvl
-		}
-		return nil
-	}
 	for _, item := range []struct {
 		rule string
 		a    *archAnalyzer
@@ -240,8 +217,12 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 		{"ARCH002", cfg.CrossConv},
 		{"ARCH003", cfg.DomainFields},
 	} {
-		if err := addAnalyzer(item.rule, item.a); err != nil {
+		lvl, set, err := analyzerLevel(path, item.rule, item.a)
+		if err != nil {
 			return nil, err
+		}
+		if set {
+			m[item.rule] = lvl
 		}
 	}
 	for _, b := range cfg.Boundaries {
@@ -259,4 +240,28 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 		}
 	}
 	return m, nil
+}
+
+// analyzerLevel resolves one analyzer's configured level: disabled means
+// off, an explicit severity wins, unset means default blocking. set reports
+// whether the analyzer configured a level at all.
+func analyzerLevel(path, rule string, a *archAnalyzer) (lvl Level, set bool, err error) {
+	if a == nil {
+		return "", false, nil
+	}
+	lvl = Blocking
+	if a.Enabled != nil && !*a.Enabled {
+		lvl = Off
+	}
+	if strings.TrimSpace(a.Severity) == "" {
+		return lvl, a.Enabled != nil && !*a.Enabled, nil
+	}
+	parsed, err := ParseLevel(a.Severity)
+	if err != nil {
+		return "", false, fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, err)
+	}
+	if lvl == Off && parsed != Off {
+		return "", false, fmt.Errorf("invalid archcheck config %q: %s.enabled is false but severity is %q", path, rule, a.Severity)
+	}
+	return parsed, true, nil
 }

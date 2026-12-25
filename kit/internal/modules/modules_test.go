@@ -166,6 +166,18 @@ func TestParseGoWorkAndCoverage(t *testing.T) {
 	}
 }
 
+func TestCheckGoWorkCoverageFailsClosedOnStatError(t *testing.T) {
+	root := t.TempDir()
+	loop := filepath.Join(root, "go.work")
+	// Self-referencing symlink produces ELOOP (non-ErrNotExist) reliably even under root.
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := CheckGoWorkCoverage(root, nil); err == nil {
+		t.Fatal("expected error for unreadable go.work symlink loop, got nil")
+	}
+}
+
 func TestFindOrphanGoFiles(t *testing.T) {
 	root := t.TempDir()
 	write := func(rel, content string) {

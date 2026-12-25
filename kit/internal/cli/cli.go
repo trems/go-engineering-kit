@@ -41,11 +41,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return RunContext(context.Background(), args, stdout, stderr)
 }
 
-// RunContext executes kit-engine bound to ctx; cancellation exits 2.
+// RunContext executes kit-engine bound to ctx (non-nil); cancellation exits 2.
 func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		fmt.Fprintf(stderr, "kit-engine: %v\n", err)
 		return 2
@@ -195,7 +192,7 @@ func runCheckArchitecture(ctx context.Context, args []string, stdout, stderr io.
 
 func runGateIntegrity(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("gate-integrity", stderr, "gate-integrity [flags]")
-	opts := gate.Options{Context: ctx}
+	opts := gate.Options{}
 	var strict bool
 	fs.StringVar(&opts.Repo, "repo", ".", "repository directory (default \".\")")
 	fs.StringVar(&opts.Base, "base", "", "base git revision (diffs <base>...HEAD)")
@@ -217,7 +214,7 @@ func runGateIntegrity(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 	})
 	opts.IncludeWorkingTreeSet = visited
-	out, code, err := gate.Run(opts)
+	out, code, err := gate.Run(ctx, opts)
 	return emit(out, code, err, stdout, stderr)
 }
 

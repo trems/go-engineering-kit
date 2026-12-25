@@ -1424,9 +1424,9 @@ func TestCheckChangesMultiModuleOffDoesNotAttributeNestedEdit(t *testing.T) {
 		Modules    []string `json:"modules"`
 		Notes      []string `json:"notes"`
 		ModulePlan struct {
-			Discovered []string                         `json:"discovered"`
-			Selected   []string                         `json:"selected"`
-			Checked    []string                         `json:"checked"`
+			Discovered []string                          `json:"discovered"`
+			Selected   []string                          `json:"selected"`
+			Checked    []string                          `json:"checked"`
 			Skipped    []struct{ Module, Reason string } `json:"skipped"`
 		} `json:"module_plan"`
 	}
@@ -1758,5 +1758,47 @@ func TestAuditAdvisoryPolicyAndParity(t *testing.T) {
 	promoOpts.RuleSeverity = []string{"ARCH004:general=blocking"}
 	if out, code, err := CheckChanges(promoOpts); err != nil || code != 1 || !strings.Contains(out, "BLOCKING") {
 		t.Fatalf("check-changes promoted advisory code=%d err=%v\n%s", code, err, out)
+	}
+}
+
+func TestCheckArchitectureCleanModuleListedAsChecked(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "go.mod"), "module example.com/clean\n\ngo 1.26.0\n")
+	write(t, filepath.Join(dir, "archcheck.yaml"), "version: 1\n")
+	bin := dummyBin(t)
+	fe := &fakeExec{run: func(c call) Result {
+		if c.name == "archcheck" {
+			return Result{ExitCode: 0, Stdout: []byte(`{}`)}
+		}
+		return Result{ExitCode: 0}
+	}}
+	out, code, err := CheckArchitecture(Options{
+		Dir:             dir,
+		ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"),
+		ArchcheckBin:    bin,
+		Format:          "json",
+		Exec:            fe,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("check-architecture clean code=%d err=%v\n%s", code, err, out)
+	}
+	var rep struct {
+		Modules    []string `json:"modules"`
+		ModulePlan struct {
+			Checked []string `json:"checked"`
+			Skipped []struct {
+				Module string `json:"module"`
+				Reason string `json:"reason"`
+			} `json:"skipped"`
+		} `json:"module_plan"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if len(rep.Modules) != 1 || rep.Modules[0] != "." {
+		t.Fatalf("clean module missing from modules: %+v", rep)
+	}
+	if len(rep.ModulePlan.Checked) != 1 || rep.ModulePlan.Checked[0] != "." || len(rep.ModulePlan.Skipped) != 0 {
+		t.Fatalf("clean module misclassified in module_plan: %+v", rep.ModulePlan)
 	}
 }

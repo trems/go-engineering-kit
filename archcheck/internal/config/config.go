@@ -168,15 +168,15 @@ func severityRank(sev Severity) int {
 	}
 }
 
-// ReportAt reports whether sev should be emitted when min is the configured
+// ReportAt reports whether sev should be emitted when minSev is the configured
 // minimum reporting severity. Off and unknown values never report.
-func (s Severity) ReportAt(min Severity) bool {
+func (s Severity) ReportAt(minSev Severity) bool {
 	rank := severityRank(s)
 	if rank < 0 {
 		return false
 	}
-	minRank := severityRank(min)
-	if normalizeSeverity(min) == "" {
+	minRank := severityRank(minSev)
+	if normalizeSeverity(minSev) == "" {
 		minRank = severityRank(SeverityAudit)
 	}
 	if minRank < 0 {
@@ -273,7 +273,7 @@ type fileCacheEntry struct {
 	cfg     *Config
 }
 
-var fileCache = struct {
+var fileCache = struct { //nolint:gochecknoglobals // process-wide parsed config cache guarded by RWMutex
 	sync.RWMutex
 	entries map[string]fileCacheEntry
 }{entries: make(map[string]fileCacheEntry)}
@@ -344,12 +344,23 @@ func (c *Config) Validate() error {
 	if c.Version != 1 {
 		return fmt.Errorf("unsupported config version %d: expected version: 1", c.Version)
 	}
+	if err := c.validateTopLevel(); err != nil {
+		return err
+	}
+	if err := c.validateRules(); err != nil {
+		return err
+	}
+	return c.validateBoundaries()
+}
+
+func (c *Config) validateTopLevel() error {
 	if err := validatePatterns("exclude_paths", c.ExcludePaths); err != nil {
 		return err
 	}
-	if err := validatePatterns("protected_packages", c.ProtectedPackages); err != nil {
-		return err
-	}
+	return validatePatterns("protected_packages", c.ProtectedPackages)
+}
+
+func (c *Config) validateRules() error {
 	if err := validateRuleSeverity("ctorbypass", c.CtorBypass.Enabled, c.CtorBypass.Severity); err != nil {
 		return err
 	}
@@ -365,54 +376,60 @@ func (c *Config) Validate() error {
 	if c.DomainFields.Enabled && strings.TrimSpace(c.DomainFields.DTOMarker) == "" {
 		return errors.New("domainfields.dto_marker must not be empty when domainfields is enabled")
 	}
-	if err := validatePatterns("ctorbypass.ignore_types", c.CtorBypass.IgnoreTypes); err != nil {
-		return err
+	checks := []struct {
+		field    string
+		patterns []string
+	}{
+		{"ctorbypass.ignore_types", c.CtorBypass.IgnoreTypes},
+		{"ctorbypass.allow_in_paths", c.CtorBypass.AllowInPaths},
+		{"ctorbypass.allow_in_funcs", c.CtorBypass.AllowInFuncs},
+		{"crossconv.ignore_types", c.CrossConv.IgnoreTypes},
+		{"crossconv.allow_target_packages", c.CrossConv.AllowTargetPackages},
+		{"domainfields.ignore_types", c.DomainFields.IgnoreTypes},
 	}
-	if err := validatePatterns("ctorbypass.allow_in_paths", c.CtorBypass.AllowInPaths); err != nil {
-		return err
-	}
-	if err := validatePatterns("ctorbypass.allow_in_funcs", c.CtorBypass.AllowInFuncs); err != nil {
-		return err
-	}
-	if err := validatePatterns("crossconv.ignore_types", c.CrossConv.IgnoreTypes); err != nil {
-		return err
-	}
-	if err := validatePatterns("crossconv.allow_target_packages", c.CrossConv.AllowTargetPackages); err != nil {
-		return err
-	}
-	if err := validatePatterns("domainfields.ignore_types", c.DomainFields.IgnoreTypes); err != nil {
-		return err
-	}
-	seen := make(map[string]bool, len(c.Boundaries))
-	for i, b := range c.Boundaries {
-		where := fmt.Sprintf("boundaries[%d]", i)
-		if strings.TrimSpace(b.Name) == "" {
-			return fmt.Errorf("%s.name must not be empty", where)
-		}
-		if seen[b.Name] {
-			return fmt.Errorf("duplicate boundary name %q", b.Name)
-		}
-		seen[b.Name] = true
-		if len(b.From) == 0 {
-			return fmt.Errorf("%s (%s): from must list at least one package pattern", where, b.Name)
-		}
-		if len(b.DenyImports) == 0 {
-			return fmt.Errorf("%s (%s): deny_imports must list at least one import pattern", where, b.Name)
-		}
-		if err := validateRuleSeverity(where, true, b.Severity); err != nil {
-			return err
-		}
-		if err := validatePatterns(where+".from", b.From); err != nil {
-			return err
-		}
-		if err := validatePatterns(where+".deny_imports", b.DenyImports); err != nil {
-			return err
-		}
-		if err := validatePatterns(where+".allow_imports", b.AllowImports); err != nil {
+	for _, check := range checks {
+		if err := validatePatterns(check.field, check.patterns); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (c *Config) validateBoundaries() error {
+	seen := make(map[string]bool, len(c.Boundaries))
+	for i, b := range c.Boundaries {
+		if err := validateBoundary(i, b, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateBoundary(i int, b Boundary, seen map[string]bool) error {
+	where := fmt.Sprintf("boundaries[%d]", i)
+	if strings.TrimSpace(b.Name) == "" {
+		return fmt.Errorf("%s.name must not be empty", where)
+	}
+	if seen[b.Name] {
+		return fmt.Errorf("duplicate boundary name %q", b.Name)
+	}
+	seen[b.Name] = true
+	if len(b.From) == 0 {
+		return fmt.Errorf("%s (%s): from must list at least one package pattern", where, b.Name)
+	}
+	if len(b.DenyImports) == 0 {
+		return fmt.Errorf("%s (%s): deny_imports must list at least one import pattern", where, b.Name)
+	}
+	if err := validateRuleSeverity(where, true, b.Severity); err != nil {
+		return err
+	}
+	if err := validatePatterns(where+".from", b.From); err != nil {
+		return err
+	}
+	if err := validatePatterns(where+".deny_imports", b.DenyImports); err != nil {
+		return err
+	}
+	return validatePatterns(where+".allow_imports", b.AllowImports)
 }
 
 func validateRuleSeverity(where string, enabled bool, raw Severity) error {

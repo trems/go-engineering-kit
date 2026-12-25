@@ -56,21 +56,21 @@ func revert(t *testing.T, repo string) {
 func TestCleanAndGateConfigFindings(t *testing.T) {
 	repo := initRepo(t)
 	write(t, filepath.Join(repo, "main.go"), "package main\n\nfunc main() {}\n\nfunc helper() int { return 1 }\n")
-	out, code, err := Run(Options{Repo: repo})
+	out, code, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil || code != 0 {
 		t.Fatalf("clean code=%d err=%v\n%s", code, err, out)
 	}
 	if !strings.Contains(out, "Gate integrity report") || !strings.Contains(out, "No gate-weakening changes detected.") {
 		t.Fatalf("clean output:\n%s", out)
 	}
-	_, code, _ = Run(Options{Repo: repo, FailOnFindings: true})
+	_, code, _ = Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
 	if code != 0 {
 		t.Fatalf("clean with fail flag code=%d", code)
 	}
 	revert(t, repo)
 
 	write(t, filepath.Join(repo, ".golangci.yml"), "version: \"2\"\nlinters:\n  enable:\n    - errcheck\n  exclude-dirs:\n    - legacy\n")
-	out, code, err = Run(Options{Repo: repo})
+	out, code, err = Run(t.Context(), Options{Repo: repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,17 +82,17 @@ func TestCleanAndGateConfigFindings(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("advisory should exit 0, got %d", code)
 	}
-	_, code, _ = Run(Options{Repo: repo, FailOnFindings: true})
+	_, code, _ = Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
 	if code != 1 {
 		t.Fatalf("strict code=%d want 1", code)
 	}
-	_, code, _ = Run(Options{Repo: repo, FailOnFindings: false})
+	_, code, _ = Run(t.Context(), Options{Repo: repo, FailOnFindings: false})
 	if code != 0 {
 		t.Fatalf("non-strict code=%d want 0", code)
 	}
 	revert(t, repo)
 	write(t, filepath.Join(repo, ".golangci.yml"), "version: \"2\"\nlinters:\n  enable:\n    - errcheck\n  mylinter:\n    enabled: false\n  revboom:\n    severity: advisory\n  excl:\n    ignore-package-globs:\n      - x\n  tests:\n    exclude_tests: true\n")
-	out, _, _ = Run(Options{Repo: repo})
+	out, _, _ = Run(t.Context(), Options{Repo: repo})
 	for _, want := range []string{"ANALYZER-DISABLED", "SEVERITY-DOWNGRADE", "EXEMPTION-WIDEN"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -104,7 +104,7 @@ func TestCleanAndGateConfigFindings(t *testing.T) {
 func TestArchcheckWeakeningAndRiskyFiles(t *testing.T) {
 	repo := initRepo(t)
 	write(t, filepath.Join(repo, "archcheck.yaml"), "version: 1\ncrossconv:\n  enabled: true\n  allow_to_basic: true\n  severity: audit\nctorbypass:\n  allow_in_paths: [\"**/repository/**\"]\n")
-	out, _, _ := Run(Options{Repo: repo})
+	out, _, _ := Run(t.Context(), Options{Repo: repo})
 	for _, want := range []string{"GATE-CONFIG", "CROSSCONV-WEAKEN", "EXEMPTION-WIDEN", "SEVERITY-DOWNGRADE"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -116,7 +116,7 @@ func TestArchcheckWeakeningAndRiskyFiles(t *testing.T) {
 	write(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), "on: push\n")
 	write(t, filepath.Join(repo, "kit", "core.go"), "package kit\n")
 	write(t, filepath.Join(repo, "arch_dep_test.go"), "package main\n")
-	out, _, _ = Run(Options{Repo: repo})
+	out, _, _ = Run(t.Context(), Options{Repo: repo})
 	for _, want := range []string{"GATE-CONFIG", "kit-severity.yaml", "GATE-FILE", "templates/x.txt", ".github/workflows/ci.yml", "kit/core.go", "arch_dep_test.go"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -129,7 +129,7 @@ func TestGoAndYAMLRules(t *testing.T) {
 	write(t, filepath.Join(repo, "extra.go"), "package main\n\nvar x = 1 //nolint\nvar y = 2 //nolint:errcheck\n// archcheck:dto\n")
 	write(t, filepath.Join(repo, "x_test.go"), "package main\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) { t.Skip(\"later\") }\n")
 	write(t, filepath.Join(repo, "internal", "domain", "d.go"), "package domain\n\nfunc bad(o any) map[string]any { return map[string]any{\"k\": o} }\n")
-	out, code, err := Run(Options{Repo: repo, FailOnFindings: true})
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
 	if err != nil || code != 1 {
 		t.Fatalf("code=%d err=%v\n%s", code, err, out)
 	}
@@ -151,31 +151,31 @@ func TestBaseStagedAndWorkingTreeModes(t *testing.T) {
 	write(t, filepath.Join(repo, "flagged.go"), "package main\n\nvar y = 2 //nolint\n")
 	gitRun(t, repo, "add", "-A")
 	gitRun(t, repo, "commit", "-qm", "add suppression")
-	out, _, _ := Run(Options{Repo: repo, Base: "HEAD~1"})
+	out, _, _ := Run(t.Context(), Options{Repo: repo, Base: "HEAD~1"})
 	if !strings.Contains(out, "BARE-NOLINT") {
 		t.Fatalf("base mode should find suppression:\n%s", out)
 	}
-	out, _, _ = Run(Options{Repo: repo, Base: "HEAD"})
+	out, _, _ = Run(t.Context(), Options{Repo: repo, Base: "HEAD"})
 	if !strings.Contains(out, "No gate-weakening") {
 		t.Fatalf("base at HEAD should be clean:\n%s", out)
 	}
 	// Untracked gate file with --staged-only is ignored.
 	write(t, filepath.Join(repo, "archcheck.yaml"), "allow_to_basic: true\n")
-	out, _, _ = Run(Options{Repo: repo, StagedOnly: true})
+	out, _, _ = Run(t.Context(), Options{Repo: repo, StagedOnly: true})
 	if !strings.Contains(out, "No gate-weakening") {
 		t.Fatalf("staged-only should ignore untracked:\n%s", out)
 	}
 	// Default working-tree mode sees it.
-	out, _, _ = Run(Options{Repo: repo})
+	out, _, _ = Run(t.Context(), Options{Repo: repo})
 	if !strings.Contains(out, "CROSSCONV-WEAKEN") {
 		t.Fatalf("working tree should see untracked archcheck:\n%s", out)
 	}
 	// Base mode alone ignores working tree/untracked.
-	out, _, _ = Run(Options{Repo: repo, Base: "HEAD"})
+	out, _, _ = Run(t.Context(), Options{Repo: repo, Base: "HEAD"})
 	if !strings.Contains(out, "No gate-weakening") {
 		t.Fatalf("base mode without include-working-tree should be clean:\n%s", out)
 	}
-	out, _, _ = Run(Options{Repo: repo, Base: "HEAD", IncludeWorkingTree: true, IncludeWorkingTreeSet: true})
+	out, _, _ = Run(t.Context(), Options{Repo: repo, Base: "HEAD", IncludeWorkingTree: true, IncludeWorkingTreeSet: true})
 	if !strings.Contains(out, "CROSSCONV-WEAKEN") {
 		t.Fatalf("base + include-working-tree should see untracked:\n%s", out)
 	}
@@ -185,7 +185,7 @@ func TestBaseStagedAndWorkingTreeModes(t *testing.T) {
 	gitRun(t, repo, "add", "-A")
 	gitRun(t, repo, "commit", "-qm", "innocent")
 	gitRun(t, repo, "mv", "innocent.yaml", "archcheck.yaml")
-	out, _, _ = Run(Options{Repo: repo})
+	out, _, _ = Run(t.Context(), Options{Repo: repo})
 	if !strings.Contains(out, "GATE-CONFIG") {
 		t.Fatalf("rename destination should be GATE-CONFIG:\n%s", out)
 	}
@@ -197,7 +197,7 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 		".golangci.yml", ".go-kit-version", "Makefile.kit", "AGENTS.md",
 		"scripts/kit-check.sh", "scripts/check-changes.sh", "scripts/check-gate-integrity.sh",
 	}, "\n")+"\n")
-	out, code, err := Run(Options{Repo: repo})
+	out, code, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v\n%s", code, err, out)
 	}
@@ -209,7 +209,7 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 			t.Errorf("gitignore findings missing %q:\n%s", want, out)
 		}
 	}
-	out, _, err = Run(Options{Repo: repo, Format: "json"})
+	out, _, err = Run(t.Context(), Options{Repo: repo, Format: "json"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,11 +232,11 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	if !found {
 		t.Fatalf("GITIGNORE-HIDDEN missing in json: %+v", rep.Findings)
 	}
-	out, _, err = Run(Options{Repo: repo, Format: "markdown"})
+	out, _, err = Run(t.Context(), Options{Repo: repo, Format: "markdown"})
 	if err != nil || !strings.Contains(out, "Gate integrity report") || !strings.Contains(out, "GITIGNORE-HIDDEN") {
 		t.Fatalf("markdown output:\n%s\nerr=%v", out, err)
 	}
-	if _, code, err := Run(Options{Repo: t.TempDir()}); code != 2 || err == nil {
+	if _, code, err := Run(t.Context(), Options{Repo: t.TempDir()}); code != 2 || err == nil {
 		t.Fatalf("non-git repo should fail code 2: code=%d err=%v", code, err)
 	}
 }
@@ -248,7 +248,7 @@ func TestNonASCIIAndQuotedPaths(t *testing.T) {
 	gitRun(t, repo, "add", "-A")
 	gitRun(t, repo, "commit", "-qm", "add non-ascii")
 	write(t, filepath.Join(repo, name), "package main\n\nfunc cafe() int { return 1 }\n\nvar x = 1 //nolint\n")
-	out, _, err := Run(Options{Repo: repo})
+	out, _, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestHunkBodyHeaderLookalikesStayContent(t *testing.T) {
 	gitRun(t, repo, "add", "-A")
 	gitRun(t, repo, "commit", "-qm", "base hunk")
 	write(t, filepath.Join(repo, "hunk.go"), "package main\n\nfunc H() {\n++ b/decoy.go\nt.Skip(\"later\")\n}\n")
-	out, _, err := Run(Options{Repo: repo})
+	out, _, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestListUntrackedErrorPropagates(t *testing.T) {
 	if _, err := listUntracked(context.Background(), repo); err == nil {
 		t.Fatal("listUntracked should propagate git error")
 	}
-	_, code, err := Run(Options{Repo: repo})
+	_, code, err := Run(t.Context(), Options{Repo: repo})
 	if code != 2 || err == nil {
 		t.Fatalf("gate Run with ls-files failure: code=%d err=%v", code, err)
 	}
@@ -353,7 +353,7 @@ func TestRunPropagatesCheckIgnoreError(t *testing.T) {
 	}
 	dir := stubGit(t, "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"check-ignore\" ]; then\n    echo 'fatal: simulated check-ignore failure' >&2\n    exit 128\n  fi\ndone\nexec "+realGit+" \"$@\"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, code, err := Run(Options{Repo: repo})
+	_, code, err := Run(t.Context(), Options{Repo: repo})
 	if code != 2 || err == nil {
 		t.Fatalf("gate Run with check-ignore failure: code=%d err=%v", code, err)
 	}
@@ -374,7 +374,7 @@ func TestGateContextCancellation(t *testing.T) {
 		cancel()
 	}()
 	start := time.Now()
-	_, code, err := Run(Options{Repo: repo, Context: ctx})
+	_, code, err := Run(ctx, Options{Repo: repo})
 	if code != 2 || err == nil {
 		t.Fatalf("canceled gate code=%d err=%v", code, err)
 	}
@@ -391,7 +391,7 @@ func TestRunPropagatesNonUnbornRevParseError(t *testing.T) {
 	}
 	dir := stubGit(t, "#!/bin/sh\nverify=0\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--verify\" ]; then verify=1; fi\ndone\nif [ \"$verify\" = \"1\" ]; then\n  echo 'fatal: simulated corrupt repository' >&2\n  exit 128\nfi\nexec "+realGit+" \"$@\"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, code, err := Run(Options{Repo: repo})
+	_, code, err := Run(t.Context(), Options{Repo: repo})
 	if code != 2 || err == nil || !strings.Contains(err.Error(), "rev-parse") {
 		t.Fatalf("gate Run with rev-parse failure: code=%d err=%v", code, err)
 	}
@@ -416,7 +416,7 @@ func TestRunIgnoresHostileGitDiffConfig(t *testing.T) {
 	write(t, filepath.Join(repo, "sub", "a.go"), "package sub\n\n//nolint\nfunc Ok() {}\n")
 	write(t, filepath.Join(repo, ".golangci.yml"), "version: \"2\"\nissues:\n  max-issues-per-linter: 0\n")
 
-	out, code, err := Run(Options{Repo: repo, FailOnFindings: true})
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
 	if err != nil || code != 1 {
 		t.Fatalf("hostile git config gate Run: code=%d err=%v\n%s", code, err, out)
 	}

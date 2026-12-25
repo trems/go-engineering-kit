@@ -20,7 +20,7 @@ import (
 // Setting crossconv.allow_to_basic: true permits converting a domain type to a
 // plain basic type during brownfield migration while still blocking
 // TaskID(raw), SessionID(taskID), Quantity(3), and conversions to named types.
-var CrossConv = &analysis.Analyzer{
+var CrossConv = &analysis.Analyzer{ //nolint:gochecknoglobals // exported *analysis.Analyzer is the package's public API
 	Name: "crossconv",
 	Doc:  "report basic-type conversions to, from, or between protected domain types outside the declaring package",
 	Run:  runCrossConv,
@@ -33,108 +33,147 @@ func runCrossConv(pass *analysis.Pass) (any, error) {
 	}
 	sev := cfg.CrossConv.EffectiveSeverity()
 	if sev == config.SeverityOff {
-		return nil, nil
+		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
-	prefixes := cfg.ConstructorPrefixes()
-
+	c := crossConvChecker{
+		pass:     pass,
+		cfg:      cfg,
+		sev:      sev,
+		minSev:   minSev,
+		prefixes: cfg.ConstructorPrefixes(),
+	}
 	for _, file := range pass.Files {
 		if fileSkippedFor(pass, file, cfg, cfg.CrossConv.IgnoreTests) {
 			continue
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) != 1 {
-				return true
-			}
-			funTV, ok := pass.TypesInfo.Types[call.Fun]
-			if !ok || !funTV.IsType() {
-				return true
-			}
-			target := types.Unalias(funTV.Type)
-
-			arg := call.Args[0]
-			argTV := pass.TypesInfo.Types[arg]
-			src := argTV.Type
-			if src == nil {
-				src = pass.TypesInfo.TypeOf(arg)
-			}
-			if src == nil {
-				return true
-			}
-			src = types.Unalias(src)
-			if _, ok := basicUnderlying(target); !ok {
-				return true
-			}
-			if _, ok := basicUnderlying(src); !ok {
-				return true
-			}
-
-			targetDomain := protectedBasicNamed(target, cfg)
-			srcDomain := protectedBasicNamed(src, cfg)
-			if targetDomain == nil && srcDomain == nil {
-				return true
-			}
-			if typeIgnored(cfg.CrossConv.IgnoreTypes, targetDomain) ||
-				typeIgnored(cfg.CrossConv.IgnoreTypes, srcDomain) {
-				return true
-			}
-			// Approved conversion code lives next to the domain type: exempt
-			// only when every involved protected type is declared by this package.
-			if (targetDomain == nil || targetDomain.Obj().Pkg() == pass.Pkg) &&
-				(srcDomain == nil || srcDomain.Obj().Pkg() == pass.Pkg) {
-				return true
-			}
-			// Brownfield escape hatch: domain -> plain basic (string(id)) only.
-			if cfg.CrossConv.AllowToBasic && srcDomain != nil && targetDomain == nil {
-				if _, ok := target.(*types.Basic); ok {
-					return true
-				}
-			}
-			// Domain -> named basic in an explicitly allowed target package
-			// (DTO/generated/proto layers); raw->domain and domain->domain
-			// stay blocked.
-			if srcDomain != nil && targetDomain == nil &&
-				targetNamedInAllowedPackages(cfg.CrossConv.AllowTargetPackages, target) {
-				return true
-			}
-
-			isConst := isConstantOperand(pass, arg, argTV)
-			if targetDomain != nil && srcDomain != nil && sameNamed(targetDomain, srcDomain) {
-				if !isConst {
-					// Redundant conversion of the same named type is not a
-					// construction path; leave it to unconvert.
-					return true
-				}
-				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
-					"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
-					typeLabel(target), remediationFor(targetDomain, prefixes))
-				return true
-			}
-
-			switch {
-			case isConst && targetDomain != nil:
-				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
-					"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
-					typeLabel(target), remediationFor(targetDomain, prefixes))
-			case targetDomain != nil && srcDomain != nil:
-				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
-					"crossconv: conversion from %s to %s bypasses validation on %s; %s",
-					typeLabel(src), typeLabel(target), typeLabel(target),
-					remediationFor(targetDomain, prefixes))
-			case targetDomain != nil:
-				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
-					"crossconv: conversion from %s to protected type %s bypasses its constructor; %s",
-					typeLabel(src), typeLabel(target),
-					remediationFor(targetDomain, prefixes))
-			default: // srcDomain != nil, targetDomain == nil
-				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
-					"crossconv: conversion from protected type %s to %s strips the domain type; keep the domain type and use its accessor/formatting method instead",
-					typeLabel(src), typeLabel(target))
+			if call, ok := n.(*ast.CallExpr); ok {
+				c.checkCall(call)
 			}
 			return true
 		})
 	}
-	return nil, nil
+	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
+}
+
+type crossConvChecker struct {
+	pass     *analysis.Pass
+	cfg      *config.Config
+	sev      config.Severity
+	minSev   config.Severity
+	prefixes []string
+}
+
+func (c crossConvChecker) checkCall(call *ast.CallExpr) {
+	if len(call.Args) != 1 {
+		return
+	}
+	target, ok := conversionTarget(c.pass, call.Fun)
+	if !ok {
+		return
+	}
+	arg := call.Args[0]
+	src, isConst, ok := conversionOperand(c.pass, arg)
+	if !ok {
+		return
+	}
+	if _, ok := basicUnderlying(target); !ok {
+		return
+	}
+	if _, ok := basicUnderlying(src); !ok {
+		return
+	}
+	targetDomain := protectedBasicNamed(target, c.cfg)
+	srcDomain := protectedBasicNamed(src, c.cfg)
+	if targetDomain == nil && srcDomain == nil {
+		return
+	}
+	if c.allowedConversion(target, targetDomain, srcDomain) {
+		return
+	}
+	c.reportConversion(call, target, src, targetDomain, srcDomain, isConst)
+}
+
+func conversionTarget(pass *analysis.Pass, fun ast.Expr) (types.Type, bool) {
+	funTV, ok := pass.TypesInfo.Types[fun]
+	if !ok || !funTV.IsType() {
+		return nil, false
+	}
+	return types.Unalias(funTV.Type), true
+}
+
+func conversionOperand(pass *analysis.Pass, arg ast.Expr) (types.Type, bool, bool) {
+	argTV := pass.TypesInfo.Types[arg]
+	src := argTV.Type
+	if src == nil {
+		src = pass.TypesInfo.TypeOf(arg)
+	}
+	if src == nil {
+		return nil, false, false
+	}
+	return types.Unalias(src), isConstantOperand(pass, arg, argTV), true
+}
+
+// allowedConversion reports exemptions: ignored types, conversions owned by
+// the declaring package, and the configured brownfield/DTO escape hatches.
+func (c crossConvChecker) allowedConversion(target types.Type, targetDomain, srcDomain *types.Named) bool {
+	if typeIgnored(c.cfg.CrossConv.IgnoreTypes, targetDomain) ||
+		typeIgnored(c.cfg.CrossConv.IgnoreTypes, srcDomain) {
+		return true
+	}
+	// Approved conversion code lives next to the domain type: exempt only when
+	// every involved protected type is declared by this package.
+	if declaredInPackage(targetDomain, c.pass.Pkg) && declaredInPackage(srcDomain, c.pass.Pkg) {
+		return true
+	}
+	// Brownfield escape hatch: domain -> plain basic (string(id)) only.
+	if c.cfg.CrossConv.AllowToBasic && srcDomain != nil && targetDomain == nil {
+		if _, ok := target.(*types.Basic); ok {
+			return true
+		}
+	}
+	// Domain -> named basic in an explicitly allowed target package
+	// (DTO/generated/proto layers); raw->domain and domain->domain stay blocked.
+	return srcDomain != nil && targetDomain == nil &&
+		targetNamedInAllowedPackages(c.cfg.CrossConv.AllowTargetPackages, target)
+}
+
+func declaredInPackage(named *types.Named, pkg *types.Package) bool {
+	return named == nil || named.Obj().Pkg() == pkg
+}
+
+func (c crossConvChecker) reportConversion(call *ast.CallExpr, target, src types.Type, targetDomain, srcDomain *types.Named, isConst bool) {
+	if targetDomain != nil && srcDomain != nil && sameNamed(targetDomain, srcDomain) {
+		if !isConst {
+			// Redundant conversion of the same named type is not a construction
+			// path; leave it to unconvert.
+			return
+		}
+		reportf(c.pass, c.sev, c.minSev, call.Pos(), RuleCrossConv,
+			"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
+			typeLabel(target), remediationFor(targetDomain, c.prefixes))
+		return
+	}
+	switch {
+	case isConst && targetDomain != nil:
+		reportf(c.pass, c.sev, c.minSev, call.Pos(), RuleCrossConv,
+			"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
+			typeLabel(target), remediationFor(targetDomain, c.prefixes))
+	case targetDomain != nil && srcDomain != nil:
+		reportf(c.pass, c.sev, c.minSev, call.Pos(), RuleCrossConv,
+			"crossconv: conversion from %s to %s bypasses validation on %s; %s",
+			typeLabel(src), typeLabel(target), typeLabel(target),
+			remediationFor(targetDomain, c.prefixes))
+	case targetDomain != nil:
+		reportf(c.pass, c.sev, c.minSev, call.Pos(), RuleCrossConv,
+			"crossconv: conversion from %s to protected type %s bypasses its constructor; %s",
+			typeLabel(src), typeLabel(target),
+			remediationFor(targetDomain, c.prefixes))
+	default: // srcDomain != nil, targetDomain == nil
+		reportf(c.pass, c.sev, c.minSev, call.Pos(), RuleCrossConv,
+			"crossconv: conversion from protected type %s to %s strips the domain type; keep the domain type and use its accessor/formatting method instead",
+			typeLabel(src), typeLabel(target))
+	}
 }
 
 func targetNamedInAllowedPackages(patterns []string, target types.Type) bool {

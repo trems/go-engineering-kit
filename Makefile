@@ -10,7 +10,7 @@ PROFILES := minimal standard strict
 FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
 
 .PHONY: help build-archcheck test-archcheck build-kit-engine test-kit-engine \
-	verify-profiles test-examples test-fixtures test-brownfield test-negative \
+	verify-profiles dogfood test-examples test-fixtures test-brownfield test-negative \
 	test-gate-integrity test-s38 test-makefile-ci verify-all clean
 
 help: ## Show this help
@@ -33,6 +33,10 @@ verify-profiles: ## Verify all golangci-lint profile configs
 		echo "== profile $$p"; \
 		golangci-lint config verify -c profiles/$$p/.golangci.yml || exit 1; \
 	done
+
+dogfood: ## Run the kit's strict profile against archcheck/ and kit/
+	cd archcheck && golangci-lint run -c ../profiles/strict/.golangci.yml ./...
+	cd kit && golangci-lint run -c ../profiles/strict/.golangci.yml ./...
 
 test-examples: ## Test examples module (race) + compile antipatterns
 	cd examples && $(GO) vet ./...

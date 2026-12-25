@@ -4,6 +4,7 @@ package modules
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -133,6 +134,10 @@ func cleanUseEntry(entry string) string {
 func CheckGoWorkCoverage(root string, mods []Module) (goWorkPath string, missing []string, invalid []string, err error) {
 	goWorkPath = filepath.Join(evalSymlinks(root), "go.work")
 	if _, statErr := os.Stat(goWorkPath); statErr != nil {
+		// Fail closed: only a genuinely absent go.work means "nothing to check".
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return "", nil, nil, fmt.Errorf("stat %s: %w", goWorkPath, statErr)
+		}
 		return "", nil, nil, nil
 	}
 	uses, err := ParseGoWork(goWorkPath)

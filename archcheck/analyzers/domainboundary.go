@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"go/ast"
 	"strconv"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 // Each boundaries entry declares from package patterns, deny_imports patterns,
 // optional allow_imports overrides, and a human reason. It works for any
 // directory layout (domain, pkg/core, adapters/pg, api/http, ...).
-var DomainBoundary = &analysis.Analyzer{
+var DomainBoundary = &analysis.Analyzer{ //nolint:gochecknoglobals // exported *analysis.Analyzer is the package's public API
 	Name: "domainboundary",
 	Doc:  "report imports denied by configured package boundary rules",
 	Run:  runDomainBoundary,
@@ -24,23 +25,11 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Boundaries) == 0 {
-		return nil, nil
-	}
 	pkgPath := pass.Pkg.Path()
-	var applicable []config.Boundary
-	for _, b := range cfg.Boundaries {
-		if b.EffectiveSeverity() == config.SeverityOff {
-			continue
-		}
-		if config.MatchAny(b.From, pkgPath) {
-			applicable = append(applicable, b)
-		}
-	}
+	applicable := applicableBoundaries(cfg.Boundaries, pkgPath)
 	if len(applicable) == 0 {
-		return nil, nil
+		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
-
 	for _, file := range pass.Files {
 		filename := filenameOf(pass, file)
 		if cfg.ShouldSkipFile(filename, pkgPath, file) {
@@ -48,31 +37,42 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 		}
 		isTest := config.IsTestFile(filename)
 		for _, spec := range file.Imports {
-			imp, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				continue
-			}
-			for _, b := range applicable {
-				if b.IgnoreTests && isTest {
-					continue
-				}
-				if !config.MatchAny(b.DenyImports, imp) {
-					continue
-				}
-				if config.MatchAny(b.AllowImports, imp) {
-					continue
-				}
-				reason := strings.TrimSpace(b.Reason)
-				if reason == "" {
-					reason = "denied by configured import boundary"
-				}
-				// Every matching boundary reports: overlap must not depend on
-				// YAML order or hide lower-severity rules behind the first hit.
-				reportf(pass, b.EffectiveSeverity(), minSev, spec.Path.Pos(), RuleDomainBoundary,
-					"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional",
-					b.Name, pkgPath, imp, reason)
-			}
+			checkBoundaryImport(pass, minSev, pkgPath, applicable, spec, isTest)
 		}
 	}
-	return nil, nil
+	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
+}
+
+func applicableBoundaries(all []config.Boundary, pkgPath string) []config.Boundary {
+	var applicable []config.Boundary
+	for _, b := range all {
+		if b.EffectiveSeverity() != config.SeverityOff && config.MatchAny(b.From, pkgPath) {
+			applicable = append(applicable, b)
+		}
+	}
+	return applicable
+}
+
+func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath string, boundaries []config.Boundary, spec *ast.ImportSpec, isTest bool) {
+	imp, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return
+	}
+	for _, b := range boundaries {
+		if b.IgnoreTests && isTest {
+			continue
+		}
+		if !config.MatchAny(b.DenyImports, imp) || config.MatchAny(b.AllowImports, imp) {
+			continue
+		}
+		reason := strings.TrimSpace(b.Reason)
+		if reason == "" {
+			reason = "denied by configured import boundary"
+		}
+		// Every matching boundary reports: overlap must not depend on
+		// YAML order or hide lower-severity rules behind the first hit.
+		reportf(pass, b.EffectiveSeverity(), minSev, spec.Path.Pos(), RuleDomainBoundary,
+			"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional",
+			b.Name, pkgPath, imp, reason)
+	}
 }

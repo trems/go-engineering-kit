@@ -20,7 +20,7 @@ import (
 // model. When require_dto_reason is true, a bare marker with no trailing
 // explanation is still flagged with a message asking for a brief reason.
 // Handles generic structs and type aliases (skipping duplicate alias reports).
-var DomainFields = &analysis.Analyzer{
+var DomainFields = &analysis.Analyzer{ //nolint:gochecknoglobals // exported *analysis.Analyzer is the package's public API
 	Name: "domainfields",
 	Doc:  "report exported fields on constructor-backed structs in protected packages (opt out with // archcheck:dto <reason>)",
 	Run:  runDomainFields,
@@ -32,79 +32,114 @@ func runDomainFields(pass *analysis.Pass) (any, error) {
 		return nil, err
 	}
 	sev := cfg.DomainFields.EffectiveSeverity()
-	if sev == config.SeverityOff {
-		return nil, nil
+	if sev == config.SeverityOff || !cfg.Protected(pass.Pkg.Path()) {
+		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
-	if !cfg.Protected(pass.Pkg.Path()) {
-		return nil, nil
-	}
-	prefixes := cfg.ConstructorPrefixes()
 	marker := cfg.DomainFields.DTOMarker
 	if marker == "" {
 		marker = "archcheck:dto"
 	}
-
+	c := domainFieldsChecker{
+		pass:     pass,
+		cfg:      cfg,
+		sev:      sev,
+		minSev:   minSev,
+		marker:   marker,
+		prefixes: cfg.ConstructorPrefixes(),
+	}
 	for _, file := range pass.Files {
 		if fileSkippedFor(pass, file, cfg, cfg.DomainFields.IgnoreTests) {
 			continue
 		}
-		for _, decl := range file.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
+		c.checkFile(file)
+	}
+	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
+}
+
+type domainFieldsChecker struct {
+	pass     *analysis.Pass
+	cfg      *config.Config
+	sev      config.Severity
+	minSev   config.Severity
+	marker   string
+	prefixes []string
+}
+
+func (c domainFieldsChecker) checkFile(file *ast.File) {
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Assign.IsValid() {
 				continue
 			}
-			for _, spec := range gd.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok || ts.Assign.IsValid() {
-					continue
-				}
-				doc := ts.Doc
-				if doc == nil && len(gd.Specs) == 1 {
-					doc = gd.Doc
-				}
-				if found, reason := dtoMarkerReason(doc, marker); found {
-					if reason != "" || !cfg.DomainFields.RequireDTOReason {
-						continue
-					}
-					reportf(pass, sev, minSev, ts.Name.Pos(), RuleDomainFields,
-						"domainfields: type %s is marked with %q but has no reason; add a brief reason after the marker (// %s <reason>) so reviewers can judge the DTO exception",
-						ts.Name.Name, marker, marker)
-					continue
-				}
-				obj, ok := pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
-				if !ok || obj == nil {
-					continue
-				}
-				named, ok := types.Unalias(obj.Type()).(*types.Named)
-				if !ok || named == nil {
-					continue
-				}
-				st, ok := named.Underlying().(*types.Struct)
-				if !ok {
-					continue
-				}
-				if typeIgnored(cfg.DomainFields.IgnoreTypes, named) {
-					continue
-				}
-				ctor := constructorFor(named, prefixes)
-				if ctor == nil {
-					continue
-				}
-				typeLabelName := typeLabel(named)
-				ctorLabel := funcLabel(ctor)
-				for i := 0; i < st.NumFields(); i++ {
-					field := st.Field(i)
-					if !field.Exported() {
-						continue
-					}
-					reportf(pass, sev, minSev, field.Pos(), RuleDomainFields,
-						"domainfields: exported field %s.%s on constructor-backed type %s lets callers bypass validation in %s; make the field unexported and expose an accessor, or mark the type // %s <reason>",
-						typeLabelName, field.Name(), typeLabelName, ctorLabel, marker)
-				}
-			}
+			c.checkTypeSpec(gd, ts)
 		}
 	}
-	return nil, nil
+}
+
+func (c domainFieldsChecker) checkTypeSpec(gd *ast.GenDecl, ts *ast.TypeSpec) {
+	doc := ts.Doc
+	if doc == nil && len(gd.Specs) == 1 {
+		doc = gd.Doc
+	}
+	if found, reason := dtoMarkerReason(doc, c.marker); found {
+		if reason == "" && c.cfg.DomainFields.RequireDTOReason {
+			c.reportBareMarker(ts)
+		}
+		return
+	}
+	named, st, ctor, ok := constructorBackedStruct(c.pass, c.cfg, c.prefixes, ts)
+	if !ok {
+		return
+	}
+	c.reportExportedFields(named, st, ctor)
+}
+
+func (c domainFieldsChecker) reportBareMarker(ts *ast.TypeSpec) {
+	reportf(c.pass, c.sev, c.minSev, ts.Name.Pos(), RuleDomainFields,
+		"domainfields: type %s is marked with %q but has no reason; add a brief reason after the marker (// %s <reason>) so reviewers can judge the DTO exception",
+		ts.Name.Name, c.marker, c.marker)
+}
+
+func constructorBackedStruct(pass *analysis.Pass, cfg *config.Config, prefixes []string, ts *ast.TypeSpec) (*types.Named, *types.Struct, *types.Func, bool) {
+	obj, ok := pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
+	if !ok || obj == nil {
+		return nil, nil, nil, false
+	}
+	named, ok := types.Unalias(obj.Type()).(*types.Named)
+	if !ok || named == nil {
+		return nil, nil, nil, false
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	if typeIgnored(cfg.DomainFields.IgnoreTypes, named) {
+		return nil, nil, nil, false
+	}
+	ctor := constructorFor(named, prefixes)
+	if ctor == nil {
+		return nil, nil, nil, false
+	}
+	return named, st, ctor, true
+}
+
+func (c domainFieldsChecker) reportExportedFields(named *types.Named, st *types.Struct, ctor *types.Func) {
+	typeLabelName := typeLabel(named)
+	ctorLabel := funcLabel(ctor)
+	for i := 0; i < st.NumFields(); i++ {
+		field := st.Field(i)
+		if !field.Exported() {
+			continue
+		}
+		reportf(c.pass, c.sev, c.minSev, field.Pos(), RuleDomainFields,
+			"domainfields: exported field %s.%s on constructor-backed type %s lets callers bypass validation in %s; make the field unexported and expose an accessor, or mark the type // %s <reason>",
+			typeLabelName, field.Name(), typeLabelName, ctorLabel, c.marker)
+	}
 }
 
 // dtoMarkerReason matches marker only at the start of a comment line (after

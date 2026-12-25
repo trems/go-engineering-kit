@@ -83,6 +83,14 @@ if [ "$HAVE_PROFILES" = "1" ] && [ "$HAVE_GOLANGCI" = "1" ]; then
 		 golangci-lint config verify -c '$KIT_ROOT/profiles/strict/.golangci.yml'"
 
 	step "suite: profiles" "sh '$TESTS_DIR/test_profiles.sh'"
+
+	if [ "$HAVE_ARCHCHECK" = "1" ] && [ -d "$KIT_ROOT/kit" ]; then
+		step "dogfood: strict lint (kit+archcheck)" \
+			"cd '$KIT_ROOT/archcheck' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./... && \
+			 cd '$KIT_ROOT/kit' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./..."
+	else
+		skip_step "dogfood: strict lint" "archcheck/ or kit/ missing"
+	fi
 else
 	skip_step "profiles/config verify" "profiles/ or golangci-lint missing"
 fi

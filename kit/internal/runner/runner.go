@@ -41,9 +41,6 @@ type OSExecutor struct{}
 // Run implements Executor. Child processes run in their own process group so
 // context cancellation kills the whole tree, including grandchildren.
 func (OSExecutor) Run(ctx context.Context, dir string, env []string, name string, args ...string) Result {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return Result{ExitCode: -1, Err: err}
 	}
@@ -436,82 +433,136 @@ func (p *prepared) resolveArchcheckBin() (string, error) {
 
 func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {
 	p := &prepared{opts: opts}
-	if opts.Context != nil {
-		p.ctx = opts.Context
+	if err := p.applyDefaults(); err != nil {
+		return nil, err
+	}
+	if err := p.resolveRoot(); err != nil {
+		return nil, err
+	}
+	if err := p.validateInputPaths(); err != nil {
+		return nil, err
+	}
+	if err := p.resolveKitRoot(); err != nil {
+		return nil, err
+	}
+	if err := p.setupExecEnv(); err != nil {
+		return nil, err
+	}
+	if err := p.resolveGitRoots(needGit); err != nil {
+		return nil, err
+	}
+	if discover {
+		if err := p.discoverModules(); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// applyDefaults fills unset options with documented defaults and validates
+// the enum-valued ones.
+func (p *prepared) applyDefaults() error {
+	if p.opts.Context != nil {
+		p.ctx = p.opts.Context
 	} else {
 		p.ctx = context.Background()
 	}
 	if err := p.ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if opts.Dir == "" {
+	if p.opts.Dir == "" {
 		p.opts.Dir = "."
 	}
-	if opts.Profile == "" {
+	if p.opts.Profile == "" {
 		p.opts.Profile = "standard"
 	}
-	if opts.MultiModule == "" {
+	if p.opts.MultiModule == "" {
 		p.opts.MultiModule = "auto"
 	}
-	if opts.Format == "" {
+	if p.opts.Format == "" {
 		p.opts.Format = "text"
 	}
+	p.format = p.opts.Format
 	switch p.opts.Format {
 	case "text", "json", "markdown":
 	default:
-		return nil, fmt.Errorf("invalid --format %q (want text, json or markdown)", opts.Format)
+		return fmt.Errorf("invalid --format %q (want text, json or markdown)", p.opts.Format)
 	}
-	p.format = p.opts.Format
 	switch p.opts.Profile {
 	case "minimal", "standard", "strict":
 	default:
-		return nil, fmt.Errorf("unknown profile %q (want minimal, standard or strict)", opts.Profile)
+		return fmt.Errorf("unknown profile %q (want minimal, standard or strict)", p.opts.Profile)
 	}
 	switch p.opts.MultiModule {
 	case "auto", "on", "off":
 	default:
-		return nil, fmt.Errorf("invalid --multi-module %q (want auto, on or off)", opts.MultiModule)
+		return fmt.Errorf("invalid --multi-module %q (want auto, on or off)", p.opts.MultiModule)
 	}
+	return nil
+}
+
+// resolveRoot pins the target directory to its canonical absolute form.
+func (p *prepared) resolveRoot() error {
 	absDir, err := filepath.Abs(p.opts.Dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	p.root = diff.EvalSymlinks(absDir)
 	info, err := os.Stat(p.root)
 	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("directory not found: %s", opts.Dir)
+		return fmt.Errorf("directory not found: %s", p.opts.Dir)
 	}
+	return nil
+}
+
+// validateInputPaths canonicalizes explicit input paths and checks that
+// every configured file/binary exists.
+func (p *prepared) validateInputPaths() error {
 	p.prepareInputPaths()
-	if p.opts.Config != "" {
-		if fi, err := os.Stat(p.opts.Config); err != nil || fi.IsDir() {
-			return nil, fmt.Errorf("golangci-lint config not found: %s", opts.Config)
+	for _, item := range []struct {
+		path string
+		what string
+	}{
+		{p.opts.Config, "golangci-lint config"},
+		{p.opts.ArchcheckConfig, "archcheck config"},
+		{p.opts.SeverityConfig, "severity config"},
+	} {
+		if item.path == "" {
+			continue
+		}
+		if fi, err := os.Stat(item.path); err != nil || fi.IsDir() {
+			return fmt.Errorf("%s not found: %s", item.what, item.path)
 		}
 	}
-	if p.opts.ArchcheckConfig != "" {
-		if fi, err := os.Stat(p.opts.ArchcheckConfig); err != nil || fi.IsDir() {
-			return nil, fmt.Errorf("archcheck config not found: %s", opts.ArchcheckConfig)
-		}
+	if p.opts.ArchcheckBin == "" {
+		return nil
 	}
-	if p.opts.ArchcheckBin != "" {
-		fi, err := os.Stat(p.opts.ArchcheckBin)
-		if err != nil || fi.IsDir() || fi.Mode()&0o111 == 0 {
-			return nil, fmt.Errorf("archcheck binary not executable: %s", opts.ArchcheckBin)
-		}
+	fi, err := os.Stat(p.opts.ArchcheckBin)
+	if err != nil || fi.IsDir() || fi.Mode()&0o111 == 0 {
+		return fmt.Errorf("archcheck binary not executable: %s", p.opts.ArchcheckBin)
 	}
-	if p.opts.SeverityConfig != "" {
-		if fi, err := os.Stat(p.opts.SeverityConfig); err != nil || fi.IsDir() {
-			return nil, fmt.Errorf("severity config not found: %s", opts.SeverityConfig)
-		}
-	}
-	if p.opts.KitRoot != "" {
-		fi, err := os.Stat(p.opts.KitRoot)
-		if err != nil || !fi.IsDir() {
-			return nil, fmt.Errorf("kit root not found: %s", opts.KitRoot)
-		}
-		p.kitRoot = diff.EvalSymlinks(p.opts.KitRoot)
-	} else {
+	return nil
+}
+
+// resolveKitRoot pins the kit root: explicit --kit-root or an automatic
+// lookup next to the working directory / executable.
+func (p *prepared) resolveKitRoot() error {
+	if p.opts.KitRoot == "" {
 		p.kitRoot = findKitRoot(p.opts.Profile)
+		return nil
 	}
+	fi, err := os.Stat(p.opts.KitRoot)
+	if err != nil || !fi.IsDir() {
+		return fmt.Errorf("kit root not found: %s", p.opts.KitRoot)
+	}
+	p.kitRoot = diff.EvalSymlinks(p.opts.KitRoot)
+	return nil
+}
+
+// setupExecEnv binds env, build tags, and the command executor, and
+// validates the severity layering up front so misconfiguration fails
+// before any tool runs.
+func (p *prepared) setupExecEnv() error {
 	if p.opts.Env != nil {
 		p.env = p.opts.Env
 	} else {
@@ -522,42 +573,52 @@ func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {
 	if p.exec == nil {
 		p.exec = OSExecutor{}
 	}
-	if _, err := severity.New("", p.opts.SeverityConfig, p.opts.RuleSeverity); err != nil {
-		return nil, err
-	}
+	_, err := severity.New("", p.opts.SeverityConfig, p.opts.RuleSeverity)
+	return err
+}
+
+// resolveGitRoots locates the git work-tree root: required when the command
+// needs git, optional otherwise (repoRoot falls back to the target dir).
+func (p *prepared) resolveGitRoots(needGit bool) error {
 	if needGit {
-		gitRoot, err := diff.FindGitRoot(p.root)
+		gitRoot, err := diff.FindGitRoot(p.ctx, p.root)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		p.gitRoot = gitRoot
 		p.repoRoot = gitRoot
-	} else if gitRoot, err := diff.FindGitRoot(p.root); err == nil {
+		return nil
+	}
+	if gitRoot, err := diff.FindGitRoot(p.ctx, p.root); err == nil {
 		p.gitRoot = gitRoot
 		p.repoRoot = gitRoot
 	} else {
 		p.repoRoot = p.root
 	}
-	if discover {
-		all, err := modules.Discover(p.root)
-		if err != nil {
-			return nil, err
-		}
-		p.discoveredMods = all
-		mods, err := p.selectModules()
-		if err != nil {
-			return nil, err
-		}
-		p.mods = mods
-		if p.opts.MultiModule != "off" {
-			goWorkPath, missing, invalid, err := modules.CheckGoWorkCoverage(p.root, p.discoveredMods)
-			if err != nil {
-				return nil, err
-			}
-			p.goWorkPath, p.goWorkMissing, p.goWorkInvalid = goWorkPath, missing, invalid
-		}
+	return nil
+}
+
+// discoverModules runs module discovery and the go.work coverage scan.
+func (p *prepared) discoverModules() error {
+	all, err := modules.Discover(p.root)
+	if err != nil {
+		return err
 	}
-	return p, nil
+	p.discoveredMods = all
+	mods, err := p.selectModules()
+	if err != nil {
+		return err
+	}
+	p.mods = mods
+	if p.opts.MultiModule == "off" {
+		return nil
+	}
+	goWorkPath, missing, invalid, err := modules.CheckGoWorkCoverage(p.root, p.discoveredMods)
+	if err != nil {
+		return err
+	}
+	p.goWorkPath, p.goWorkMissing, p.goWorkInvalid = goWorkPath, missing, invalid
+	return nil
 }
 
 // selectModules resolves the active module list: the root module alone for
@@ -648,7 +709,7 @@ func formatOrphanError(root string, orphans []string) error {
 	if len(orphans) == 0 {
 		return nil
 	}
-	return fmt.Errorf("Go files outside every discovered module under %s: %s", root, strings.Join(orphans, ", "))
+	return fmt.Errorf("go files outside every discovered module under %s: %s", root, strings.Join(orphans, ", "))
 }
 
 // checkModuleCoverage is the single source of truth for module coverage
