@@ -213,6 +213,21 @@ be a human or a different model family from the author, with fresh context.
 - [ ] `scripts/check-gate-integrity.sh --strict --base <base>` output was
       reviewed and addressed (fixed, or explicitly accepted with justification).
 
+**Ousterhout Design Red Flags (module shape)**
+
+- [ ] New modules are deep — small interface, substantial behavior — not
+      pass-through wrappers or forwarding layers around existing code?
+- [ ] Knowledge of formats, parsing, retries, or persistence stays in one
+      module; no information leakage across the consumer boundary?
+- [ ] Complexity is pulled downward: edge cases, defaults, and cleanup are
+      handled inside the callee, not pushed to every caller?
+- [ ] Decomposition is by knowledge (code that changes together), not by
+      timeline (parse → validate → save steps) or conjoined methods that must
+      always be called in order?
+- [ ] Interfaces are narrow and consumer-side; no bloated producer
+      interfaces, no boolean flag parameters emulating two behaviors?
+- [ ] Comments explain why and invariants, rather than repeating the code?
+
 **Public contracts and domain invariants**
 
 - [ ] Constructor/validation changes reject zero and invalid inputs, and callers

@@ -53,6 +53,30 @@ This file holds the rules that apply everywhere.
 - Do not wrap every primitive in a type. Only introduce a type when it carries a
   real invariant, unit, or boundary.
 
+## Design and Module Quality
+
+- **Deep modules over shallow wrappers.** A module hides real work behind a
+  small interface: no pass-through layers, no 3-line splits for length, no
+  forwarding methods that make zero decisions.
+- **Information hiding.** Formats, parsing, retries, SQL, and git plumbing
+  each live in exactly one module. Two modules that know the same secret are
+  a bug: fix the ownership, not the symptom.
+- **Pull complexity downward.** Edge cases, defaults, normalization, and
+  cleanup are handled inside the callee so callers stay simple; never push a
+  special case or a `bool` mode flag up to every caller.
+- **Decompose by knowledge, not timeline.** Group code around invariants and
+  decisions that change together, not around usage steps (a parse → validate
+  → save split is temporal coupling that breaks when steps interleave).
+- **Narrow consumer-side interfaces.** Define 1–3 method interfaces where they
+  are consumed, not wide producer interfaces; no interface for a single
+  concrete type.
+- **Define benign edge cases out of existence.** Give deletes idempotent
+  semantics and treat an empty slice as empty — but never swallow a real
+  infrastructure error to get there.
+- **No metric gaming.** Do not split cohesive logic into shallow wrappers or
+  add flag parameters to appease a complexity metric; if a function is truly
+  too complex, separate its concerns, otherwise leave it whole.
+
 ## Workflow and Verification
 
 Run fast checks during every edit loop, and the full gate before declaring done:

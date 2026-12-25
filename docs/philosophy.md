@@ -105,6 +105,15 @@ money/quantities with units) or where construction must establish an invariant
 idiomatic Go. [Architecture: When Primitives Win](architecture.md#when-primitives-win)
 gives the decision rule.
 
+Anti-ceremony is not a license for shallow code. The complement of "no
+abstraction theater" is Ousterhout's deep module discipline: few modules, each
+hiding substantial behavior behind a narrow interface. A pass-through wrapper,
+a pipeline split into parse → validate → save steps, or an 11-method interface
+is ceremony of the opposite kind — structure that hides nothing. When adding a
+layer, interface, or wrapper, ask whether it makes the caller's world simpler;
+if not, fold the logic into the module that already owns it
+([Architecture: Module Design](architecture.md#module-design-and-complexity-management)).
+
 ## Human Judgment and Semantic Review
 
 Several high-impact defects in the experiments were invisible to all static

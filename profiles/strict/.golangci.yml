@@ -1,6 +1,8 @@
 # golangci-lint 2.16.0 configuration (schema version "2").
 # STRICT enforcement profile: Standard plus serialization-tag, printing/exit
-# discipline, globals, context, nil-both, and targeted correctness rules.
+# discipline, globals, context, nil-both, targeted correctness rules, and
+# design-sprawl linters (interfacebloat/nestif/gocognit at high ceilings —
+# see the settings block below).
 # Recommended for mature services and libraries; noisier on legacy code.
 #
 # Optional external audits (NOT enabled here): nilaway, gosec, govulncheck.
@@ -49,6 +51,12 @@ linters:
     - noctx
     - nilnil
     - revive
+    # Design-sprawl detectors: deliberately high ceilings (see settings) so
+    # they catch real sprawl without training agents to game metrics by
+    # splitting cohesive logic into shallow wrappers.
+    - interfacebloat
+    - nestif
+    - gocognit
 
   settings:
     errcheck:
@@ -160,6 +168,17 @@ linters:
       require-explanation: true
       require-specific: true
 
+    # Structural design limits with high ceilings on purpose: low limits
+    # (cyclop-style) push agents to split working logic into pass-through
+    # wrappers instead of simplifying real hotspots. These only fire on
+    # genuine sprawl (wide interfaces, deep nesting, very high complexity).
+    interfacebloat:
+      max: 10
+    nestif:
+      min-complexity: 6
+    gocognit:
+      min-complexity: 30
+
     thelper:
       test:
         begin: true
@@ -199,6 +218,10 @@ linters:
           - musttag
           - revive
           - nilnil
+          # Table tests legitimately nest and build wide setup structs.
+          - interfacebloat
+          - nestif
+          - gocognit
 
 formatters:
   enable:

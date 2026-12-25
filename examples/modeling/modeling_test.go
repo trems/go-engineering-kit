@@ -452,3 +452,208 @@ func TestBasketDefensiveCopies(t *testing.T) {
 		t.Fatal("empty basket")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// deep_modules.go
+// ---------------------------------------------------------------------------
+
+func at(ts string) time.Time {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func TestParseScheduleNext(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    string
+		after   time.Time
+		want    time.Time
+		wantErr bool
+	}{
+		{name: "every 90m", spec: "every 90m", after: at("2026-01-02T10:00:00Z"), want: at("2026-01-02T10:30:00Z")},
+		{name: "every 90m exactly on tick returns next tick", spec: "every 90m", after: at("2026-01-02T10:30:00Z"), want: at("2026-01-02T12:00:00Z")},
+		{name: "hourly rounds up", spec: "hourly", after: at("2026-01-02T10:07:31Z"), want: at("2026-01-02T11:00:00Z")},
+		{name: "hourly exactly on hour returns next hour", spec: "hourly", after: at("2026-01-02T11:00:00Z"), want: at("2026-01-02T12:00:00Z")},
+		{name: "daily before the time", spec: "daily@09:30", after: at("2026-01-02T08:00:00Z"), want: at("2026-01-02T09:30:00Z")},
+		{name: "daily after the time rolls to tomorrow", spec: "daily@09:30", after: at("2026-01-02T09:30:01Z"), want: at("2026-01-03T09:30:00Z")},
+		// Normalization lives inside the module: callers never pre-clean.
+		{name: "case and space normalization", spec: "  DAILY@09:30 ", after: at("2026-01-02T08:00:00Z"), want: at("2026-01-02T09:30:00Z")},
+		{name: "signed hour rejected", spec: "daily@+1:00", wantErr: true},
+		{name: "signed minute rejected", spec: "daily@09:-5", wantErr: true},
+		{name: "empty spec", spec: "   ", wantErr: true},
+		{name: "daily without clock", spec: "daily", wantErr: true},
+		{name: "hour out of range", spec: "daily@24:00", wantErr: true},
+		{name: "minute out of range", spec: "daily@09:60", wantErr: true},
+		{name: "zero duration", spec: "every 0s", wantErr: true},
+		{name: "not a duration", spec: "every week", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := ParseSchedule(tt.spec)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("want error for %q, got %v", tt.spec, s)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Next(tt.after); !got.Equal(tt.want) {
+				t.Fatalf("Next(%v) = %v, want %v", tt.after, got, tt.want)
+			}
+		})
+	}
+}
+
+// The fixed grid must not drift: N consecutive Next calls land exactly on
+// multiples of the duration, no matter when each call happens.
+func TestScheduleFixedGridDoesNotDrift(t *testing.T) {
+	s, err := ParseSchedule("every 30m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := at("2026-01-02T10:00:01Z")
+	for i := 0; i < 5; i++ {
+		cursor = s.Next(cursor)
+		if m := cursor.Minute(); m%30 != 0 {
+			t.Fatalf("step %d drifted off grid: %v", i, cursor)
+		}
+	}
+}
+
+// Fixed +05:30 zone: hourly advances to the next full wall-clock hour (not
+// an absolute-truncation boundary), and `every` keeps the caller's location.
+func TestScheduleFixedHalfHourZone(t *testing.T) {
+	loc := time.FixedZone("+0530", 5*3600+30*60)
+
+	hourly, err := ParseSchedule("hourly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := time.Date(2026, 1, 2, 10, 15, 0, 0, loc)
+	want := time.Date(2026, 1, 2, 11, 0, 0, 0, loc)
+	if got := hourly.Next(after); !got.Equal(want) || got.Location() != loc {
+		t.Fatalf("hourly Next(%v) = %v (%s), want %v in %s", after, got, got.Format("15:04Z07:00"), want, loc)
+	}
+
+	every, err := ParseSchedule("every 1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := every.Next(after); got.Location() != loc {
+		t.Fatalf("every Next lost the caller's location: %v in %s", got, got.Location())
+	}
+}
+
+// Pre-epoch times: floor division must find the strictly-after tick at the
+// epoch boundary instead of skipping it.
+func TestScheduleEveryPreEpoch(t *testing.T) {
+	s, err := ParseSchedule("every 1s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.Next(time.Unix(0, -1))
+	if want := time.Unix(0, 0); !got.Equal(want) {
+		t.Fatalf("Next(1969-12-31T23:59:59.999999999Z) = %v, want the epoch tick %v", got, want)
+	}
+}
+
+func TestRetryRecoversAfterTransientFailures(t *testing.T) {
+	calls := 0
+	err := Retry(context.Background(), 3, func(context.Context) error {
+		calls++
+		if calls < 3 {
+			return errors.New("transient")
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("err=%v calls=%d, want nil after 3 calls", err, calls)
+	}
+}
+
+func TestRetryExhaustsAttempts(t *testing.T) {
+	calls := 0
+	boom := errors.New("boom")
+	err := Retry(context.Background(), 2, func(context.Context) error {
+		calls++
+		return boom
+	})
+	if calls != 2 || !errors.Is(err, boom) {
+		t.Fatalf("calls=%d err=%v, want 2 attempts wrapping boom", calls, err)
+	}
+	if !strings.Contains(err.Error(), "after 2 attempts") {
+		t.Fatalf("error must report the attempt budget: %v", err)
+	}
+}
+
+func TestRetryEdgeCases(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	if err := Retry(ctx, 3, func(context.Context) error { calls++; return nil }); !errors.Is(err, context.Canceled) || calls != 0 {
+		t.Fatalf("cancelled context must win before any attempt: err=%v calls=%d", err, calls)
+	}
+
+	calls = 0
+	err := Retry(context.Background(), 0, func(context.Context) error { calls++; return errors.New("x") })
+	if calls != 1 || !strings.Contains(err.Error(), "after 1 attempt:") {
+		t.Fatalf("attempts <= 0 means one attempt (singular wording): err=%v calls=%d", err, calls)
+	}
+
+	if err := Retry(context.Background(), 3, nil); err == nil {
+		t.Fatal("nil op must be rejected, not panic")
+	}
+}
+
+// A huge attempt budget must not overflow the backoff duration or hang: the
+// delay caps at 2s, and a cancelled context ends the loop almost immediately.
+func TestRetryLargeAttemptsStaysBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	err := Retry(ctx, 100_000, func(context.Context) error {
+		calls++
+		return errors.New("x")
+	})
+	if !errors.Is(err, context.Canceled) || calls > 10 {
+		t.Fatalf("unbounded backoff or overflow: err=%v calls=%d", err, calls)
+	}
+}
+
+func TestRetryCancelDuringBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	err := Retry(ctx, 5, func(context.Context) error {
+		calls++
+		if calls == 2 {
+			cancel() // cancellation lands while Retry sleeps between attempts
+		}
+		return errors.New("x")
+	})
+	if !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("backoff sleep must observe cancellation: err=%v calls=%d", err, calls)
+	}
+}
+
+// Cancellation during the final attempt wins over the operation's error.
+func TestRetryFinalAttemptCancellationWins(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := Retry(ctx, 1, func(context.Context) error {
+		cancel()
+		return errors.New("op failure")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+}

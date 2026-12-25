@@ -58,23 +58,32 @@ tool (not in any profile). Test exclusions are per profile as noted.
 | `noctx` | — | — | ✓ | HTTP requests without context (`http.NewRequest`/`Get`). Fix: `http.NewRequestWithContext` and pass caller context. |
 | `nilnil` | — | — | ✓ (`_test.go` excluded) | Returning `(nil, nil)` where callers dereference without checking. Fix: return explicit `(zero, ErrNotFound)` or documented `(value, ok)`. Triage optional-result APIs carefully. |
 | `revive` | — | — | ✓ (17 explicit rules; `_test.go` excluded) | Enforces named correctness rules (`blank-imports`, `context-as-argument`, `context-keys-type`, `dot-imports`, `error-naming`, `error-return`, `error-strings`, `errorf`, `receiver-naming`, `redefines-builtin-id`, `time-naming`, `unexported-return`, `unreachable-code`, `unused-parameter`, `use-any`, `var-naming`, `waitgroup-by-value`); documentation/style rules excluded. Fix accordingly. |
+| `interfacebloat` | — | — | ✓ (`max: 10`, `_test.go` excluded) | Interfaces with more than 10 methods. Fix: define narrow consumer-side interfaces (1–3 methods where they are consumed) or split by responsibility; do not stub the extra methods. The high ceiling leaves legitimately wide driver/producer interfaces alone and fires on real interface sprawl. |
+| `nestif` | — | — | ✓ (`min-complexity: 6`, `_test.go` excluded) | Deeply nested `if` statements (nesting complexity ≥ 6). Fix: flatten with guard clauses and early returns, or extract the nested decision into a named helper. A ceiling of 6 leaves flat guard-clause code untouched. |
+| `gocognit` | — | — | ✓ (`min-complexity: 30`, `_test.go` excluded) | One function with accumulated cognitive complexity ≥ 30. Fix: extract cohesive branches into deep helpers. The ceiling is deliberately high: low limits push agents to split working logic into shallow pass-through wrappers (metric gaming) instead of simplifying real hotspots. |
 | `nilaway` | opt | opt | opt | Nil-safety audit (separate binary, not in golangci-lint). ~50% false positives on `(value, ok)` and `**T` out-params; run as periodic non-blocking audit only (`nilaway -include-errors-in-files="$PWD" ./...`). |
 
 Notes:
 
 - All profiles set `issues.uniq-by-line: false`, `max-issues-per-linter: 0`,
-  `max-same-issues: 0`, `run.tests: true`, `relative-path-mode: gomod`, and
-  exclude generated files (`exclusions.generated: strict`). None enables
+  `max-same-issues: 0`, `run.tests: true`, and exclude generated files
+  (`exclusions.generated: strict`). `relative-path-mode` is `gomod` in Minimal
+  and Standard; Strict uses `cfg` so an adopted root config keeps its
+  `cmd`/`cli` exclusions aligned across nested modules. None enables
   `issues.exclusions.presets` (in particular, **not** `std-error-handling`).
 - Minimal is intentionally narrower than Standard: `default: standard`
   (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`) plus
   `errorlint` and `nolintlint`. Architecture linters (`depguard`,
   `exhaustive`, `gochecksumtype`, resource/context checks) start in Standard.
 - Strict = Standard plus `musttag`, `forbidigo`, `gochecknoglobals`, `noctx`,
-  `nilnil`, and `revive`.
+  `nilnil`, `revive`, and the design-sprawl linters `interfacebloat`,
+  `nestif`, `gocognit` at high ceilings (`max: 10`, `min-complexity: 6`,
+  `min-complexity: 30`).
 - Test-file exclusions: Minimal excludes `errcheck`, `errorlint`; Standard adds
   `forcetypeassert`, `contextcheck`; Strict adds `forbidigo`,
-  `gochecknoglobals`, `musttag`, `revive`, `nilnil`. Exhaustiveness, resource
+  `gochecknoglobals`, `musttag`, `revive`, `nilnil`, and the design linters
+  `interfacebloat`, `nestif`, `gocognit` (table tests legitimately nest and
+  build wide setup structs). Exhaustiveness, resource
   leaks, `nolintlint`, `thelper`, `tparallel`, boundaries, and `noctx` stay
   active on tests.
 - Rule IDs for golangci-lint findings come from the linter name in brackets
@@ -132,7 +141,9 @@ rules, `off` for disabled ones):
 | `off` | analyzer/rule skipped entirely | nothing |
 
 Overrides, lowest precedence first: `severity:` in `archcheck.yaml`, a
-`--severity-config <file>` YAML (`rules: { <id>: <level> }`),
+`--severity-config <file>` YAML (`version: 1` plus
+`rules: { <id>: <level> }`; the version key is required and validated
+fail-closed),
 `--rule-severity <rule>=<level>` (repeatable; rule can be a linter name like
 `errcheck`, an `ARCH001`–`ARCH004` ID, or `ARCH004:<boundary-name>`).
 `archcheck` itself accepts `-min-severity <blocking|advisory|audit>`
@@ -205,12 +216,34 @@ traceability; see [Research](research.md) and its caveats).
 | `wrapcheck` | Rejected | Conflicts with typed domain errors that must remain inspectable via `errors.As`; noisy across intentional boundary mapping |
 | `err113` | Rejected | Conflicts with typed error codes plus `%w` wrapping; produces churn for agents |
 | `gosec` | Rejected from default profiles | Security scan is a separate concern with different noise/ownership; run separately if required |
-| `gocognit`, `funlen`, `cyclop`, `lll`, `varnamelen`, `nlreturn`, `wsl_v5`, `no-confusing-void-expression` | Rejected | Subjective style/complexity limits, not architectural invariants; high churn and agent busywork |
+| `funlen`, `cyclop`, `lll`, `varnamelen` | Rejected | Complexity/length limits with low thresholds; under agent iteration they encourage shallow gaming — splitting cohesive logic into pass-through wrappers, renaming variables, or reordering lines to satisfy the metric instead of simplifying real hotspots. The Strict profile instead enables `gocognit`/`nestif`/`interfacebloat` at high ceilings that fire only on genuine sprawl (see the Linter Matrix). |
+| `nlreturn`, `wsl_v5`, `no-confusing-void-expression`, `flag-parameter` (a `revive` rule, not a standalone linter) | Rejected | Subjective style/whitespace preferences with high churn and false positives on idiomatic code (blank-line-before-return policing, flagging legitimate `if ok { return }` shapes or boolean parameters that carry real meaning); none encodes an architectural invariant. |
 | `gocritic` | Rejected from default profiles | Broad opinionated checks; overlaps existing correctness linters and adds noise without covering a missing invariant class |
 | `modernize`, `intrange`, `copyloopvar`, `perfsprint` | Optional later | Useful autofixes, not part of the enforcement floor; layer on when stable |
 | Custom line-number findings baselines | Rejected | Stale on renames/moves/line shifts; silently hide new code. Use native `--new-from-rev`/`--new-from-patch` + `--whole-files` and fail-closed merge-base |
 | `// archcheck:ignore` inline escape hatch | Not provided | Silent per-line analyzer ignores are hard to review; use narrow config (`ignore_types`, `allow_imports`) or explicit DTO marker with reason, and fix the code |
 | Counting `musttag`/linter findings as privacy enforcement | Rejected claim | `musttag` catches missing tags, not sensitive-field exposure; privacy requires explicit projections + tests + review (see [Research](research.md) caveat 3) |
+
+### Brownfield Demotion of the Design Linters
+
+`interfacebloat`, `nestif`, and `gocognit` are `blocking` in `strict` by
+default. Legacy codebases can demote them to `advisory` or `audit` per run or
+per repo — either with a severity config file (mandatory `version: 1`;
+`kit-engine` rejects the file fail-closed without it):
+
+```yaml
+# kit-severity.yaml
+version: 1
+rules:
+  interfacebloat: advisory
+  nestif: audit
+```
+
+passed via `--severity-config kit-severity.yaml`, or inline with repeatable
+`--rule-severity interfacebloat=advisory --rule-severity nestif=advisory`
+flags (see [Three-Tier Severity Model](#three-tier-severity-model)). Demotion
+is a reviewable, scoped decision — burn the debt down over time; do not
+disable the linters wholesale to make one failing file pass.
 
 ### Rules Added Where Justified
 
@@ -224,3 +257,4 @@ traceability; see [Research](research.md) and its caveats).
 | `noctx` | Strict | Outbound HTTP must carry the caller's context; aligns with the context-propagation rule. |
 | `nilnil` | Strict | Flags ambiguous `(nil, nil)` returns that invite caller nil dereferences; complements typed errors. Some optional APIs may need narrow review/exception. |
 | `unconvert` | Standard, Strict | Catches redundant conversions and discourages conversion laundering; low noise. |
+| `interfacebloat`, `nestif`, `gocognit` | Strict only | Design-sprawl detectors at deliberately high ceilings (`max: 10`, `min-complexity: 6`, `min-complexity: 30`) so they catch genuine sprawl without training agents to game metrics with shallow wrappers; `_test.go` excluded. Brownfield repos can demote them to `advisory`/`audit` (see above). |

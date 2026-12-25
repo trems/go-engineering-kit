@@ -12,8 +12,10 @@ designed to encourage.
 | `modeling/lifecycle.go` | Sealed `OrderState` / `OrderEvent` sum types (`//sumtype:decl`), explicit transition table, domain events, exhaustive switches without `default:`. |
 | `modeling/projections.go` | Domain aggregate (`CustomerAccount`, private PII) vs explicit public DTO (`PublicProfile`) vs persistence row (`AccountRow`). |
 | `modeling/patterns.go` | Typed errors, context propagation, resource ownership, consumer-owned `TxManager`, idempotency keys, optimistic concurrency, defensive copying. |
+| `modeling/deep_modules.go` | Ousterhout deep modules: `ParseSchedule` (one `Next` method hiding the whole schedule format) and `Retry` (single owner of the retry/backoff policy); normalization and edge cases pulled inside the callee. |
 | `modeling/modeling_test.go` | Table-driven + race tests (`go test -race ./...`). |
 | `antipatterns/` | Build-tagged (`//go:build antipattern`) **compilable** bad examples — real Go, not pseudo-code. Not built by default. |
+| `antipatterns/shallow_modules.go` | Shallow ceremony: 11-method bloated interface, pass-through wrapper layers, temporal decomposition (`Step1`→`Step3`), boolean flag parameters. |
 
 ## Commands
 

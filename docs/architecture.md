@@ -1,7 +1,9 @@
 # Go Domain Modeling and Architecture Guide
 
 17 practices that keep Go code structurally honest under agent iteration, plus
-the cases where plain primitives are the right answer. Each section is a rule you
+the cases where plain primitives are the right answer and the module-design
+discipline (deep modules, information hiding) that keeps modules changeable.
+Each section is a rule you
 can apply in a small CLI or a large service. Runnable illustrations live in
 [`examples/modeling/`](../examples/modeling/) (good patterns) and
 [`examples/antipatterns/`](../examples/antipatterns/) (what to avoid; behind the
@@ -691,6 +693,45 @@ func (t Tags) Values() []string { return slices.Clone(t.tags) }
 `revive` `waitgroup-by-value` catches a common ownership mistake (copying sync
 primitives). `copylocks` in `go vet` catches copying mutexes. Use `-race` tests
 for anything shared across goroutines.
+
+---
+
+## Module Design and Complexity Management
+
+Layers and types keep code structurally honest; module *shape* keeps it
+changeable. The kit applies Ousterhout's design discipline in idiomatic Go:
+
+- **Deep modules over shallow wrappers.** A deep module hides substantial
+  behavior behind a small interface. The paired examples show both shapes:
+  [`examples/modeling/deep_modules.go`](../examples/modeling/deep_modules.go)
+  (a schedule parser exposing one `Next` method, and a `Retry` helper owning
+  the entire backoff policy behind one call) and
+  [`examples/antipatterns/shallow_modules.go`](../examples/antipatterns/shallow_modules.go)
+  (pass-through wrapper layers, an 11-method interface, step-by-step temporal
+  decomposition, boolean flag parameters).
+- **Information hiding.** Formats, parsing, normalization, and retry policy
+  live in exactly one module. If the schedule format leaks into three
+  packages, every fix needs three edits; `ParseSchedule` needs one.
+- **Pull complexity downward.** Edge cases, defaults, and cleanup are handled
+  inside the callee: `Retry` normalizes `attempts <= 0` to one attempt instead
+  of making every caller validate it.
+- **Define benign edge cases out of existence.** Safe semantics remove
+  caller-side special cases — a call exactly on a tick returns the *following*
+  tick; deleting an absent row succeeds — without swallowing real
+  infrastructure errors.
+- **Decompose by knowledge, not timeline.** Group code that changes together
+  (a format with its parser), not usage steps that must be called in order
+  (`Step1Parse` → `Step2Validate` → `Step3Save` is temporal coupling).
+- **No metric gaming.** Strict enables `interfacebloat` (`max: 10`), `nestif`
+  (`min-complexity: 6`), and `gocognit` (`min-complexity: 30`) at deliberately
+  high ceilings: low limits teach agents to split cohesive logic into shallow
+  wrappers. If a function trips them, separate real concerns; do not add
+  forwarding shims.
+
+In review, the red flags are shallow modules, pass-through methods,
+information leakage, temporal decomposition, conjoined methods, bloated
+interfaces, flag parameters, and comments that repeat code instead of
+explaining why — see the [Agent Workflow review checklist](agent-workflow.md#10-anti-gaming-and-independent-review).
 
 ---
 

@@ -117,6 +117,12 @@ else
 	skip_step "suite: m3 policy & adoption" "test_m3_policy_and_adoption.sh missing"
 fi
 
+if [ -f "$TESTS_DIR/test_m4_design_quality.sh" ]; then
+	step "suite: m4 design quality" "sh '$TESTS_DIR/test_m4_design_quality.sh'"
+else
+	skip_step "suite: m4 design quality" "test_m4_design_quality.sh missing"
+fi
+
 if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
 	# The brownfield suite exits 2 when its kit-engine block is skipped
 	# (kit/ absent): count that as a skip, not a failure — the shell-fallback
