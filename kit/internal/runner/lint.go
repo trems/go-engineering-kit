@@ -1,0 +1,165 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go-engineering-kit/kit/internal/modules"
+	"go-engineering-kit/kit/internal/report"
+)
+
+type lintRun struct {
+	findings []report.Finding
+	exitCode int
+	ran      bool
+}
+
+// tempProfileConfig copies a kit profile config (profiles/<name>/.golangci.yml
+// under kitRoot — never a user's local .golangci.yml) into os.TempDir with
+// relative-path-mode switched to gitroot (gomod outside git), so path-based
+// exclusions match repo/module-relative paths and can never fire on a /cmd/
+// or /cli/ segment of the repo's absolute location.
+func (p *prepared) tempProfileConfig(config string) (tmpPath string, ok bool, err error) {
+	if config == "" || p.kitRoot == "" {
+		return "", false, nil
+	}
+	if filepath.Base(config) != ".golangci.yml" {
+		return "", false, nil
+	}
+	profileDir := filepath.Dir(filepath.Dir(config))
+	if filepath.Base(profileDir) != "profiles" ||
+		filepath.Dir(profileDir) != filepath.Clean(p.kitRoot) {
+		return "", false, nil
+	}
+	switch filepath.Base(filepath.Dir(config)) {
+	case "minimal", "standard", "strict":
+	default:
+		return "", false, nil
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		return "", false, err
+	}
+	content := string(data)
+	if p.gitRoot != "" {
+		content = strings.ReplaceAll(content, "relative-path-mode: gomod", "relative-path-mode: gitroot")
+		content = strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gitroot")
+	} else {
+		// No git root: gomod keeps paths module-relative, so exclusions like
+		// (^|/)(cmd|cli)(/|$) cannot match the repo's absolute location.
+		content = strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gomod")
+	}
+	f, err := os.CreateTemp("", "kit-profile-*.golangci.yml")
+	if err != nil {
+		return "", false, fmt.Errorf("create temp kit profile config: %w", err)
+	}
+	tmpPath = f.Name()
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", false, fmt.Errorf("write temp kit profile config: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false, fmt.Errorf("close temp kit profile config: %w", err)
+	}
+	return tmpPath, true, nil
+}
+
+func (p *prepared) runGolangci(m modules.Module, config, newFromRev string, wholeFiles bool) (lintRun, error) {
+	if err := p.ctx.Err(); err != nil {
+		return lintRun{}, err
+	}
+	tmp, err := os.CreateTemp("", "kit-golangci-*.json")
+	if err != nil {
+		return lintRun{}, fmt.Errorf("create golangci-lint JSON output file: %w", err)
+	}
+	jsonPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(jsonPath)
+		return lintRun{}, fmt.Errorf("close golangci-lint JSON output file: %w", err)
+	}
+	defer func() { _ = os.Remove(jsonPath) }()
+	// Kit profiles run from a temp copy with gitroot path mode so nested
+	// modules keep their repo-relative path (cmd/sub/main.go keeps cmd/);
+	// a user's local .golangci.yml is NEVER rewritten.
+	cfg := config
+	var extra []string
+	if tmpCfg, ok, err := p.tempProfileConfig(config); err != nil {
+		return lintRun{}, err
+	} else if ok {
+		defer func() { _ = os.Remove(tmpCfg) }()
+		cfg = tmpCfg
+		extra = []string{"--path-mode=abs"}
+	}
+	args := BuildGolangciArgs(cfg, p.opts.AllowParallelRunners, p.tags, newFromRev, wholeFiles, jsonPath)
+	if len(extra) > 0 {
+		// Insert extra flags before the trailing "./..." pattern.
+		args = append(args[:len(args)-1], append(extra, args[len(args)-1:]...)...)
+	}
+	res := p.exec.Run(p.ctx, m.AbsDir, p.baseEnv(), "golangci-lint", args...)
+	if res.Err != nil {
+		return lintRun{}, runError("golangci-lint", res, "")
+	}
+	if err := p.ctx.Err(); err != nil {
+		return lintRun{}, err
+	}
+	switch res.ExitCode {
+	case 0, 1:
+	default:
+		return lintRun{}, runError("golangci-lint", res, "")
+	}
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return lintRun{}, runError("golangci-lint", res, "JSON output missing")
+	}
+	findings, err := report.ParseGolangciJSONStrict(data, res.ExitCode)
+	if err != nil {
+		return lintRun{}, fmt.Errorf("golangci-lint: %w", err)
+	}
+	return lintRun{findings: findings, exitCode: res.ExitCode, ran: true}, nil
+}
+
+func (p *prepared) runArchcheck(m modules.Module, config string) (lintRun, error) {
+	if err := p.ctx.Err(); err != nil {
+		return lintRun{}, err
+	}
+	bin, err := p.resolveArchcheckBin()
+	if err != nil {
+		return lintRun{}, err
+	}
+	// archcheck -json exits 0 even with findings; non-zero is a package/config
+	// error. It never uses the text-mode 0/1/3 contract. -min-severity=audit
+	// overrides the caller's ARCHCHECK_MIN_SEVERITY so the policy layer (not
+	// the environment) decides what fails.
+	args := []string{"-json", "-config", config, "-min-severity=audit", "./..."}
+	res := p.exec.Run(p.ctx, m.AbsDir, p.goflagsEnv(), bin, args...)
+	if res.Err != nil {
+		return lintRun{}, runError("archcheck", res, "")
+	}
+	if err := p.ctx.Err(); err != nil {
+		return lintRun{}, err
+	}
+	if res.ExitCode != 0 {
+		return lintRun{}, runError("archcheck", res, "package/config/load error")
+	}
+	findings, err := report.ParseArchcheckJSONStrict(res.Stdout)
+	if err != nil {
+		return lintRun{}, fmt.Errorf("archcheck: %w", err)
+	}
+	return lintRun{findings: findings, exitCode: res.ExitCode, ran: true}, nil
+}
+
+func trimToLines(s string, maxLines int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) <= maxLines {
+		return s
+	}
+	return strings.Join(lines[len(lines)-maxLines:], "\n")
+}

@@ -1,0 +1,361 @@
+// Package report defines the unified finding model, parsers, categorization,
+// and text/JSON/Markdown renderers.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Finding is one normalized diagnostic.
+type Finding struct {
+	Tool           string `json:"tool"`
+	Rule           string `json:"rule"`
+	Severity       string `json:"severity"`
+	ToolSeverity   string `json:"tool_severity,omitempty"`
+	Module         string `json:"module"`
+	Package        string `json:"package"`
+	File           string `json:"file"`
+	Line           int    `json:"line"`
+	Column         int    `json:"column"`
+	Category       string `json:"category"`
+	Message        string `json:"message"`
+	BaseRule       string `json:"-"`
+	TaggedSeverity string `json:"-"`
+	SourceLine     string `json:"-"`
+}
+
+// Summary aggregates finding counts.
+type Summary struct {
+	Total      int            `json:"total"`
+	Blocking   int            `json:"blocking"`
+	Advisory   int            `json:"advisory"`
+	Audit      int            `json:"audit"`
+	ByTool     map[string]int `json:"by_tool"`
+	ByRule     map[string]int `json:"by_rule"`
+	ByCategory map[string]int `json:"by_category"`
+}
+
+// ToolStat records per-tool execution totals for audit text output.
+type ToolStat struct {
+	Findings int  `json:"findings"`
+	ExitCode int  `json:"exit_code"`
+	Ran      bool `json:"ran"`
+}
+
+// SkippedModule records one module not checked, with the reason.
+type SkippedModule struct {
+	Module string `json:"module"`
+	Reason string `json:"reason"`
+}
+
+// ModulePlan separates discovered, selected, and actually checked modules.
+type ModulePlan struct {
+	Discovered []string        `json:"discovered"`
+	Selected   []string        `json:"selected"`
+	Checked    []string        `json:"checked"`
+	Skipped    []SkippedModule `json:"skipped"`
+}
+
+// ReportContext records the invocation environment of a report.
+type ReportContext struct {
+	Dir            string `json:"dir,omitempty"`
+	GitRoot        string `json:"git_root,omitempty"`
+	Profile        string `json:"profile,omitempty"`
+	MultiModule    string `json:"multi_module,omitempty"`
+	WholeFiles     bool   `json:"whole_files,omitempty"`
+	ReportOnly     bool   `json:"report_only,omitempty"`
+	FailOnAdvisory bool   `json:"fail_on_advisory,omitempty"`
+	RunTaggedTests bool   `json:"run_tagged_tests,omitempty"`
+	GoWork         string `json:"go_work,omitempty"`
+}
+
+// Report is the JSON output schema shared by all commands.
+type Report struct {
+	Tool       string              `json:"tool"`
+	Command    string              `json:"command"`
+	Modules    []string            `json:"modules"`
+	Tags       []string            `json:"tags"`
+	Summary    Summary             `json:"summary"`
+	Findings   []Finding           `json:"findings"`
+	ModulePlan ModulePlan          `json:"module_plan"`
+	Baseline   string              `json:"baseline,omitempty"`
+	Context    *ReportContext      `json:"context,omitempty"`
+	Versions   map[string]string   `json:"versions,omitempty"`
+	ToolStats  map[string]ToolStat `json:"tool_stats,omitempty"`
+	Notes      []string            `json:"notes,omitempty"`
+}
+
+// NewReport builds a report with non-nil collections and computed summary.
+func NewReport(command string, mods, tags []string, findings []Finding) *Report {
+	if mods == nil {
+		mods = []string{}
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	if findings == nil {
+		findings = []Finding{}
+	}
+	sortFindings(findings)
+	r := &Report{
+		Tool:     "kit-engine",
+		Command:  command,
+		Modules:  mods,
+		Tags:     tags,
+		Findings: findings,
+	}
+	r.ModulePlan = ModulePlan{
+		Discovered: []string{},
+		Selected:   []string{},
+		Checked:    []string{},
+		Skipped:    []SkippedModule{},
+	}
+	r.Summary = Summarize(findings)
+	return r
+}
+
+// Summarize computes summary counters.
+func Summarize(findings []Finding) Summary {
+	s := Summary{
+		Total:      len(findings),
+		ByTool:     map[string]int{},
+		ByRule:     map[string]int{},
+		ByCategory: map[string]int{"prod": 0, "test": 0, "mock": 0, "generated": 0},
+	}
+	for _, f := range findings {
+		switch f.Severity {
+		case "blocking":
+			s.Blocking++
+		case "advisory":
+			s.Advisory++
+		case "audit":
+			s.Audit++
+		}
+		s.ByTool[f.Tool]++
+		s.ByRule[f.Rule]++
+		if _, ok := s.ByCategory[f.Category]; ok {
+			s.ByCategory[f.Category]++
+		}
+	}
+	return s
+}
+
+func sortFindings(findings []Finding) {
+	sort.SliceStable(findings, func(i, j int) bool {
+		a, b := findings[i], findings[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		if a.Column != b.Column {
+			return a.Column < b.Column
+		}
+		if a.Tool != b.Tool {
+			return a.Tool < b.Tool
+		}
+		if a.Rule != b.Rule {
+			return a.Rule < b.Rule
+		}
+		return a.Message < b.Message
+	})
+}
+
+// Categorize classifies a file as generated, mock, test, or prod. The file is
+// resolved against repoRoot when readable to detect generated headers.
+func Categorize(file, repoRoot string) string {
+	slash := filepath.ToSlash(file)
+	base := filepath.Base(slash)
+	if isGenerated(file, repoRoot) {
+		return "generated"
+	}
+	if strings.HasSuffix(base, "_mock.go") || strings.HasPrefix(base, "mock_") || base == "mock.go" {
+		return "mock"
+	}
+	segments := strings.Split(slash, "/")
+	for _, seg := range segments[:len(segments)-1] {
+		if seg == "mocks" {
+			return "mock"
+		}
+	}
+	if strings.HasSuffix(base, "_test.go") {
+		return "test"
+	}
+	return "prod"
+}
+
+func isGenerated(file, repoRoot string) bool {
+	path := file
+	if !filepath.IsAbs(path) && repoRoot != "" {
+		path = filepath.Join(repoRoot, filepath.FromSlash(file))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 2048)
+	n, _ := f.Read(buf)
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "// Code generated ") && strings.HasSuffix(line, "DO NOT EDIT.") {
+			return true
+		}
+	}
+	return false
+}
+
+// RenderJSON marshals the report as indented JSON.
+func RenderJSON(r *Report) (string, error) {
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(data) + "\n", nil
+}
+
+// RenderText renders findings in clearly separated severity sections.
+func RenderText(r *Report) string {
+	var b strings.Builder
+	if r.Command == "audit" {
+		for _, tool := range []string{"golangci-lint", "archcheck"} {
+			st, ok := r.ToolStats[tool]
+			if !ok || !st.Ran {
+				continue
+			}
+			fmt.Fprintf(&b, "%s: %d findings (exit %d)\n", tool, st.Findings, st.ExitCode)
+		}
+	}
+	if r.Baseline != "" {
+		fmt.Fprintf(&b, "baseline: %s\n", r.Baseline)
+	}
+	if len(r.Tags) > 0 {
+		fmt.Fprintf(&b, "build tags: %s\n", strings.Join(r.Tags, ","))
+	}
+	for _, note := range r.Notes {
+		b.WriteString(note)
+		b.WriteByte('\n')
+	}
+	sections := []struct {
+		sev   string
+		title string
+	}{
+		{"blocking", "BLOCKING"},
+		{"advisory", "ADVISORY"},
+		{"audit", "AUDIT"},
+	}
+	for _, sec := range sections {
+		var group []Finding
+		for _, f := range r.Findings {
+			if f.Severity == sec.sev {
+				group = append(group, f)
+			}
+		}
+		if len(group) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "%s (%d):\n", sec.title, len(group))
+		for _, f := range group {
+			b.WriteString("  " + FormatFindingLine(f) + "\n")
+		}
+	}
+	if r.Command == "audit" {
+		fmt.Fprintf(&b, "audit summary: golangci-lint=%d archcheck=%d blocking=%d advisory=%d audit=%d\n",
+			r.Summary.ByTool["golangci-lint"], r.Summary.ByTool["archcheck"],
+			r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
+	} else {
+		fmt.Fprintf(&b, "summary: total=%d blocking=%d advisory=%d audit=%d\n",
+			r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
+	}
+	return b.String()
+}
+
+// FormatFindingLine formats one finding preserving linter suffixes and
+// archcheck [ARCHxxx] tags.
+func FormatFindingLine(f Finding) string {
+	loc := f.File
+	if f.Line > 0 {
+		loc = fmt.Sprintf("%s:%d", loc, f.Line)
+		if f.Column > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, f.Column)
+		}
+	}
+	if f.Tool == "archcheck" {
+		return fmt.Sprintf("%s: [%s] %s", loc, f.Rule, f.Message)
+	}
+	if f.Tool == "golangci-lint" {
+		return fmt.Sprintf("%s: %s (%s)", loc, f.Message, f.Rule)
+	}
+	rule := f.Rule
+	if rule != "" {
+		rule = "[" + rule + "] "
+	}
+	return fmt.Sprintf("%s: %s%s", loc, rule, f.Message)
+}
+
+// RenderMarkdown renders a summary and grouped tables.
+func RenderMarkdown(r *Report) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# kit-engine %s report\n\n", r.Command)
+	if len(r.Tags) > 0 {
+		fmt.Fprintf(&b, "**Build tags:** `%s`\n\n", strings.Join(r.Tags, ", "))
+	}
+	fmt.Fprintf(&b, "**Modules:** %s\n\n", strings.Join(r.Modules, ", "))
+	if r.Command == "audit" {
+		for _, tool := range []string{"golangci-lint", "archcheck"} {
+			if st, ok := r.ToolStats[tool]; ok && st.Ran {
+				fmt.Fprintf(&b, "- %s: %d findings (exit %d)\n", tool, st.Findings, st.ExitCode)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "| Total | Blocking | Advisory | Audit |\n|---:|---:|---:|---:|\n| %d | %d | %d | %d |\n\n",
+		r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
+	if len(r.Findings) == 0 {
+		b.WriteString("No findings.\n")
+		return b.String()
+	}
+	sections := []struct {
+		sev   string
+		title string
+	}{
+		{"blocking", "Blocking"},
+		{"advisory", "Advisory"},
+		{"audit", "Audit"},
+	}
+	for _, sec := range sections {
+		var group []Finding
+		for _, f := range r.Findings {
+			if f.Severity == sec.sev {
+				group = append(group, f)
+			}
+		}
+		if len(group) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "## %s (%d)\n\n", sec.title, len(group))
+		b.WriteString("| Tool | Rule | Location | Category | Message |\n|---|---|---|---|---|\n")
+		for _, f := range group {
+			loc := f.File
+			if f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", f.File, f.Line)
+			}
+			fmt.Fprintf(&b, "| %s | `%s` | `%s` | %s | %s |\n",
+				mdEscape(f.Tool), mdEscape(f.Rule), mdEscape(loc), f.Category, mdEscape(f.Message))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func mdEscape(s string) string {
+	s = strings.ReplaceAll(s, "|", "\\|")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
+}
