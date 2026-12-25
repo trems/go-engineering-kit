@@ -1,0 +1,36 @@
+version: 1
+exclude_generated: true
+protected_packages: []
+ctorbypass:
+  enabled: false
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries:
+  - name: "off-b"
+    from:
+      - "**/multi_boundary/**"
+    deny_imports: ["net/http"]
+    severity: off
+    reason: "disabled boundary"
+  - name: "allowed-b"
+    from:
+      - "**/multi_boundary/**"
+    deny_imports: ["net/http"]
+    allow_imports: ["net/http"]
+    severity: blocking
+    reason: "exempted boundary"
+  - name: "ignore-test-b"
+    from:
+      - "**/multi_boundary/**"
+    deny_imports: ["net/http"]
+    ignore_tests: true
+    severity: blocking
+    reason: "prod only boundary"
+  - name: "audit-all-b"
+    from:
+      - "**/multi_boundary/**"
+    deny_imports: ["net/http"]
+    severity: audit
+    reason: "audit all files boundary"

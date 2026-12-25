@@ -1,0 +1,19 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: false
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries:
+  - name: "domain-no-infra"
+    from:
+      - "**/domain"
+      - "**/domain/**"
+    deny_imports: ["net/http"]
+    ignore_tests: true
+    reason: "domain must not import transport"

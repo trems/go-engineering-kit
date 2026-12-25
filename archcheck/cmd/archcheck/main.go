@@ -30,6 +30,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "archcheck: %v\n", err)
 		os.Exit(1)
 	}
+	minSeverity, args, err := extractMinSeverityFlag(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "archcheck: %v\n", err)
+		os.Exit(1)
+	}
 	if configPath != "" {
 		// Validate early so a bad/missing explicit config fails before package
 		// loading, then pass it to every analyzer invocation in this process.
@@ -41,6 +46,20 @@ func main() {
 			fmt.Fprintf(os.Stderr, "archcheck: set %s: %v\n", config.EnvVar, err)
 			os.Exit(1)
 		}
+	}
+	var sev config.Severity
+	if minSeverity != "" {
+		sev, err = config.ParseMinSeverity(minSeverity)
+	} else {
+		sev, err = config.LoadMinSeverity()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "archcheck: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv(config.EnvMinSeverity, string(sev)); err != nil {
+		fmt.Fprintf(os.Stderr, "archcheck: set %s: %v\n", config.EnvMinSeverity, err)
+		os.Exit(1)
 	}
 	os.Args = append([]string{os.Args[0]}, args...)
 	multichecker.Main(analyzers.All...)
@@ -73,4 +92,31 @@ func extractConfigFlag(args []string) (string, []string, error) {
 		return "", nil, errors.New("-config requires a non-empty path argument")
 	}
 	return path, rest, nil
+}
+
+// extractMinSeverityFlag removes -min-severity/--min-severity from args.
+func extractMinSeverityFlag(args []string) (string, []string, error) {
+	var value string
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-min-severity" || arg == "--min-severity":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("-min-severity requires a value (blocking|advisory|audit)")
+			}
+			i++
+			value = args[i]
+		case strings.HasPrefix(arg, "-min-severity="):
+			value = strings.TrimPrefix(arg, "-min-severity=")
+		case strings.HasPrefix(arg, "--min-severity="):
+			value = strings.TrimPrefix(arg, "--min-severity=")
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	if value == "" && len(rest) != len(args) {
+		return "", nil, errors.New("-min-severity requires a non-empty value (blocking|advisory|audit)")
+	}
+	return value, rest, nil
 }

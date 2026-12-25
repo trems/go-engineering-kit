@@ -1,0 +1,13 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  severity: audit
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []

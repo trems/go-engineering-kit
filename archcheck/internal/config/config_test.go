@@ -13,6 +13,7 @@ import (
 const fullYAML = `
 version: 1
 exclude_generated: true
+exclude_tests: true
 exclude_paths: ["**/generated/**"]
 protected_packages:
   - "**/domain"
@@ -20,15 +21,24 @@ protected_packages:
   - "**/pkg/core"
 ctorbypass:
   enabled: true
+  severity: advisory
+  ignore_tests: true
   constructor_prefixes: ["New", "Parse"]
   allow_in_external_tests: false
+  allow_in_paths: ["**/repository/**"]
+  allow_in_funcs: ["ToDomain", "(*Repo).ToDomain"]
   ignore_types: ["domain.Ignored"]
 crossconv:
   enabled: true
+  severity: audit
+  ignore_tests: true
   allow_to_basic: false
+  allow_target_packages: ["**/gen/**", "**/pb/**"]
   ignore_types: ["domain.IgnoredID"]
 domainfields:
   enabled: true
+  severity: blocking
+  ignore_tests: true
   dto_marker: "archcheck:dto"
   require_dto_reason: true
   ignore_types: ["domain.Ignored"]
@@ -43,6 +53,8 @@ boundaries:
       - "**/storage/**"
     allow_imports:
       - "**/storage/contracts"
+    severity: advisory
+    ignore_tests: true
     reason: "domain stays infrastructure-free"
 `
 
@@ -51,27 +63,46 @@ func TestParseFullSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if cfg.Version != 1 || !cfg.ExcludeGenerated || len(cfg.ExcludePaths) != 1 {
+	if cfg.Version != 1 || !cfg.ExcludeGenerated || !cfg.ExcludeTests || len(cfg.ExcludePaths) != 1 {
 		t.Fatalf("unexpected top-level fields: %+v", cfg)
 	}
 	if len(cfg.ProtectedPackages) != 3 {
 		t.Fatalf("protected_packages = %v", cfg.ProtectedPackages)
 	}
-	if !cfg.CtorBypass.Enabled || len(cfg.CtorBypass.ConstructorPrefixes) != 2 {
+	if !cfg.CtorBypass.Enabled || len(cfg.CtorBypass.ConstructorPrefixes) != 2 ||
+		cfg.CtorBypass.Severity != SeverityAdvisory || !cfg.CtorBypass.IgnoreTests ||
+		len(cfg.CtorBypass.AllowInPaths) != 1 || len(cfg.CtorBypass.AllowInFuncs) != 2 {
 		t.Fatalf("ctorbypass = %+v", cfg.CtorBypass)
 	}
-	if !cfg.CrossConv.Enabled || cfg.CrossConv.AllowToBasic {
+	if cfg.CtorBypass.EffectiveSeverity() != SeverityAdvisory {
+		t.Fatalf("ctorbypass effective severity = %q", cfg.CtorBypass.EffectiveSeverity())
+	}
+	if !cfg.CrossConv.Enabled || cfg.CrossConv.AllowToBasic ||
+		cfg.CrossConv.Severity != SeverityAudit || !cfg.CrossConv.IgnoreTests ||
+		len(cfg.CrossConv.AllowTargetPackages) != 2 {
 		t.Fatalf("crossconv = %+v", cfg.CrossConv)
 	}
-	if !cfg.DomainFields.Enabled || cfg.DomainFields.DTOMarker != "archcheck:dto" || !cfg.DomainFields.RequireDTOReason {
+	if cfg.CrossConv.EffectiveSeverity() != SeverityAudit {
+		t.Fatalf("crossconv effective severity = %q", cfg.CrossConv.EffectiveSeverity())
+	}
+	if !cfg.DomainFields.Enabled || cfg.DomainFields.DTOMarker != "archcheck:dto" ||
+		!cfg.DomainFields.RequireDTOReason || cfg.DomainFields.Severity != SeverityBlocking ||
+		!cfg.DomainFields.IgnoreTests {
 		t.Fatalf("domainfields = %+v", cfg.DomainFields)
+	}
+	if cfg.DomainFields.EffectiveSeverity() != SeverityBlocking {
+		t.Fatalf("domainfields effective severity = %q", cfg.DomainFields.EffectiveSeverity())
 	}
 	if len(cfg.Boundaries) != 1 {
 		t.Fatalf("boundaries = %+v", cfg.Boundaries)
 	}
 	b := cfg.Boundaries[0]
-	if b.Name != "domain-no-infra" || len(b.From) != 2 || len(b.DenyImports) != 3 || len(b.AllowImports) != 1 || b.Reason == "" {
+	if b.Name != "domain-no-infra" || len(b.From) != 2 || len(b.DenyImports) != 3 ||
+		len(b.AllowImports) != 1 || b.Reason == "" || b.Severity != SeverityAdvisory || !b.IgnoreTests {
 		t.Fatalf("boundary = %+v", b)
+	}
+	if b.EffectiveSeverity() != SeverityAdvisory {
+		t.Fatalf("boundary effective severity = %q", b.EffectiveSeverity())
 	}
 }
 
@@ -83,14 +114,62 @@ func TestParsePartialKeepsDefaults(t *testing.T) {
 	if !cfg.ExcludeGenerated {
 		t.Error("ExcludeGenerated default should be true")
 	}
+	if cfg.ExcludeTests {
+		t.Error("ExcludeTests default should be false")
+	}
 	if !cfg.CtorBypass.Enabled || len(cfg.CtorBypass.ConstructorPrefixes) != 2 {
 		t.Errorf("ctorbypass defaults lost: %+v", cfg.CtorBypass)
+	}
+	if cfg.CtorBypass.EffectiveSeverity() != SeverityBlocking {
+		t.Errorf("ctorbypass default severity = %q, want blocking", cfg.CtorBypass.EffectiveSeverity())
+	}
+	if cfg.CtorBypass.IgnoreTests || len(cfg.CtorBypass.AllowInPaths) != 0 || len(cfg.CtorBypass.AllowInFuncs) != 0 {
+		t.Errorf("ctorbypass new field defaults wrong: %+v", cfg.CtorBypass)
 	}
 	if !cfg.CrossConv.Enabled || !cfg.CrossConv.AllowToBasic {
 		t.Errorf("crossconv section merge wrong: %+v", cfg.CrossConv)
 	}
+	if cfg.CrossConv.EffectiveSeverity() != SeverityBlocking ||
+		cfg.CrossConv.IgnoreTests || len(cfg.CrossConv.AllowTargetPackages) != 0 {
+		t.Errorf("crossconv new field defaults wrong: %+v", cfg.CrossConv)
+	}
 	if !cfg.DomainFields.Enabled || cfg.DomainFields.DTOMarker != "archcheck:dto" || !cfg.DomainFields.RequireDTOReason {
 		t.Errorf("domainfields defaults lost: %+v", cfg.DomainFields)
+	}
+	if cfg.DomainFields.EffectiveSeverity() != SeverityBlocking || cfg.DomainFields.IgnoreTests {
+		t.Errorf("domainfields new field defaults wrong: %+v", cfg.DomainFields)
+	}
+}
+
+func TestSeverityDefaultsAndOff(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		want Severity
+	}{
+		{"enabled defaults blocking", "version: 1\nctorbypass:\n  enabled: true\n", SeverityBlocking},
+		{"disabled defaults off", "version: 1\nctorbypass:\n  enabled: false\n", SeverityOff},
+		{"disabled explicit off", "version: 1\nctorbypass:\n  enabled: false\n  severity: off\n", SeverityOff},
+		{"enabled explicit off", "version: 1\nctorbypass:\n  enabled: true\n  severity: off\n", SeverityOff},
+		{"boundary defaults blocking", "version: 1\nboundaries:\n  - name: x\n    from: [\"a\"]\n    deny_imports: [\"b\"]\n", SeverityBlocking},
+		{"boundary explicit off", "version: 1\nboundaries:\n  - name: x\n    from: [\"a\"]\n    deny_imports: [\"b\"]\n    severity: off\n", SeverityOff},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			var got Severity
+			if len(cfg.Boundaries) == 1 {
+				got = cfg.Boundaries[0].EffectiveSeverity()
+			} else {
+				got = cfg.CtorBypass.EffectiveSeverity()
+			}
+			if got != tc.want {
+				t.Fatalf("effective severity = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -114,6 +193,17 @@ func TestParseErrors(t *testing.T) {
 		{"boundary missing from", "version: 1\nboundaries:\n  - name: x\n    deny_imports: [\"net/http\"]\n", "from must list"},
 		{"boundary missing deny", "version: 1\nboundaries:\n  - name: x\n    from: [\"**/domain\"]\n", "deny_imports must list"},
 		{"duplicate boundary", "version: 1\nboundaries:\n  - name: x\n    from: [\"a\"]\n    deny_imports: [\"b\"]\n  - name: x\n    from: [\"c\"]\n    deny_imports: [\"d\"]\n", "duplicate boundary"},
+		{"unknown ctorbypass severity", "version: 1\nctorbypass:\n  enabled: true\n  severity: warning\n", "invalid"},
+		{"unknown crossconv severity", "version: 1\ncrossconv:\n  enabled: true\n  severity: fatal\n", "invalid"},
+		{"unknown domainfields severity", "version: 1\ndomainfields:\n  enabled: true\n  severity: info\n", "invalid"},
+		{"unknown boundary severity", "version: 1\nboundaries:\n  - name: x\n    from: [\"a\"]\n    deny_imports: [\"b\"]\n    severity: nope\n", "invalid"},
+		{"disabled ctorbypass non-off severity", "version: 1\nctorbypass:\n  enabled: false\n  severity: advisory\n", "enabled is false"},
+		{"disabled crossconv non-off severity", "version: 1\ncrossconv:\n  enabled: false\n  severity: audit\n", "enabled is false"},
+		{"disabled domainfields non-off severity", "version: 1\ndomainfields:\n  enabled: false\n  severity: blocking\n", "enabled is false"},
+		{"bad allow_in_paths glob", "version: 1\nctorbypass:\n  allow_in_paths: [\"[bad\"]\n", "allow_in_paths"},
+		{"bad allow_in_funcs glob", "version: 1\nctorbypass:\n  allow_in_funcs: [\"[bad\"]\n", "allow_in_funcs"},
+		{"bad allow_target_packages glob", "version: 1\ncrossconv:\n  allow_target_packages: [\"[bad\"]\n", "allow_target_packages"},
+		{"unknown exclude field", "version: 1\nexclude_test: true\n", "field exclude_test not found"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -354,6 +444,113 @@ func TestShouldSkipFile(t *testing.T) {
 	}
 	if cfg.ShouldSkipFile("/tmp/mod/domain/x.go", "example.com/m/domain", normal) {
 		t.Error("normal file should not be skipped")
+	}
+	if cfg.ShouldSkipFile("/tmp/mod/domain/x_test.go", "example.com/m/domain", normal) {
+		t.Error("test file should not be skipped when exclude_tests and ignore_tests are false")
+	}
+	if cfg.ShouldSkipFileFor("/tmp/mod/domain/x_test.go", "example.com/m/domain", normal, false) {
+		t.Error("test file should not be skipped for ignore_tests=false")
+	}
+	if !cfg.ShouldSkipFileFor("/tmp/mod/domain/x_test.go", "example.com/m/domain", normal, true) {
+		t.Error("test file should be skipped for per-rule ignore_tests=true")
+	}
+	if cfg.ShouldSkipFileFor("/tmp/mod/domain/x.go", "example.com/m/domain", normal, true) {
+		t.Error("non-test file must not be skipped by ignore_tests")
+	}
+	cfg.ExcludeTests = true
+	if !cfg.ShouldSkipFile("/tmp/mod/domain/x_test.go", "example.com/m/domain", normal) {
+		t.Error("test file should be skipped when ExcludeTests is true")
+	}
+	if cfg.ShouldSkipFile("/tmp/mod/domain/x.go", "example.com/m/domain", normal) {
+		t.Error("non-test file must not be skipped when ExcludeTests is true")
+	}
+}
+
+func TestMatchesFilePatterns(t *testing.T) {
+	patterns := []string{"**/repository/**", "*_allow.go"}
+	cases := []struct {
+		name     string
+		filename string
+		pkgPath  string
+		want     bool
+	}{
+		{"path match", "/tmp/mod/internal/repository/repo.go", "example.com/m/internal/repository", true},
+		{"package match", "/tmp/mod/x/repo.go", "example.com/m/internal/repository", true},
+		{"base name match", "/tmp/mod/x/code_allow.go", "example.com/m/x", true},
+		{"no match", "/tmp/mod/x/code.go", "example.com/m/x", false},
+		{"empty patterns", "/tmp/mod/x/code.go", "example.com/m/x", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := patterns
+			if tc.name == "empty patterns" {
+				p = nil
+			}
+			if got := MatchesFilePatterns(p, tc.filename, tc.pkgPath); got != tc.want {
+				t.Fatalf("MatchesFilePatterns = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMinSeverity(t *testing.T) {
+	parseCases := []struct {
+		raw     string
+		want    Severity
+		wantErr bool
+	}{
+		{"", SeverityAudit, false},
+		{"blocking", SeverityBlocking, false},
+		{"advisory", SeverityAdvisory, false},
+		{"audit", SeverityAudit, false},
+		{" blocking ", SeverityBlocking, false},
+		{"off", "", true},
+		{"bogus", "", true},
+	}
+	for _, tc := range parseCases {
+		got, err := ParseMinSeverity(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("ParseMinSeverity(%q) = %q, want error", tc.raw, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("ParseMinSeverity(%q) = (%q, %v), want %q", tc.raw, got, err, tc.want)
+		}
+	}
+
+	t.Setenv(EnvMinSeverity, "advisory")
+	if got, err := LoadMinSeverity(); err != nil || got != SeverityAdvisory {
+		t.Fatalf("LoadMinSeverity = (%q, %v), want advisory", got, err)
+	}
+	t.Setenv(EnvMinSeverity, "invalid")
+	if _, err := LoadMinSeverity(); err == nil || !strings.Contains(err.Error(), EnvMinSeverity) {
+		t.Fatalf("LoadMinSeverity invalid error = %v, want %s mention", err, EnvMinSeverity)
+	}
+
+	reportCases := []struct {
+		sev  Severity
+		min  Severity
+		want bool
+	}{
+		{SeverityBlocking, SeverityBlocking, true},
+		{SeverityAdvisory, SeverityBlocking, false},
+		{SeverityAudit, SeverityBlocking, false},
+		{SeverityBlocking, SeverityAdvisory, true},
+		{SeverityAdvisory, SeverityAdvisory, true},
+		{SeverityAudit, SeverityAdvisory, false},
+		{SeverityBlocking, SeverityAudit, true},
+		{SeverityAdvisory, SeverityAudit, true},
+		{SeverityAudit, SeverityAudit, true},
+		{SeverityOff, SeverityAudit, false},
+		{Severity("unknown"), SeverityAudit, false},
+		{SeverityBlocking, "", true},
+	}
+	for _, tc := range reportCases {
+		if got := tc.sev.ReportAt(tc.min); got != tc.want {
+			t.Errorf("%q.ReportAt(%q) = %v, want %v", tc.sev, tc.min, got, tc.want)
+		}
 	}
 }
 

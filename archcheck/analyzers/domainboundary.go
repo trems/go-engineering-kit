@@ -20,7 +20,7 @@ var DomainBoundary = &analysis.Analyzer{
 }
 
 func runDomainBoundary(pass *analysis.Pass) (any, error) {
-	cfg, err := loadConfig(pass)
+	cfg, minSev, err := loadSettings(pass)
 	if err != nil {
 		return nil, err
 	}
@@ -30,6 +30,9 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 	pkgPath := pass.Pkg.Path()
 	var applicable []config.Boundary
 	for _, b := range cfg.Boundaries {
+		if b.EffectiveSeverity() == config.SeverityOff {
+			continue
+		}
 		if config.MatchAny(b.From, pkgPath) {
 			applicable = append(applicable, b)
 		}
@@ -39,15 +42,20 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 	}
 
 	for _, file := range pass.Files {
-		if fileSkipped(pass, file, cfg) {
+		filename := filenameOf(pass, file)
+		if cfg.ShouldSkipFile(filename, pkgPath, file) {
 			continue
 		}
+		isTest := config.IsTestFile(filename)
 		for _, spec := range file.Imports {
 			imp, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
 				continue
 			}
 			for _, b := range applicable {
+				if b.IgnoreTests && isTest {
+					continue
+				}
 				if !config.MatchAny(b.DenyImports, imp) {
 					continue
 				}
@@ -58,10 +66,11 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 				if reason == "" {
 					reason = "denied by configured import boundary"
 				}
-				pass.Reportf(spec.Path.Pos(),
-					"[%s] domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional",
-					RuleDomainBoundary, b.Name, pkgPath, imp, reason)
-				break
+				// Every matching boundary reports: overlap must not depend on
+				// YAML order or hide lower-severity rules behind the first hit.
+				reportf(pass, b.EffectiveSeverity(), minSev, spec.Path.Pos(), RuleDomainBoundary,
+					"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional",
+					b.Name, pkgPath, imp, reason)
 			}
 		}
 	}

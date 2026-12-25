@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"go-engineering-kit/archcheck/internal/config"
 )
 
 // DomainFields reports exported struct fields on constructor-backed types in
@@ -25,11 +27,12 @@ var DomainFields = &analysis.Analyzer{
 }
 
 func runDomainFields(pass *analysis.Pass) (any, error) {
-	cfg, err := loadConfig(pass)
+	cfg, minSev, err := loadSettings(pass)
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.DomainFields.Enabled {
+	sev := cfg.DomainFields.EffectiveSeverity()
+	if sev == config.SeverityOff {
 		return nil, nil
 	}
 	if !cfg.Protected(pass.Pkg.Path()) {
@@ -42,7 +45,7 @@ func runDomainFields(pass *analysis.Pass) (any, error) {
 	}
 
 	for _, file := range pass.Files {
-		if fileSkipped(pass, file, cfg) {
+		if fileSkippedFor(pass, file, cfg, cfg.DomainFields.IgnoreTests) {
 			continue
 		}
 		for _, decl := range file.Decls {
@@ -63,9 +66,9 @@ func runDomainFields(pass *analysis.Pass) (any, error) {
 					if reason != "" || !cfg.DomainFields.RequireDTOReason {
 						continue
 					}
-					pass.Reportf(ts.Name.Pos(),
-						"[%s] domainfields: type %s is marked with %q but has no reason; add a brief reason after the marker (// %s <reason>) so reviewers can judge the DTO exception",
-						RuleDomainFields, ts.Name.Name, marker, marker)
+					reportf(pass, sev, minSev, ts.Name.Pos(), RuleDomainFields,
+						"domainfields: type %s is marked with %q but has no reason; add a brief reason after the marker (// %s <reason>) so reviewers can judge the DTO exception",
+						ts.Name.Name, marker, marker)
 					continue
 				}
 				obj, ok := pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
@@ -94,9 +97,9 @@ func runDomainFields(pass *analysis.Pass) (any, error) {
 					if !field.Exported() {
 						continue
 					}
-					pass.Reportf(field.Pos(),
-						"[%s] domainfields: exported field %s.%s on constructor-backed type %s lets callers bypass validation in %s; make the field unexported and expose an accessor, or mark the type // %s <reason>",
-						RuleDomainFields, typeLabelName, field.Name(), typeLabelName, ctorLabel, marker)
+					reportf(pass, sev, minSev, field.Pos(), RuleDomainFields,
+						"domainfields: exported field %s.%s on constructor-backed type %s lets callers bypass validation in %s; make the field unexported and expose an accessor, or mark the type // %s <reason>",
+						typeLabelName, field.Name(), typeLabelName, ctorLabel, marker)
 				}
 			}
 		}

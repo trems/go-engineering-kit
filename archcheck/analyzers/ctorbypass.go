@@ -4,8 +4,11 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"go-engineering-kit/archcheck/internal/config"
 )
 
 // CtorBypass reports composite literals (T{...}, &T{...}) and new(T) outside
@@ -25,11 +28,12 @@ var CtorBypass = &analysis.Analyzer{
 }
 
 func runCtorBypass(pass *analysis.Pass) (any, error) {
-	cfg, err := loadConfig(pass)
+	cfg, minSev, err := loadSettings(pass)
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.CtorBypass.Enabled {
+	sev := cfg.CtorBypass.EffectiveSeverity()
+	if sev == config.SeverityOff {
 		return nil, nil
 	}
 	if cfg.CtorBypass.AllowInExternalTests && isExternalTestPackage(pass) {
@@ -59,22 +63,39 @@ func runCtorBypass(pass *analysis.Pass) (any, error) {
 		label := typeLabel(t)
 		ctorLabel := funcLabel(ctor)
 		if isNew {
-			pass.Reportf(node.Pos(),
-				"[%s] ctorbypass: new(%s) bypasses constructor %s; call %s(...) instead to preserve validation",
-				RuleCtorBypass, label, ctorLabel, ctorLabel)
+			reportf(pass, sev, minSev, node.Pos(), RuleCtorBypass,
+				"ctorbypass: new(%s) bypasses constructor %s; call %s(...) instead to preserve validation",
+				label, ctorLabel, ctorLabel)
 			return
 		}
-		pass.Reportf(node.Pos(),
-			"[%s] ctorbypass: composite literal of %s bypasses constructor %s; call %s(...) instead to preserve validation",
-			RuleCtorBypass, label, ctorLabel, ctorLabel)
+		reportf(pass, sev, minSev, node.Pos(), RuleCtorBypass,
+			"ctorbypass: composite literal of %s bypasses constructor %s; call %s(...) instead to preserve validation",
+			label, ctorLabel, ctorLabel)
 	}
 
 	for _, file := range pass.Files {
-		if fileSkipped(pass, file, cfg) {
+		filename := filenameOf(pass, file)
+		if cfg.ShouldSkipFileFor(filename, pass.Pkg.Path(), file, cfg.CtorBypass.IgnoreTests) {
+			continue
+		}
+		if config.MatchesFilePatterns(cfg.CtorBypass.AllowInPaths, filename, pass.Pkg.Path()) {
 			continue
 		}
 		allowed := errorReturnZeroLiterals(pass, file)
+		stack := make([]bool, 0, 8)
 		ast.Inspect(file, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			allowedCtx := len(stack) > 0 && stack[len(stack)-1]
+			if fn, ok := n.(*ast.FuncDecl); ok {
+				allowedCtx = funcAllowed(fn, cfg.CtorBypass.AllowInFuncs)
+			}
+			stack = append(stack, allowedCtx)
+			if allowedCtx {
+				return true
+			}
 			switch n := n.(type) {
 			case *ast.CompositeLit:
 				if len(n.Elts) == 0 && allowed[n] {
@@ -90,6 +111,77 @@ func runCtorBypass(pass *analysis.Pass) (any, error) {
 		})
 	}
 	return nil, nil
+}
+
+// funcAllowed reports whether fn's name or receiver-qualified name matches
+// allow_in_funcs. Closures inherit their enclosing function's decision.
+func funcAllowed(fn *ast.FuncDecl, patterns []string) bool {
+	if fn == nil || len(patterns) == 0 || fn.Name == nil {
+		return false
+	}
+	recv, ptr := "", false
+	if fn.Recv != nil && len(fn.Recv.List) > 0 {
+		recv, ptr = receiverName(fn.Recv.List[0].Type)
+	}
+	for _, pattern := range patterns {
+		if matchFuncPattern(pattern, fn.Name.Name, recv, ptr) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchFuncPattern(pattern, name, recv string, ptr bool) bool {
+	pattern = strings.TrimSpace(pattern)
+	// Receiver-qualified patterns compare the receiver name separately so a
+	// glob `*` in `(*Repo).Method` cannot match `(*ValueRepo).Method`.
+	if strings.HasPrefix(pattern, "(*") {
+		rest := strings.TrimPrefix(pattern, "(*")
+		if idx := strings.Index(rest, ")."); idx >= 0 {
+			return ptr && recv != "" &&
+				config.Match(rest[:idx], recv) &&
+				config.Match(rest[idx+2:], name)
+		}
+	}
+	if strings.HasPrefix(pattern, "(") {
+		rest := strings.TrimPrefix(pattern, "(")
+		if idx := strings.Index(rest, ")."); idx >= 0 {
+			return !ptr && recv != "" &&
+				config.Match(rest[:idx], recv) &&
+				config.Match(rest[idx+2:], name)
+		}
+	}
+	if config.Match(pattern, name) {
+		return true
+	}
+	if recv == "" {
+		return false
+	}
+	if ptr && config.Match(pattern, "*"+recv+"."+name) {
+		return true
+	}
+	return !ptr && config.Match(pattern, recv+"."+name)
+}
+
+func receiverName(expr ast.Expr) (string, bool) {
+	ptr := false
+	if star, ok := expr.(*ast.StarExpr); ok {
+		ptr = true
+		expr = star.X
+	}
+	switch x := expr.(type) {
+	case *ast.IndexExpr:
+		expr = x.X
+	case *ast.IndexListExpr:
+		expr = x.X
+	}
+	switch x := expr.(type) {
+	case *ast.Ident:
+		return x.Name, ptr
+	case *ast.SelectorExpr:
+		return x.Sel.Name, ptr
+	}
+	return "", ptr
 }
 
 // errorReturnZeroLiterals returns the empty composite literals (including

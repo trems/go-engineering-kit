@@ -2,7 +2,9 @@
 package analyzers
 
 import (
+	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"path/filepath"
 	"strings"
@@ -39,6 +41,34 @@ func loadConfig(pass *analysis.Pass) (*config.Config, error) {
 	return config.Load(configPathFor(pass), packageDir(pass))
 }
 
+func loadSettings(pass *analysis.Pass) (*config.Config, config.Severity, error) {
+	cfg, err := loadConfig(pass)
+	if err != nil {
+		return nil, "", err
+	}
+	minSev, err := config.LoadMinSeverity()
+	if err != nil {
+		return nil, "", err
+	}
+	return cfg, minSev, nil
+}
+
+// reportf emits a rule diagnostic at sev if it passes min, preserving the
+// blocking format `[ARCHxxx] name: ...` and marking advisory/audit tiers.
+func reportf(pass *analysis.Pass, sev, min config.Severity, pos token.Pos, rule, suffix string, args ...any) bool {
+	if !sev.ReportAt(min) {
+		return false
+	}
+	body := fmt.Sprintf(suffix, args...)
+	switch sev {
+	case config.SeverityAdvisory, config.SeverityAudit:
+		pass.Reportf(pos, "[%s] [%s] %s", rule, sev, body)
+	case config.SeverityBlocking, config.SeverityOff:
+		pass.Reportf(pos, "[%s] %s", rule, body)
+	}
+	return true
+}
+
 // packageDir returns the directory of the analyzed package's first source
 // file, used as the starting point for config auto-discovery.
 func packageDir(pass *analysis.Pass) string {
@@ -58,8 +88,8 @@ func filenameOf(pass *analysis.Pass, file *ast.File) string {
 	return pos.Filename
 }
 
-func fileSkipped(pass *analysis.Pass, file *ast.File, cfg *config.Config) bool {
-	return cfg.ShouldSkipFile(filenameOf(pass, file), pass.Pkg.Path(), file)
+func fileSkippedFor(pass *analysis.Pass, file *ast.File, cfg *config.Config, ignoreTests bool) bool {
+	return cfg.ShouldSkipFileFor(filenameOf(pass, file), pass.Pkg.Path(), file, ignoreTests)
 }
 
 func isExternalTestPackage(pass *analysis.Pass) bool {

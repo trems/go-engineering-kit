@@ -21,10 +21,26 @@ import (
 // auto-discovery.
 const EnvVar = "ARCHCHECK_CONFIG"
 
+// EnvMinSeverity names the environment variable that sets the minimum
+// severity reported by analyzers. Default is audit (report all non-off rules).
+const EnvMinSeverity = "ARCHCHECK_MIN_SEVERITY"
+
+// Severity is the independent reporting tier of a rule or boundary.
+type Severity string
+
+// Severity levels.
+const (
+	SeverityBlocking Severity = "blocking"
+	SeverityAdvisory Severity = "advisory"
+	SeverityAudit    Severity = "audit"
+	SeverityOff      Severity = "off"
+)
+
 // Config is the strict schema for archcheck.yaml.
 type Config struct {
 	Version           int                `yaml:"version"`
 	ExcludeGenerated  bool               `yaml:"exclude_generated"`
+	ExcludeTests      bool               `yaml:"exclude_tests"`
 	ExcludePaths      []string           `yaml:"exclude_paths"`
 	ProtectedPackages []string           `yaml:"protected_packages"`
 	CtorBypass        CtorBypassConfig   `yaml:"ctorbypass"`
@@ -36,21 +52,30 @@ type Config struct {
 // CtorBypassConfig configures the [ARCH001] ctorbypass analyzer.
 type CtorBypassConfig struct {
 	Enabled              bool     `yaml:"enabled"`
+	Severity             Severity `yaml:"severity"`
+	IgnoreTests          bool     `yaml:"ignore_tests"`
 	ConstructorPrefixes  []string `yaml:"constructor_prefixes"`
 	AllowInExternalTests bool     `yaml:"allow_in_external_tests"`
+	AllowInPaths         []string `yaml:"allow_in_paths"`
+	AllowInFuncs         []string `yaml:"allow_in_funcs"`
 	IgnoreTypes          []string `yaml:"ignore_types"`
 }
 
 // CrossConvConfig configures the [ARCH002] crossconv analyzer.
 type CrossConvConfig struct {
-	Enabled      bool     `yaml:"enabled"`
-	AllowToBasic bool     `yaml:"allow_to_basic"`
-	IgnoreTypes  []string `yaml:"ignore_types"`
+	Enabled             bool     `yaml:"enabled"`
+	Severity            Severity `yaml:"severity"`
+	IgnoreTests         bool     `yaml:"ignore_tests"`
+	AllowToBasic        bool     `yaml:"allow_to_basic"`
+	AllowTargetPackages []string `yaml:"allow_target_packages"`
+	IgnoreTypes         []string `yaml:"ignore_types"`
 }
 
 // DomainFieldsConfig configures the [ARCH003] domainfields analyzer.
 type DomainFieldsConfig struct {
 	Enabled          bool     `yaml:"enabled"`
+	Severity         Severity `yaml:"severity"`
+	IgnoreTests      bool     `yaml:"ignore_tests"`
 	DTOMarker        string   `yaml:"dto_marker"`
 	RequireDTOReason bool     `yaml:"require_dto_reason"`
 	IgnoreTypes      []string `yaml:"ignore_types"`
@@ -62,7 +87,102 @@ type Boundary struct {
 	From         []string `yaml:"from"`
 	DenyImports  []string `yaml:"deny_imports"`
 	AllowImports []string `yaml:"allow_imports"`
+	Severity     Severity `yaml:"severity"`
+	IgnoreTests  bool     `yaml:"ignore_tests"`
 	Reason       string   `yaml:"reason"`
+}
+
+// EffectiveSeverity returns the ctorbypass reporting tier. Omitted severity
+// defaults to blocking when enabled and off when disabled.
+func (c CtorBypassConfig) EffectiveSeverity() Severity {
+	return effectiveSeverity(c.Enabled, c.Severity)
+}
+
+// EffectiveSeverity returns the crossconv reporting tier.
+func (c CrossConvConfig) EffectiveSeverity() Severity {
+	return effectiveSeverity(c.Enabled, c.Severity)
+}
+
+// EffectiveSeverity returns the domainfields reporting tier.
+func (c DomainFieldsConfig) EffectiveSeverity() Severity {
+	return effectiveSeverity(c.Enabled, c.Severity)
+}
+
+// EffectiveSeverity returns the boundary reporting tier (default blocking).
+func (b Boundary) EffectiveSeverity() Severity {
+	return effectiveSeverity(true, b.Severity)
+}
+
+func effectiveSeverity(enabled bool, raw Severity) Severity {
+	if !enabled {
+		return SeverityOff
+	}
+	sev := normalizeSeverity(raw)
+	if sev == "" {
+		return SeverityBlocking
+	}
+	return sev
+}
+
+func normalizeSeverity(raw Severity) Severity {
+	return Severity(strings.TrimSpace(string(raw)))
+}
+
+// ParseMinSeverity parses a minimum severity value. Empty means audit.
+func ParseMinSeverity(raw string) (Severity, error) {
+	sev := normalizeSeverity(Severity(raw))
+	if sev == "" {
+		return SeverityAudit, nil
+	}
+	switch sev {
+	case SeverityBlocking, SeverityAdvisory, SeverityAudit:
+		return sev, nil
+	case SeverityOff:
+		return "", fmt.Errorf("invalid min severity %q: expected blocking, advisory, or audit", raw)
+	default:
+		return "", fmt.Errorf("invalid min severity %q: expected blocking, advisory, or audit", raw)
+	}
+}
+
+// LoadMinSeverity reads ARCHCHECK_MIN_SEVERITY, defaulting to audit.
+func LoadMinSeverity() (Severity, error) {
+	sev, err := ParseMinSeverity(os.Getenv(EnvMinSeverity))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", EnvMinSeverity, err)
+	}
+	return sev, nil
+}
+
+func severityRank(sev Severity) int {
+	switch sev {
+	case SeverityBlocking:
+		return 0
+	case SeverityAdvisory:
+		return 1
+	case SeverityAudit:
+		return 2
+	case SeverityOff:
+		return -1
+	default:
+		return -1
+	}
+}
+
+// ReportAt reports whether sev should be emitted when min is the configured
+// minimum reporting severity. Off and unknown values never report.
+func (s Severity) ReportAt(min Severity) bool {
+	rank := severityRank(s)
+	if rank < 0 {
+		return false
+	}
+	minRank := severityRank(min)
+	if normalizeSeverity(min) == "" {
+		minRank = severityRank(SeverityAudit)
+	}
+	if minRank < 0 {
+		return false
+	}
+	return rank <= minRank
 }
 
 // Default returns the configuration used as a base for YAML decoding, so
@@ -230,6 +350,15 @@ func (c *Config) Validate() error {
 	if err := validatePatterns("protected_packages", c.ProtectedPackages); err != nil {
 		return err
 	}
+	if err := validateRuleSeverity("ctorbypass", c.CtorBypass.Enabled, c.CtorBypass.Severity); err != nil {
+		return err
+	}
+	if err := validateRuleSeverity("crossconv", c.CrossConv.Enabled, c.CrossConv.Severity); err != nil {
+		return err
+	}
+	if err := validateRuleSeverity("domainfields", c.DomainFields.Enabled, c.DomainFields.Severity); err != nil {
+		return err
+	}
 	if c.CtorBypass.Enabled && len(c.CtorBypass.ConstructorPrefixes) == 0 {
 		return errors.New("ctorbypass.constructor_prefixes must not be empty when ctorbypass is enabled")
 	}
@@ -239,7 +368,16 @@ func (c *Config) Validate() error {
 	if err := validatePatterns("ctorbypass.ignore_types", c.CtorBypass.IgnoreTypes); err != nil {
 		return err
 	}
+	if err := validatePatterns("ctorbypass.allow_in_paths", c.CtorBypass.AllowInPaths); err != nil {
+		return err
+	}
+	if err := validatePatterns("ctorbypass.allow_in_funcs", c.CtorBypass.AllowInFuncs); err != nil {
+		return err
+	}
 	if err := validatePatterns("crossconv.ignore_types", c.CrossConv.IgnoreTypes); err != nil {
+		return err
+	}
+	if err := validatePatterns("crossconv.allow_target_packages", c.CrossConv.AllowTargetPackages); err != nil {
 		return err
 	}
 	if err := validatePatterns("domainfields.ignore_types", c.DomainFields.IgnoreTypes); err != nil {
@@ -261,6 +399,9 @@ func (c *Config) Validate() error {
 		if len(b.DenyImports) == 0 {
 			return fmt.Errorf("%s (%s): deny_imports must list at least one import pattern", where, b.Name)
 		}
+		if err := validateRuleSeverity(where, true, b.Severity); err != nil {
+			return err
+		}
 		if err := validatePatterns(where+".from", b.From); err != nil {
 			return err
 		}
@@ -270,6 +411,21 @@ func (c *Config) Validate() error {
 		if err := validatePatterns(where+".allow_imports", b.AllowImports); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateRuleSeverity(where string, enabled bool, raw Severity) error {
+	sev := normalizeSeverity(raw)
+	if sev != "" {
+		switch sev {
+		case SeverityBlocking, SeverityAdvisory, SeverityAudit, SeverityOff:
+		default:
+			return fmt.Errorf("%s.severity %q is invalid: expected blocking, advisory, audit, or off", where, raw)
+		}
+	}
+	if !enabled && sev != "" && sev != SeverityOff {
+		return fmt.Errorf("%s: enabled is false but severity is %q; use severity: off or omit severity", where, sev)
 	}
 	return nil
 }
@@ -288,22 +444,44 @@ func (c *Config) Protected(pkgPath string) bool {
 	return matchesAny(c.ProtectedPackages, pkgPath)
 }
 
-// ShouldSkipFile reports whether a file must be skipped due to generated-code
-// exclusion (when exclude_generated is true) or exclude_paths. Patterns in
-// exclude_paths are matched against the slash-normalized file path, its base
-// name, and the package import path.
-func (c *Config) ShouldSkipFile(filename, pkgPath string, file *ast.File) bool {
-	if c.ExcludeGenerated && file != nil && ast.IsGenerated(file) {
-		return true
+// IsTestFile reports whether filename is a Go _test.go file.
+func IsTestFile(filename string) bool {
+	return strings.HasSuffix(filepath.Base(normalizePath(filename)), "_test.go")
+}
+
+// MatchesFilePatterns reports whether filename, its base name, or pkgPath
+// matches any slash-separated glob pattern.
+func MatchesFilePatterns(patterns []string, filename, pkgPath string) bool {
+	if len(patterns) == 0 {
+		return false
 	}
 	norm := normalizePath(filename)
 	base := filepath.Base(norm)
-	for _, pattern := range c.ExcludePaths {
+	for _, pattern := range patterns {
 		if Match(pattern, norm) || Match(pattern, base) || (pkgPath != "" && Match(pattern, pkgPath)) {
 			return true
 		}
 	}
 	return false
+}
+
+// ShouldSkipFile reports whether a file must be skipped due to generated-code
+// exclusion (when exclude_generated is true), exclude_tests, or exclude_paths.
+// Patterns in exclude_paths are matched against the slash-normalized file
+// path, its base name, and the package import path.
+func (c *Config) ShouldSkipFile(filename, pkgPath string, file *ast.File) bool {
+	return c.ShouldSkipFileFor(filename, pkgPath, file, false)
+}
+
+// ShouldSkipFileFor is ShouldSkipFile plus a per-rule ignore_tests flag.
+func (c *Config) ShouldSkipFileFor(filename, pkgPath string, file *ast.File, ignoreTests bool) bool {
+	if c.ExcludeGenerated && file != nil && ast.IsGenerated(file) {
+		return true
+	}
+	if (c.ExcludeTests || ignoreTests) && IsTestFile(filename) {
+		return true
+	}
+	return MatchesFilePatterns(c.ExcludePaths, filename, pkgPath)
 }
 
 // ConstructorPrefixes returns the configured constructor prefixes, falling

@@ -45,6 +45,40 @@ func TestExtractConfigFlag(t *testing.T) {
 	}
 }
 
+func TestExtractMinSeverityFlag(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		wantValue string
+		wantRest  []string
+		wantErr   bool
+	}{
+		{"no flag", []string{"./..."}, "", []string{"./..."}, false},
+		{"space form", []string{"-min-severity", "blocking", "./..."}, "blocking", []string{"./..."}, false},
+		{"equals form", []string{"-min-severity=advisory", "./..."}, "advisory", []string{"./..."}, false},
+		{"double dash form", []string{"--min-severity", "audit", "./..."}, "audit", []string{"./..."}, false},
+		{"missing value", []string{"-min-severity"}, "", nil, true},
+		{"empty value", []string{"-min-severity=", "./..."}, "", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value, rest, err := extractMinSeverityFlag(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got value=%q rest=%v", value, rest)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if value != tc.wantValue || !reflect.DeepEqual(rest, tc.wantRest) {
+				t.Fatalf("got value=%q rest=%v, want value=%q rest=%v", value, rest, tc.wantValue, tc.wantRest)
+			}
+		})
+	}
+}
+
 func TestBinaryAndGoVetIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test builds archcheck and runs go vet")
@@ -260,18 +294,236 @@ var _ = domain.Task{}
 			t.Errorf("output not actionable:\n%s", out)
 		}
 	})
+
+	tieredCfg := `version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  severity: advisory
+  constructor_prefixes: ["New", "Parse"]
+crossconv:
+  enabled: true
+  severity: audit
+domainfields:
+  enabled: true
+  severity: blocking
+  dto_marker: "archcheck:dto"
+  require_dto_reason: true
+boundaries: []
+`
+	tieredFiles := map[string]string{
+		"domain/domain.go": `package domain
+
+type Task struct {
+	id string
+}
+
+func NewTask(id string) (*Task, error) { return &Task{id: id}, nil }
+
+type TaskID string
+
+func ParseTaskID(s string) (TaskID, error) { return TaskID(s), nil }
+
+type Order struct {
+	Total int
+}
+
+func NewOrder(total int) (*Order, error) { return &Order{Total: total}, nil }
+`,
+		"service/service.go": `package service
+
+import "example.com/e2e/domain"
+
+func Bad(raw string) []any {
+	return []any{
+		domain.Task{},
+		domain.TaskID(raw),
+		domain.Order{Total: 1},
+	}
+}
+`,
+	}
+
+	t.Run("min severity flag filters tiers and marks diagnostics", func(t *testing.T) {
+		dir := writeModule(t, tieredCfg, tieredFiles)
+		cases := []struct {
+			name   string
+			args   []string
+			env    []string
+			want   []string
+			reject []string
+			code   int
+		}{
+			{
+				name:   "blocking only",
+				args:   []string{"-min-severity", "blocking", "./..."},
+				want:   []string{"[ARCH003] domainfields"},
+				reject: []string{"[ARCH001]", "[ARCH002]"},
+				code:   3,
+			},
+			{
+				name:   "advisory includes blocking",
+				args:   []string{"-min-severity=advisory", "./..."},
+				want:   []string{"[ARCH001] [advisory] ctorbypass", "[ARCH003] domainfields"},
+				reject: []string{"[ARCH002]"},
+				code:   3,
+			},
+			{
+				name:   "default audit reports all non-off",
+				args:   []string{"./..."},
+				want:   []string{"[ARCH001] [advisory] ctorbypass", "[ARCH002] [audit] crossconv", "[ARCH003] domainfields"},
+				reject: []string{},
+				code:   3,
+			},
+			{
+				name:   "env var min severity",
+				args:   []string{"./..."},
+				env:    []string{"ARCHCHECK_MIN_SEVERITY=blocking"},
+				want:   []string{"[ARCH003] domainfields"},
+				reject: []string{"[ARCH001]", "[ARCH002]"},
+				code:   3,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command(bin, tc.args...)
+				cmd.Dir = dir
+				cmd.Env = append(cleanEnv(), tc.env...)
+				out, err := cmd.CombinedOutput()
+				if !isExitCode(err, tc.code) {
+					t.Fatalf("exit = %v, want %d\n%s", err, tc.code, out)
+				}
+				text := string(out)
+				for _, want := range tc.want {
+					if !strings.Contains(text, want) {
+						t.Errorf("output missing %q:\n%s", want, text)
+					}
+				}
+				for _, reject := range tc.reject {
+					if strings.Contains(text, reject) {
+						t.Errorf("output should not contain %q:\n%s", reject, text)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("min severity filters all findings to clean exit 0", func(t *testing.T) {
+		cfgOnlyAdvisory := `version: 1
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  severity: advisory
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []
+`
+		dir := writeModule(t, cfgOnlyAdvisory, map[string]string{
+			"domain/domain.go": `package domain
+
+type Task struct {
+	id string
+}
+
+func NewTask(id string) (*Task, error) { return &Task{id: id}, nil }
+`,
+			"service/service.go": `package service
+
+import "example.com/e2e/domain"
+
+var _ = domain.Task{}
+`,
+		})
+		cmd := exec.Command(bin, "-min-severity", "blocking", "./...")
+		cmd.Dir = dir
+		cmd.Env = cleanEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected clean exit 0, got %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), "[ARCH001]") {
+			t.Errorf("filtered advisory finding was reported:\n%s", out)
+		}
+	})
+
+	t.Run("invalid min severity fails closed", func(t *testing.T) {
+		dir := writeModule(t, tieredCfg, tieredFiles)
+		cases := []struct {
+			name string
+			args []string
+			env  []string
+		}{
+			{"flag", []string{"-min-severity", "bogus", "./..."}, nil},
+			{"env", []string{"./..."}, []string{"ARCHCHECK_MIN_SEVERITY=bogus"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command(bin, tc.args...)
+				cmd.Dir = dir
+				cmd.Env = append(cleanEnv(), tc.env...)
+				out, err := cmd.CombinedOutput()
+				if !isExitCode(err, 1) {
+					t.Fatalf("exit = %v, want 1\n%s", err, out)
+				}
+				if !strings.Contains(string(out), "invalid min severity") {
+					t.Errorf("error not actionable:\n%s", out)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid severity and disabled severity conflict fail closed", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cfg  string
+			want string
+		}{
+			{"unknown severity", "version: 1\nctorbypass:\n  enabled: true\n  severity: warning\n", "invalid"},
+			{"disabled with advisory", "version: 1\nctorbypass:\n  enabled: false\n  severity: advisory\n", "enabled is false"},
+			{"unknown nested key", "version: 1\nctorbypass:\n  allow_in_path: []\n", "field allow_in_path not found"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := writeModule(t, "", map[string]string{
+					"domain/domain.go":   "package domain\n",
+					"service/service.go": "package service\n",
+				})
+				cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
+				mustWriteFile(t, cfgPath, tc.cfg)
+				cmd := exec.Command(bin, "-config", cfgPath, "./...")
+				cmd.Dir = dir
+				cmd.Env = cleanEnv()
+				out, err := cmd.CombinedOutput()
+				if !isExitCode(err, 1) {
+					t.Fatalf("exit = %v, want 1\n%s", err, out)
+				}
+				if !strings.Contains(string(out), tc.want) {
+					t.Errorf("output missing %q:\n%s", tc.want, out)
+				}
+			})
+		}
+	})
 }
 
 func cleanEnv() []string {
 	env := os.Environ()
 	out := env[:0]
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "ARCHCHECK_CONFIG=") || strings.HasPrefix(kv, "GOWORK=") {
+		if strings.HasPrefix(kv, "ARCHCHECK_CONFIG=") ||
+			strings.HasPrefix(kv, "ARCHCHECK_MIN_SEVERITY=") ||
+			strings.HasPrefix(kv, "GOWORK=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return append(out, "ARCHCHECK_CONFIG=", "GOWORK=off")
+	return append(out, "ARCHCHECK_CONFIG=", "ARCHCHECK_MIN_SEVERITY=", "GOWORK=off")
 }
 
 func writeModule(t *testing.T, cfg string, files map[string]string) string {

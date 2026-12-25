@@ -1,0 +1,16 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: false
+crossconv:
+  enabled: true
+  allow_target_packages:
+    - "**/gen/**"
+    - "**/pb/**"
+    - "**/dto/**"
+domainfields:
+  enabled: false
+boundaries: []

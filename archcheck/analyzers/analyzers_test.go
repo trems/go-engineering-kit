@@ -72,6 +72,53 @@ func TestCtorBypass(t *testing.T) {
 			"example.com/fixture/prefixesservice",
 		)
 	})
+	t.Run("explicit blocking severity", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "severity_blocking.yaml",
+			"example.com/fixture/ctorbypass_service",
+		)
+	})
+	t.Run("advisory severity", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "severity_advisory.yaml",
+			"example.com/fixture/features/severity_ctor_adv",
+		)
+	})
+	t.Run("audit severity", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "severity_audit.yaml",
+			"example.com/fixture/features/severity_ctor_audit",
+		)
+	})
+	t.Run("off severity skipped", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "severity_off.yaml",
+			"example.com/fixture/features/severity_ctor_off",
+		)
+	})
+	t.Run("allow in paths and base names", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "allow_paths.yaml",
+			"example.com/fixture/features/allowpaths/repository",
+			"example.com/fixture/features/allowpaths/byfile",
+			"example.com/fixture/features/allowpaths/blocked",
+		)
+	})
+	t.Run("allow in funcs including closures", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "allow_funcs.yaml",
+			"example.com/fixture/features/allowfuncs",
+		)
+	})
+	t.Run("ignore tests per rule", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "ignore_tests_ctor.yaml",
+			"example.com/fixture/features/testneg/ctor",
+		)
+		runWithConfig(t, analyzers.CtorBypass, "base.yaml",
+			"example.com/fixture/features/testpos/ctor",
+		)
+	})
+	t.Run("exclude tests globally", func(t *testing.T) {
+		runWithConfig(t, analyzers.CtorBypass, "exclude_tests.yaml",
+			"example.com/fixture/features/testneg/ctor",
+			// Non-test files are still analyzed when exclude_tests is true.
+			"example.com/fixture/ctorbypass_service",
+		)
+	})
 }
 
 func TestCrossConv(t *testing.T) {
@@ -96,6 +143,29 @@ func TestCrossConv(t *testing.T) {
 			"example.com/fixture/domain/gencc",
 		)
 	})
+	t.Run("allow target packages", func(t *testing.T) {
+		runWithConfig(t, analyzers.CrossConv, "allow_target_packages.yaml",
+			"example.com/fixture/features/allowtarget",
+		)
+	})
+	t.Run("advisory severity", func(t *testing.T) {
+		runWithConfig(t, analyzers.CrossConv, "severity_cross_advisory.yaml",
+			"example.com/fixture/features/severity_cross_adv",
+		)
+	})
+	t.Run("ignore tests per rule", func(t *testing.T) {
+		runWithConfig(t, analyzers.CrossConv, "ignore_tests_cross.yaml",
+			"example.com/fixture/features/testneg/cross",
+		)
+		runWithConfig(t, analyzers.CrossConv, "base.yaml",
+			"example.com/fixture/features/testpos/cross",
+		)
+	})
+	t.Run("exclude tests globally", func(t *testing.T) {
+		runWithConfig(t, analyzers.CrossConv, "exclude_tests.yaml",
+			"example.com/fixture/features/testneg/cross",
+		)
+	})
 }
 
 func TestDomainFields(t *testing.T) {
@@ -118,6 +188,24 @@ func TestDomainFields(t *testing.T) {
 			"example.com/fixture/domain/gendf",
 		)
 	})
+	t.Run("audit severity", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainFields, "severity_fields_audit.yaml",
+			"example.com/fixture/features/severity_fields_audit/domain",
+		)
+	})
+	t.Run("ignore tests per rule", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainFields, "ignore_tests_fields.yaml",
+			"example.com/fixture/features/fieldsneg/domain",
+		)
+		runWithConfig(t, analyzers.DomainFields, "base.yaml",
+			"example.com/fixture/features/fieldspos/domain",
+		)
+	})
+	t.Run("exclude tests globally", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainFields, "exclude_tests.yaml",
+			"example.com/fixture/features/fieldsneg/domain",
+		)
+	})
 }
 
 func TestDomainBoundary(t *testing.T) {
@@ -135,6 +223,40 @@ func TestDomainBoundary(t *testing.T) {
 	t.Run("include generated files", func(t *testing.T) {
 		runWithConfig(t, analyzers.DomainBoundary, "include_generated.yaml",
 			"example.com/fixture/domain/gendb",
+		)
+	})
+	t.Run("per boundary severity tiers", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainBoundary, "severity_boundaries.yaml",
+			"example.com/fixture/features/severity_boundary/domain",
+		)
+	})
+	t.Run("ignore tests per rule", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainBoundary, "ignore_tests_boundary.yaml",
+			"example.com/fixture/features/boundaryneg/domain",
+		)
+		runWithConfig(t, analyzers.DomainBoundary, "base.yaml",
+			"example.com/fixture/features/boundarypos/domain",
+		)
+	})
+	t.Run("exclude tests globally", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainBoundary, "exclude_tests.yaml",
+			"example.com/fixture/features/boundaryneg/domain",
+		)
+	})
+	t.Run("overlapping boundaries emit all matches regardless of order", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainBoundary, "boundary_soft_first.yaml",
+			"example.com/fixture/features/multi_boundary/domain",
+			"example.com/fixture/features/multi_boundary/clean",
+		)
+		runWithConfig(t, analyzers.DomainBoundary, "boundary_hard_first.yaml",
+			"example.com/fixture/features/multi_boundary/domain",
+			"example.com/fixture/features/multi_boundary/clean",
+		)
+	})
+	t.Run("overlapping boundaries respect off allow and ignore_tests independently", func(t *testing.T) {
+		runWithConfig(t, analyzers.DomainBoundary, "boundary_mixed.yaml",
+			"example.com/fixture/features/multi_boundary/mixed",
+			"example.com/fixture/features/multi_boundary/clean",
 		)
 	})
 }

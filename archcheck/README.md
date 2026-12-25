@@ -62,21 +62,31 @@ analyzers enabled, `constructor_prefixes: ["New", "Parse"]`,
 ```yaml
 version: 1
 exclude_generated: true
+exclude_tests: false
 exclude_paths: []
 protected_packages:
   - "**/domain"
   - "**/domain/**"
 ctorbypass:
   enabled: true
+  severity: blocking          # blocking | advisory | audit | off
+  ignore_tests: false
   constructor_prefixes: ["New", "Parse"]
   allow_in_external_tests: false
+  allow_in_paths: []          # globs: file path, base name, or package path
+  allow_in_funcs: []          # globs: function/method names, e.g. ToDomain, (*Repo).ToDomain
   ignore_types: []
 crossconv:
   enabled: true
+  severity: blocking
+  ignore_tests: false
   allow_to_basic: false
+  allow_target_packages: []   # globs: target named basic type package import path
   ignore_types: []
 domainfields:
   enabled: true
+  severity: blocking
+  ignore_tests: false
   dto_marker: "archcheck:dto"
   require_dto_reason: true
   ignore_types: []
@@ -102,9 +112,51 @@ boundaries:
       - "**/transport/**"
       - "**/service"
       - "**/service/**"
+      - "**/internal/infrastructure"
+      - "**/internal/infrastructure/**"
     allow_imports: []
+    severity: blocking
+    ignore_tests: false
     reason: "domain packages must remain independent of infrastructure and outer layers"
 ```
+
+### Severity Tiers and `-min-severity`
+
+Rules and boundaries have an independent severity tier:
+`blocking`, `advisory`, `audit`, or `off`. Omitted `severity` defaults to
+`blocking` when enabled (`off` when an analyzer has `enabled: false`; enabling
+`enabled: false` with an explicit non-`off` severity is a config error).
+Boundaries default to `blocking`. `severity: off` skips the rule completely.
+
+Diagnostics keep `[ARCH00X]` and mark non-blocking tiers:
+
+```
+[ARCH001] ctorbypass: ...                 # blocking (unchanged)
+[ARCH001] [advisory] ctorbypass: ...      # advisory
+[ARCH001] [audit] ctorbypass: ...         # audit
+```
+
+`archcheck -min-severity <blocking|advisory|audit>` (or
+`ARCHCHECK_MIN_SEVERITY`, default `audit` = report all non-`off` rules)
+filters output: `blocking` reports only blocking rules, `advisory` reports
+blocking and advisory, `audit` reports every non-`off` rule. Invalid values
+fail closed with exit code 1.
+
+### Exclusions and Allowlists
+
+- `exclude_tests: true` skips `*_test.go` in all analyzers. Per-rule
+  `ignore_tests: true` on `ctorbypass`, `crossconv`, `domainfields`, or a
+  `boundaries[i]` entry skips test files for that rule only.
+- `ctorbypass.allow_in_paths` skips reported constructor bypasses in files
+  matching the slash-normalized file path, base name, or package import path
+  (for example `**/repository/**` or `*_allow.go`).
+- `ctorbypass.allow_in_funcs` permits constructor bypasses inside matching
+  function or method names (`ToDomain`, `*ToDomain`, `Restore*`,
+  `(*Repo).ToDomain`), including closures nested inside an allowed function.
+- `crossconv.allow_target_packages` permits converting a protected domain basic
+  type into a named basic type declared in a matching target package (for
+  example `**/gen/**`, `**/pb/**`, `**/dto/**`) while still blocking
+  raw-to-domain and domain-to-other-domain conversions.
 
 ### Pattern Matching
 
@@ -134,8 +186,9 @@ rules. Generated files are detected with `ast.IsGenerated` when
 
 ## Rules
 
-Every diagnostic begins with `[ARCH00X] <rule name>:` and contains an
-explanation and concrete remediation. Example:
+Every diagnostic begins with `[ARCH00X] <rule name>:` (or
+`[ARCH00X] [advisory|audit] <rule name>:` for non-blocking tiers) and contains
+an explanation and concrete remediation. Example:
 
 ```
 [ARCH001] ctorbypass: composite literal of domain.Task bypasses constructor domain.NewTask; call domain.NewTask(...) instead to preserve validation
@@ -155,7 +208,8 @@ Allowed by design: `var x pkg.T`, and empty `T{}` / `&T{}` returned directly in
 a multi-result return that also returns a non-nil error value (`return pkg.T{},
 err`; `return pkg.T{}, nil` is still flagged). External test packages are
 exempt when `allow_in_external_tests: true`; white-box `_test.go` files in the
-same package remain checked.
+same package remain checked. `ignore_tests`, `allow_in_paths`, and
+`allow_in_funcs` add per-rule test exclusion and allowlists as described above.
 
 ### `[ARCH002]` crossconv
 
@@ -166,8 +220,10 @@ the declaring package are allowed (where `Parse`/`New` helpers live).
 `allow_to_basic: true` permits converting a protected type to a **plain** basic
 type (`string(id)`) during brownfield migration while still flagging
 `TaskID(raw)`, `SessionID(taskID)`, `Quantity(3)`, constant constructions, and
-conversions to named non-protected types. Same-type non-constant conversions
-(`TaskID(taskID)`) are left to `unconvert`.
+conversions to named non-protected types. `allow_target_packages` permits
+domain-to-named-basic conversions into matching target packages while keeping
+raw-to-domain and domain-to-other-domain conversions blocked. Same-type
+non-constant conversions (`TaskID(taskID)`) are left to `unconvert`.
 
 ### `[ARCH003]` domainfields
 
@@ -187,7 +243,8 @@ a rule's `from`, each import matching `deny_imports` is reported unless it also
 matches `allow_imports` (override). No hard-coded layer names — works for any
 directory layout (`domain`, `pkg/core`, `adapters/pg`, `api/http`, ...).
 
-All analyzers skip generated files when `exclude_generated: true` and files
+All analyzers skip generated files when `exclude_generated: true`, test files
+when `exclude_tests: true` (or per-rule `ignore_tests: true`), and files
 matching `exclude_paths`.
 
 ## golangci-lint Compatibility

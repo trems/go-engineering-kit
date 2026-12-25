@@ -27,17 +27,18 @@ var CrossConv = &analysis.Analyzer{
 }
 
 func runCrossConv(pass *analysis.Pass) (any, error) {
-	cfg, err := loadConfig(pass)
+	cfg, minSev, err := loadSettings(pass)
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.CrossConv.Enabled {
+	sev := cfg.CrossConv.EffectiveSeverity()
+	if sev == config.SeverityOff {
 		return nil, nil
 	}
 	prefixes := cfg.ConstructorPrefixes()
 
 	for _, file := range pass.Files {
-		if fileSkipped(pass, file, cfg) {
+		if fileSkippedFor(pass, file, cfg, cfg.CrossConv.IgnoreTests) {
 			continue
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -89,6 +90,13 @@ func runCrossConv(pass *analysis.Pass) (any, error) {
 					return true
 				}
 			}
+			// Domain -> named basic in an explicitly allowed target package
+			// (DTO/generated/proto layers); raw->domain and domain->domain
+			// stay blocked.
+			if srcDomain != nil && targetDomain == nil &&
+				targetNamedInAllowedPackages(cfg.CrossConv.AllowTargetPackages, target) {
+				return true
+			}
 
 			isConst := isConstantOperand(pass, arg, argTV)
 			if targetDomain != nil && srcDomain != nil && sameNamed(targetDomain, srcDomain) {
@@ -97,36 +105,47 @@ func runCrossConv(pass *analysis.Pass) (any, error) {
 					// construction path; leave it to unconvert.
 					return true
 				}
-				pass.Reportf(call.Pos(),
-					"[%s] crossconv: constant conversion to %s manufactures a domain value without validation; %s",
-					RuleCrossConv, typeLabel(target), remediationFor(targetDomain, prefixes))
+				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
+					"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
+					typeLabel(target), remediationFor(targetDomain, prefixes))
 				return true
 			}
 
 			switch {
 			case isConst && targetDomain != nil:
-				pass.Reportf(call.Pos(),
-					"[%s] crossconv: constant conversion to %s manufactures a domain value without validation; %s",
-					RuleCrossConv, typeLabel(target), remediationFor(targetDomain, prefixes))
+				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
+					"crossconv: constant conversion to %s manufactures a domain value without validation; %s",
+					typeLabel(target), remediationFor(targetDomain, prefixes))
 			case targetDomain != nil && srcDomain != nil:
-				pass.Reportf(call.Pos(),
-					"[%s] crossconv: conversion from %s to %s bypasses validation on %s; %s",
-					RuleCrossConv, typeLabel(src), typeLabel(target), typeLabel(target),
+				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
+					"crossconv: conversion from %s to %s bypasses validation on %s; %s",
+					typeLabel(src), typeLabel(target), typeLabel(target),
 					remediationFor(targetDomain, prefixes))
 			case targetDomain != nil:
-				pass.Reportf(call.Pos(),
-					"[%s] crossconv: conversion from %s to protected type %s bypasses its constructor; %s",
-					RuleCrossConv, typeLabel(src), typeLabel(target),
+				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
+					"crossconv: conversion from %s to protected type %s bypasses its constructor; %s",
+					typeLabel(src), typeLabel(target),
 					remediationFor(targetDomain, prefixes))
 			default: // srcDomain != nil, targetDomain == nil
-				pass.Reportf(call.Pos(),
-					"[%s] crossconv: conversion from protected type %s to %s strips the domain type; keep the domain type and use its accessor/formatting method instead",
-					RuleCrossConv, typeLabel(src), typeLabel(target))
+				reportf(pass, sev, minSev, call.Pos(), RuleCrossConv,
+					"crossconv: conversion from protected type %s to %s strips the domain type; keep the domain type and use its accessor/formatting method instead",
+					typeLabel(src), typeLabel(target))
 			}
 			return true
 		})
 	}
 	return nil, nil
+}
+
+func targetNamedInAllowedPackages(patterns []string, target types.Type) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	named := namedOf(target)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return config.MatchAny(patterns, named.Obj().Pkg().Path())
 }
 
 func protectedBasicNamed(t types.Type, cfg *config.Config) *types.Named {

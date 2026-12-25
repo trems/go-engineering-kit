@@ -1,0 +1,17 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  allow_in_funcs:
+    - "ToDomain"
+    - "Restore*"
+    - "(*Repo).Load"
+    - "WithClosure"
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []

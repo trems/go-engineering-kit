@@ -1,0 +1,18 @@
+version: 1
+exclude_generated: true
+exclude_paths:
+  - "**/excluded/**"
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  severity: blocking
+  constructor_prefixes: ["New", "Parse"]
+  allow_in_external_tests: false
+  ignore_types: ["domain.Ignored", "core.Ignored"]
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []

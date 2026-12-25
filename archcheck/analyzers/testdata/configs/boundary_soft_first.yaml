@@ -1,0 +1,22 @@
+version: 1
+exclude_generated: true
+protected_packages: []
+ctorbypass:
+  enabled: false
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries:
+  - name: "general"
+    from:
+      - "**/multi_boundary/domain"
+    deny_imports: ["net/http"]
+    severity: advisory
+    reason: "general advisory transport ban"
+  - name: "critical"
+    from:
+      - "**/multi_boundary/domain"
+    deny_imports: ["net/http"]
+    severity: blocking
+    reason: "critical blocking transport ban"

@@ -1,0 +1,15 @@
+version: 1
+exclude_generated: true
+protected_packages:
+  - "**/domain"
+  - "**/domain/**"
+ctorbypass:
+  enabled: true
+  allow_in_paths:
+    - "**/repository/**"
+    - "*_allow.go"
+crossconv:
+  enabled: false
+domainfields:
+  enabled: false
+boundaries: []
