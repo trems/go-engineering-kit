@@ -4,9 +4,10 @@ All notable changes to `go-engineering-kit` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [v0.2.0] - 2026-12-22
+## [v0.2.0] - 2026-12-25
 
-Three-tier severity, a Go core for incremental enforcement, and non-clobbering
+Three-tier severity, a hardened Go core for incremental enforcement,
+Ousterhout design discipline, strict self-dogfooding, and non-clobbering
 adoption.
 
 ### Added
@@ -14,32 +15,60 @@ adoption.
 - **`kit-engine` Go core** (`kit/`, own `go.mod`, stdlib + `yaml.v3` only;
   built to `bin/kit-engine`): hunk-level `archcheck` diff filtering (findings
   are judged per changed line, not per touched file), automatic multi-module
-  discovery (`--multi-module auto|on|off`), unified build-tag propagation
-  (`--tags`, `$KIT_GO_TAGS`, `-tags=` in `GOFLAGS`), and structured
-  `text`/`json`/`markdown` reporting (including columnless `file:line:`
-  diagnostics). Subcommands: `check-changes`, `audit`, `check-architecture`,
-  `gate-integrity`, `modules`.
+  discovery (`--multi-module auto|on|off`), `go.work` and orphan `.go` file
+  coverage validation (fail-closed exit `2`), unified build-tag propagation
+  (`--tags`, `$KIT_GO_TAGS`, `-tags=` in `GOFLAGS`) separated from explicit
+  `--run-tagged-tests`, and structured `text`/`json`/`markdown` reporting
+  (including `module_plan`, context, tool versions/stats, and columnless
+  `file:line:` diagnostics). Subcommands: `check-changes`, `audit`,
+  `check-architecture`, `gate-integrity`, `modules`.
+- **Unified policy layer (`DecideExit`)**: single source of truth across
+  `check-changes`, `audit`, and `check-architecture`. Collects all active
+  diagnostics (forcing `archcheck -min-severity=audit` so `advisory` findings
+  stay visible and promotable), preserves native `golangci-lint` `Severity`
+  as `tool_severity`, and maps blocking/advisory/audit/off consistently
+  (including `audit --fail-on-advisory` and `verify` engine delegation).
 - **Thin shell wrappers** (`scripts/`): `kit-check.sh`, `check-changes.sh`,
   and `check-gate-integrity.sh` delegate to `bin/kit-engine` when available
   (each delegated subcommand receives only the flags its kit-engine FlagSet
   defines, with `--kit-root` forwarded so vendored/PATH-installed binaries
   find kit profiles) and keep clean POSIX-shell fallbacks for shell-only
   repos. New flags on the wrappers: `--tags`, `--multi-module`,
-  `--severity-config`, `--rule-severity <rule>=<level>` (repeatable),
-  `--fail-on-advisory`, `--format <text|json|markdown>`, `--kit-root`,
-  `--kit-engine-bin`. `--allow-parallel-runners` is passed to
+  `--run-tagged-tests`, `--severity-config`, `--rule-severity <rule>=<level>`
+  (repeatable), `--fail-on-advisory`, `--format <text|json|markdown>`,
+  `--kit-root`, `--kit-engine-bin`. `--allow-parallel-runners` is passed to
   `golangci-lint` unless `KIT_ALLOW_PARALLEL_RUNNERS=0` (which is also
   forwarded to the engine as `--allow-parallel-runners=false`).
 - **Three-tier independent severity model**: `blocking` (fails the gate),
   `advisory` (exit 0 + warning; exit 1 with `--fail-on-advisory`), `audit`
   (tracked in summaries, never blocks), `off` (skipped). Configurable per
   rule via `archcheck.yaml` `severity:`, `--rule-severity`, or a
-  `--severity-config` YAML file.
+  `--severity-config` YAML file (`version: 1`).
 - **`archcheck.yaml` options** (backward compatible): top-level
   `exclude_tests`; per-analyzer `severity` and `ignore_tests`; `ctorbypass`
   `allow_in_paths` / `allow_in_funcs`; `crossconv`
   `allow_target_packages`; boundary path `**/internal/infrastructure/**`
-  style globs.
+  style globs; order-independent `[ARCH004]` reporting (emits every matching
+  boundary violation with its boundary name `[ARCH004:<name>]`).
+- **Ousterhout design discipline (M4)**:
+  - `templates/AGENTS.md` (107 lines, under the ~110-line cap) adds 7
+    falsifiable `Design and Module Quality` rules (deep modules, information
+    hiding, pull complexity downward, decompose by knowledge, narrow
+    consumer-side interfaces, benign edge cases, no metric gaming).
+  - `docs/architecture.md`, `docs/philosophy.md`, and `docs/agent-workflow.md`
+    add Go module-design guidance and `Ousterhout Design Red Flags` for
+    independent reviews.
+  - Paired compiling examples: `examples/modeling/deep_modules.go` (with
+    tests) and `examples/antipatterns/shallow_modules.go` (`antipattern` tag).
+  - `profiles/strict/.golangci.yml` adds high-ceiling structural signals
+    `interfacebloat` (`max: 10`), `nestif` (`min-complexity: 6`), and
+    `gocognit` (`min-complexity: 30`) with `_test.go` exclusions and
+    documented brownfield demotion in `docs/rule-catalog.md` (leaving
+    `minimal` and `standard` unchanged and rejecting gaming-prone linters
+    such as `funlen`, `cyclop`, `lll`, `varnamelen`, and `flag-parameter`).
+- **Self-dogfooding gate**: `make dogfood` and the `dogfood: strict lint
+  (kit+archcheck)` step in `tests/verify_all.sh` verify both `kit/` and
+  `archcheck/` pass `profiles/strict/.golangci.yml` with 0 issues.
 - **Gate-integrity v0.2.0 rules** (both engine and shell fallback):
   `EXEMPTION-WIDEN` for widened exemptions (`ignore-package-globs`,
   `exclude-rules`, `check-blank: false`, `exclude_tests: true`,
@@ -48,9 +77,11 @@ adoption.
   audit|off`, `GITIGNORE-HIDDEN` when a gate file matches `.gitignore` (the
   full gate-file set, in both the engine core and the shell fallback), and
   `Makefile.kit` / `kit-severity.y(a)ml` / `.gitlab-ci*.y(a)ml` as gate files.
-- **`preview-adopt.sh` .gitignore preflight**: warns when the target repo's
-  `.gitignore` would hide adopted files (`WARNING: .gitignore ignores ...`)
-  so gate files are never silently uncommitted.
+- **Non-shadowing `preview-adopt.sh`**: treats `.golangci.yaml` <->
+  `.golangci.yml` and `.archcheck.yaml` <-> `archcheck.yaml` as conflicts,
+  writes kit templates to `.kit-new` instead of shadowing existing configs,
+  refuses write-through onto symlinks (including dangling targets), and warns
+  when `.gitignore` would hide adopted files.
 - **`Makefile.kit`**: no longer sets `SHELL` (including it never clobbers a
   repo's `SHELL := /bin/bash`); canonical `kit-test` / `kit-test-race`
   targets with `test:`/`test-race:` aliases that add `kit-test` as an extra
@@ -58,16 +89,45 @@ adoption.
   `KIT_NO_TEST_ALIAS := 1`); `KIT_GO_TAGS` propagated to every tool;
   `KIT_ARCHCHECK_MIN_SEVERITY` (default `audit`) passed to the standalone
   `archcheck` fallback.
-- **Kit Makefile / verify-all**: `make build-kit-engine`, `make
-  test-kit-engine`, and `kit-engine` build+race-test steps in
-  `tests/verify_all.sh` (fail-closed when `kit/` is missing).
+- **Verification suites** (`tests/verify_all.sh`, 19/19): added
+  `test_m0_reliability.sh`, `test_m1_incremental.sh`, `test_m2_coverage.sh`,
+  `test_m3_policy_and_adoption.sh`, and `test_m4_design_quality.sh`, plus
+  `make build-kit-engine`, `make test-kit-engine`, and `make dogfood`.
 
 ### Changed
 
+- **Read-only git SSOT (`M0`–`M3`)**: `diff.NewReadOnlyGitCmd` (shared by
+  both `diff` and `gate`) pins `GIT_OPTIONAL_LOCKS=0`, 6 defensive `-c`
+  overrides (`core.quotePath=false`, `diff.autoRefreshIndex=false`,
+  `color.ui=false`, `diff.noprefix=false`, `diff.mnemonicPrefix=false`,
+  `diff.relative=false`), and process-group cancellation so read-only checks
+  never mutate `.git/index` or get bypassed by user git config. Shell
+  fallbacks mirror this via `git_ro()`.
+- **Exact incremental diff & attribution (`M1`)**: single-snapshot diff
+  handling for typechanges (`T`), tricky `" b/"` paths, pure renames, and
+  spaces/Unicode; shell fallback removes `--new-from-rev` in favor of a
+  single lint pass with exact filtering.
+- **Profile path resolution & coverage (`M2`)**: `profiles/strict/.golangci.yml`
+  uses `relative-path-mode: cfg` for copied configs, while `kit-engine` and
+  shell scripts materialize a temporary kit-profile copy with `gitroot` (in
+  git repos) or `gomod` (outside git) so `/cmd/` in ancestor paths never
+  disables `forbidigo`; `go test -json` distinguishes build/setup errors
+  (exit `2`) from real test failures (exit `1`).
+- **Fail-closed shell fallbacks**: shell wrappers exit `2` when
+  `kit-engine` is unavailable for `--multi-module on`, `--rule-severity`, or
+  `--severity-config`, and when `archcheck` exits `0` with diagnostics.
+  `check-gate-integrity.sh` preserves `check-ignore` stderr and handles
+  untracked gate files under `--base --include-working-tree`.
+- **Dogfooding cleanup**: `kit/` (40 → 0 issues) and `archcheck/` (35 → 0
+  issues) pass `profiles/strict/.golangci.yml` cleanly, including a
+  fail-closed `CheckGoWorkCoverage` fix for non-`ErrNotExist` `os.Stat`
+  errors, honest caller `context.Context` propagation, `exec.CommandContext`
+  in CLI tests, and responsibility-based decomposition (0 `//nolint` added
+  in `kit/`, contract-only `nilnil`/`gochecknoglobals` notes in `archcheck/`).
 - `docs/` document the severity model, engine delegation, tags, and
-  multi-module behavior; `ci/gitlab/README.md` adds a corporate CI adapter
-  boundary note (keep org-specific runner tags/images/includes in a separate
-  adapter, not in this standalone kit).
+  multi-module behavior; CI examples (`ci/gitlab/.gitlab-ci.yml`,
+  `ci/github/go-quality.yml`) build `kit-engine` alongside `archcheck`;
+  `ci/gitlab/README.md` adds a corporate CI adapter boundary note.
 
 ### Known Limitations
 
