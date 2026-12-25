@@ -100,6 +100,61 @@ skip generated files (`ast.IsGenerated` / standard generated header) and handle
 type aliases and generics; the config schema is in
 [`templates/archcheck.yaml`](../templates/archcheck.yaml).
 
+### v0.2.0 config options (backward compatible)
+
+- Top-level `exclude_tests: true` — skip `*_test.go` in all analyzers
+  (default `false`).
+- On `ctorbypass`, `crossconv`, `domainfields`: `severity:` and
+  `ignore_tests: true` (skip `*_test.go` for this analyzer only).
+- On `ctorbypass`: `allow_in_paths` (glob patterns against file path, base
+  name, or package path, e.g. `**/repository/**`) and `allow_in_funcs`
+  (globs against the enclosing function/method name, e.g. `ToDomain`,
+  `(*Repo).Restore*`) where constructor bypass is permitted, closures
+  included.
+- On `crossconv`: `allow_target_packages` (globs against the target named
+  basic type's import path, e.g. `**/gen/**`, `**/pb/**`) — allows
+  domain → generated-DTO conversions while still blocking raw → domain and
+  domain → other-domain.
+- On each `boundaries[i]`: `severity:` and `ignore_tests: true`.
+- Invalid values fail closed (exit 1); v0.1.0 configs without these keys
+  behave exactly as before.
+
+## Three-Tier Severity Model
+
+Every rule resolves to one of four levels (default `blocking` for enabled
+rules, `off` for disabled ones):
+
+| Level | Gate behavior | Output |
+|---|---|---|
+| `blocking` | fails (`check-changes`/`audit` exit 1) | `[ARCH001] ctorbypass: ...` (unchanged) |
+| `advisory` | exit 0; exit 1 with `--fail-on-advisory` | `[ARCH001] [advisory] ...` in the `ADVISORY` section |
+| `audit` | never blocks; counted in summaries | `[ARCH001] [audit] ...` in the `AUDIT` section |
+| `off` | analyzer/rule skipped entirely | nothing |
+
+Overrides, lowest precedence first: `severity:` in `archcheck.yaml`, a
+`--severity-config <file>` YAML (`rules: { <id>: <level> }`),
+`--rule-severity <rule>=<level>` (repeatable; rule can be a linter name like
+`errcheck`, an `ARCH001`–`ARCH004` ID, or `ARCH004:<boundary-name>`).
+`archcheck` itself accepts `-min-severity <blocking|advisory|audit>`
+(env `ARCHCHECK_MIN_SEVERITY`, default `audit` = emit all non-`off` rules);
+`Makefile.kit` passes `KIT_ARCHCHECK_MIN_SEVERITY` (default `audit`) to
+the standalone fallback — set it to `blocking` to gate on blockers only.
+
+`kit-engine` always invokes `archcheck -json` with `-min-severity=audit`, so a
+caller's `ARCHCHECK_MIN_SEVERITY=blocking` can never suppress advisory/audit
+findings before the severity policy applies. The same policy is shared by
+`check-changes`, `audit`, `check-architecture`, and `verify` (engine and shell
+fallback): `blocking` exits 1; `advisory` exits 1 only with
+`--fail-on-advisory` (`audit --report-only` always exits 0); `audit` never
+affects the exit code. In JSON reports each `golangci-lint` finding carries
+`tool_severity`: golangci-lint's native severity, preserved verbatim when
+golangci-lint assigns one (via `severity.default`/`severity.rules` in its
+config) and omitted when it does not; findings from other tools never carry
+it. The kit's own `severity` field is unaffected. Treat the
+non-blocking tiers as human-review
+queues, not as proof of correctness: an `advisory` finding is still a real
+finding.
+
 | Rule ID | Analyzer | What triggers it | Remediation | Known limits / notes |
 |---|---|---|---|---|
 | `[ARCH001]` | `ctorbypass` | Composite literal `pkg.T{...}`, `&pkg.T{...}`, or `new(pkg.T)` outside the declaring package when `pkg` exports `NewT`/`ParseT` returning `T`/`*T`, and `pkg.T` is declared in a `protected_packages` match | Use `pkg.NewT(...)` / `pkg.ParseT(...)`; keep construction inside the declaring package. Tests in external `package foo_test` are subject to the rule unless `allow_in_external_tests: true`. | Allows `var x pkg.T` and the empty zero value in a multi-result error return (`return pkg.T{}, err`). Does not detect zero-value `var` misuse or construction via reflection/`any`. Constructor must reject zero values itself. |

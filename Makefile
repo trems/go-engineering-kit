@@ -5,12 +5,13 @@
 
 GO ?= go
 ARCHCHECK_BIN ?= bin/archcheck
+KIT_ENGINE_BIN ?= bin/kit-engine
 PROFILES := minimal standard strict
 FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
 
-.PHONY: help build-archcheck test-archcheck verify-profiles test-examples \
-	test-fixtures test-brownfield test-negative test-gate-integrity test-s38 \
-	test-makefile-ci verify-all clean
+.PHONY: help build-archcheck test-archcheck build-kit-engine test-kit-engine \
+	verify-profiles test-examples test-fixtures test-brownfield test-negative \
+	test-gate-integrity test-s38 test-makefile-ci verify-all clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -20,6 +21,12 @@ build-archcheck: ## Build the archcheck binary into bin/
 
 test-archcheck: ## Run archcheck module tests
 	cd archcheck && $(GO) vet ./... && $(GO) test ./...
+
+build-kit-engine: ## Build the kit-engine Go core into bin/ (requires kit/)
+	cd kit && $(GO) build -o ../$(KIT_ENGINE_BIN) ./cmd/kit-engine
+
+test-kit-engine: ## Run kit-engine module tests (vet + race)
+	cd kit && $(GO) vet ./... && $(GO) test -race -count=1 ./...
 
 verify-profiles: ## Verify all golangci-lint profile configs
 	@for p in $(PROFILES); do \

@@ -87,9 +87,42 @@ exclusions instead (for example `fmt.Print*` output calls in `cmd/`/`cli/`).
   pointer/value noise on sealed interfaces (delegated to `gochecksumtype`).
 - `errcheck` in v2 has `check-type-assertions` and `check-blank`; setting
   `check-blank: false` means `_ = f()` is accepted as a deliberate ignore.
+  The kit profiles set `check-blank: false` on purpose (explicit `_ = err`
+  with a comment is the accepted suppression form), but adding it to a config
+  that did not have it widens exemptions — that is why
+  `scripts/check-gate-integrity.sh` reports newly added `check-blank: false`
+  lines as `EXEMPTION-WIDEN` for review.
+- `nolintlint` settings are **config-relative**: they apply only in the
+  config golangci-lint actually loads. If your repo's own `.golangci.yml`
+  (not the kit profile) is loaded and it omits `nolintlint` or its
+  `require-explanation`/`require-specific` settings, bare `//nolint`
+  directives pass silently even though the kit profile would flag them.
+  When merging the kit profile into an existing config, copy the
+  `nolintlint` settings block too, then verify:
+  `golangci-lint config verify -c .golangci.yml`.
 - If your config is still v1, run `golangci-lint migrate` and review the diff
   before enabling the kit profiles. `golangci-lint config verify -c <file>` must
   pass before committing config changes.
+
+### Parallel `golangci-lint` runs and the lint lock
+
+`golangci-lint` takes a lock file per module; two simultaneous runs (for
+example `check-changes` and `check-fast` in parallel CI jobs) serialize or
+fail waiting for the lock. The kit scripts pass `--allow-parallel-runners`
+unless `KIT_ALLOW_PARALLEL_RUNNERS=0`; set that variable if your
+golangci-lint build predates the flag.
+
+### Gate files hidden by `.gitignore`
+
+If a gate file matches `.gitignore`, it exists locally but is never
+committed, so CI and reviewers run without it — the gate silently
+disappears. `scripts/check-gate-integrity.sh` reports
+`GITIGNORE-HIDDEN <file>` for the full gate-file set (`.golangci.yml`,
+`archcheck.yaml`, `kit-severity.yml`, `Makefile.kit`, `AGENTS.md`,
+`scripts/*.sh`, `.go-kit-version`), in both the kit-engine core and the
+POSIX-shell fallback. `scripts/preview-adopt.sh` warns before adoption.
+Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
+`git add` the file.
 
 ## Shallow Clone and Missing Revision Failures
 

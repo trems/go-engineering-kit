@@ -14,6 +14,10 @@ version: 1
 # Skip generated files (// Code generated ... DO NOT EDIT.) in all analyzers.
 exclude_generated: true
 
+# Skip *_test.go files in all analyzers. Per-rule ignore_tests also skips test
+# files for individual rules. Default false keeps existing behavior.
+exclude_tests: false
+
 # Optional path globs (relative to repo root) excluded from analysis.
 # Keep empty by default; prefer per-file suppressions with a reason.
 exclude_paths: []
@@ -34,11 +38,27 @@ protected_packages:
 
 # [ARCH001] ctorbypass: reject pkg.T{...}, &pkg.T{...}, or new(pkg.T) outside
 # the declaring package when pkg exports New<T>/Parse<T> returning T or *T.
+# severity: blocking | advisory | audit | off (default blocking when enabled,
+# off when disabled; enabled: false with a non-off severity is a config error).
+# Diagnostics are prefixed [ARCH001] [advisory]/[audit] for non-blocking tiers;
+# archcheck -min-severity (or ARCHCHECK_MIN_SEVERITY) filters reported tiers.
 ctorbypass:
   enabled: true
+  severity: blocking
+  # Skip *_test.go files for this analyzer only.
+  ignore_tests: false
   constructor_prefixes: ["New", "Parse"]
   # true also flags composite literals in external _test packages (package_test).
   allow_in_external_tests: false
+  # Permit constructor bypass in files matching path/base-name/package globs.
+  allow_in_paths: []
+  #  - "**/repository/**"
+  # Permit constructor bypass in matching function/method names, including
+  # closures inside those functions.
+  allow_in_funcs: []
+  #  - "ToDomain"
+  #  - "(*Repo).ToDomain"
+  #  - "Restore*"
   ignore_types: []
   #  - "LegacyConfig"   # temporary brownfield exception, review with owner
 
@@ -47,9 +67,17 @@ ctorbypass:
 # outside the declaring package.
 crossconv:
   enabled: true
+  severity: blocking
+  ignore_tests: false
   # Brownfield escape hatch: allow string(id) while still blocking TaskID(raw)
   # and SessionID(taskID). Leave false for new/greenfield code.
   allow_to_basic: false
+  # Permit protected domain type -> named basic type in these target packages.
+  # Raw -> domain and domain -> other-domain conversions remain blocked.
+  allow_target_packages: []
+  #  - "**/gen/**"
+  #  - "**/pb/**"
+  #  - "**/dto/**"
   ignore_types: []
   #  - "LegacyCode"
 
@@ -59,6 +87,8 @@ crossconv:
 #   // archcheck:dto read model for list endpoint
 domainfields:
   enabled: true
+  severity: blocking
+  ignore_tests: false
   dto_marker: "archcheck:dto"
   require_dto_reason: true
   ignore_types: []
@@ -66,6 +96,7 @@ domainfields:
 # [ARCH004] domainboundary: explicit package import boundaries. `from` selects
 # importer packages; `deny_imports` entries are exact, prefix, or globs with
 # "*" / "**"; `allow_imports` overrides deny entries (exact/prefix/glob).
+# Each boundary supports severity (default blocking) and ignore_tests.
 boundaries:
   - name: "domain-no-infra"
     from:
@@ -88,7 +119,11 @@ boundaries:
       - "**/transport/**"
       - "**/service"
       - "**/service/**"
+      - "**/internal/infrastructure"
+      - "**/internal/infrastructure/**"
     allow_imports: []
+    severity: blocking
+    ignore_tests: false
     reason: "domain packages must remain independent of infrastructure and outer layers"
 
   # Example: keep service layer free of HTTP/transport and CLI packages.

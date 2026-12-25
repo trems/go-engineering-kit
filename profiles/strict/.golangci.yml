@@ -14,7 +14,9 @@ version: "2"
 run:
   timeout: 5m
   tests: true
-  relative-path-mode: gomod
+  # cfg: paths stay relative to this file's dir, so adopted .golangci.yml at
+  # repo root matches cmd/ and cli/ exclusions across nested modules.
+  relative-path-mode: cfg
 
 linters:
   default: none

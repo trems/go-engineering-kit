@@ -7,17 +7,23 @@ Do not copy this file into a consuming repository.
 
 ## What This Repo Is
 
-A standalone toolkit: linter profiles, the `archcheck` analyzer, shell scripts,
-templates, CI examples, docs, examples, fixtures, and tests. It must remain
-independent of any personal machine path, corporate service, agent runtime, or
-specific LLM. No file or script may hardcode absolute home-directory paths,
-internal hostnames, or tool-specific state.
+A standalone toolkit: linter profiles, the `archcheck` analyzer, the
+`kit-engine` Go core, thin shell wrappers, templates, CI examples, docs,
+examples, fixtures, and tests. It must remain independent of any personal
+machine path, corporate service, agent runtime, or specific LLM. No file or
+script may hardcode absolute home-directory paths, internal hostnames, or
+tool-specific state.
 
 ## Layout and Ownership Boundaries
 
 - `archcheck/` — standalone Go module (`go-engineering-kit/archcheck`, own
   `go.mod`); `go/analysis` passes `ctorbypass`, `crossconv`, `domainfields`,
   `domainboundary`; entry point `cmd/archcheck/main.go`.
+- `kit/` — the `kit-engine` Go core (own `go.mod`, stdlib + `yaml.v3` only):
+  hunk-level diff filtering, multi-module discovery, build-tag propagation,
+  severity tiers, JSON/Markdown reporting; entry point `cmd/kit-engine`,
+  built to `bin/kit-engine`. Shell scripts delegate to it when present and
+  fall back to plain POSIX shell when absent.
 - `profiles/` — `minimal`, `standard`, `strict` golangci-lint v2 configs
   (`version: "2"`), each verified with `golangci-lint config verify`;
   `profiles/strict/archcheck.yaml`.
@@ -46,6 +52,9 @@ consumers:
 - `archcheck.yaml` schema keys exactly as documented in
   `templates/archcheck.yaml` and `docs/rule-catalog.md`.
 - Script subcommand names and fail-closed behavior for `check-changes`.
+- Severity levels (`blocking`/`advisory`/`audit`/`off`) and the `kit-engine`
+  CLI subcommands/flags (`check-changes`, `audit`, `check-architecture`,
+  `gate-integrity`, `modules`) as documented in `docs/rule-catalog.md`.
 
 ## Editing Rules
 

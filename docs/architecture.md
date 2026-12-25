@@ -6,7 +6,8 @@ can apply in a small CLI or a large service. Runnable illustrations live in
 [`examples/modeling/`](../examples/modeling/) (good patterns) and
 [`examples/antipatterns/`](../examples/antipatterns/) (what to avoid; behind the
 `antipattern` build tag so the module still builds). Enforcement details are in
-the [Rule Catalog](rule-catalog.md).
+the [Rule Catalog](rule-catalog.md), including the three-tier severity model
+(`blocking`/`advisory`/`audit`/`off`) and per-rule overrides.
 
 **Rule of thumb:** introduce a type when a raw primitive loses meaning or when
 construction must establish an invariant. Write the constructor first; if it

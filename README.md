@@ -15,6 +15,13 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
+Since v0.2.0 the incremental core is a small Go binary (`kit/`, built to
+`bin/kit-engine`): hunk-level `archcheck` diff filtering, multi-module
+discovery, build-tag propagation, three-tier severities (`blocking`,
+`advisory`, `audit`, `off`), and JSON/Markdown reports. The shell scripts in
+`scripts/` delegate to it when present and fall back to plain POSIX shell
+when it is not — shell-only repos keep working.
+
 ## Quick Start — Greenfield
 
 ```sh
@@ -99,6 +106,15 @@ Details and trade-offs: [`profiles/README.md`](profiles/README.md) and the
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` |
 | `verify` | `check` + `check-architecture` + `test-race` — pre-MR gate |
 
+Common options across subcommands: `--tags <list>` (or `KIT_GO_TAGS`),
+`--format <text|json|markdown>`, `--severity-config <file>`,
+`--rule-severity <rule>=<level>` (repeatable: `blocking`/`advisory`/`audit`/
+`off`), `--fail-on-advisory`, `--multi-module <auto|on|off>`, `--kit-root
+<path>` (kit root for profiles/binaries), and `--kit-engine-bin <path>`. `check-changes`, `audit`, and
+`check-architecture` delegate to `bin/kit-engine` when available (hunk-level
+`archcheck` filtering, multi-module discovery, severity tiers, structured
+reports) and fall back to the POSIX-shell implementations otherwise.
+
 Supporting scripts:
 [`check-changes.sh`](scripts/check-changes.sh),
 [`check-gate-integrity.sh`](scripts/check-gate-integrity.sh),
@@ -125,18 +141,21 @@ Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
 README.md, AGENTS.md, CHANGELOG.md
 docs/                 philosophy, architecture, adoption, brownfield,
                       agent-workflow, rule-catalog, troubleshooting, research
+kit/                  kit-engine Go core (hunk diff, multi-module, tags,
+                      severity, reporting) -> bin/kit-engine
 archcheck/            standalone go/analysis module (ARCH001..ARCH004)
 profiles/             minimal, standard, strict golangci-lint v2 profiles
 templates/            AGENTS.md, project-specific-rules.md, archcheck.yaml,
                       Makefile.kit, arch_dep_test.go.tmpl
-scripts/              kit-check.sh, check-changes.sh,
+scripts/              thin wrappers: kit-check.sh, check-changes.sh,
                       check-gate-integrity.sh, preview-adopt.sh
 ci/                   GitLab pipeline example (+ setup notes), GitHub Actions
 examples/             modeling/ good patterns, antipatterns/ (build-tagged)
 fixtures/             small-cli, layered-service, brownfield-legacy,
                       nonstandard-layout
 tests/                verification scripts
-Makefile              kit development/test entry points
+Makefile              kit development/test entry points (build-kit-engine,
+                      build-archcheck, verify-all)
 ```
 
 ## Documentation

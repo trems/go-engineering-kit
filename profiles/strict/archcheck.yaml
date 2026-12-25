@@ -42,5 +42,7 @@ boundaries:
       - "**/transport/**"
       - "**/service"
       - "**/service/**"
+      - "**/internal/infrastructure"
+      - "**/internal/infrastructure/**"
     allow_imports: []
     reason: "domain packages must remain independent of infrastructure and outer layers"

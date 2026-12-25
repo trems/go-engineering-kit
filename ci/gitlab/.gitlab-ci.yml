@@ -34,6 +34,7 @@ variables:
   GO_IMAGE: "golang:1.27.4-bookworm"
   GOLANGCI_LINT_VERSION: "v2.16.0"
   ARCHCHECK_DIR: "archcheck"
+  KIT_DIR: "kit"
   # Put caches inside the project dir so they can be cached by GitLab.
   GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
   GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
@@ -51,6 +52,8 @@ variables:
         - go.sum
         - archcheck/go.sum
         - tools/archcheck/go.sum
+        - kit/go.sum
+        - tools/kit/go.sum
     paths:
       - .cache/go-build/
       - .cache/go-mod/
@@ -88,6 +91,12 @@ prepare-tools:
         (cd "${ARCHCHECK_DIR}" && go build -o "$CI_PROJECT_DIR/bin/archcheck" ./cmd/archcheck)
       else
         echo "archcheck directory '${ARCHCHECK_DIR}' not found; architecture checks will rely on dependency tests" >&2
+      fi
+    - |
+      if [ -d "${KIT_DIR}" ]; then
+        (cd "${KIT_DIR}" && go build -o "$CI_PROJECT_DIR/bin/kit-engine" ./cmd/kit-engine)
+      else
+        echo "kit directory '${KIT_DIR}' not found; scripts fall back to shell mode (no multi-module checks)" >&2
       fi
     - 'bin/golangci-lint config verify -c .golangci.yml'
   artifacts:
@@ -135,7 +144,7 @@ mr-incremental:
       }
       test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
       echo "Incremental base: $BASE_REV -> merge-base $MERGE_BASE"
-      # Incremental gate: golangci-lint --new-from-rev + archcheck on changed files
+      # Incremental gate: hunk-filtered full lint + archcheck on changed files
       # and new packages; fails closed on missing base.
       scripts/check-changes.sh --base "$MERGE_BASE"
 

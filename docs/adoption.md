@@ -42,6 +42,12 @@ schema; another v2 release works after `config verify`), `git`. Optional:
    version to upgrade; existing customized files stay intact and new versions
    arrive as `*.kit-new` for manual review.
 
+   The preview also runs a **`.gitignore` preflight**: if the target repo
+   ignores any adopted file (`.golangci.yml`, `archcheck.yaml`,
+   `Makefile.kit`, `AGENTS.md`, `scripts/kit-check.sh`, ...), it prints
+   `WARNING: .gitignore ignores <file>`. An ignored gate file is created but
+   never committed or reviewed — un-ignore it before relying on the gate.
+
 3. **Copy or adapt the files.**
 
    | Kit file | Target in your repo | Preview copies it? | Notes |
@@ -49,24 +55,36 @@ schema; another v2 release works after `config verify`), `git`. Optional:
    | `profiles/<profile>/.golangci.yml` | `.golangci.yml` | yes | edit `depguard` files glob if your domain path differs |
    | `profiles/strict/archcheck.yaml` / `templates/archcheck.yaml` | `archcheck.yaml` | strict only | for minimal/standard copy `templates/archcheck.yaml` if using `archcheck`; adjust `protected_packages` / `boundaries` |
    | `templates/AGENTS.md` | `AGENTS.md` | yes | keep short; merge with existing rules |
-   | `templates/Makefile.kit` | `Makefile.kit` (then `include Makefile.kit` from `Makefile`) or `Makefile` | yes | include fragment avoids clobbering an existing `Makefile` |
+   | `templates/Makefile.kit` | `Makefile.kit` (then `include Makefile.kit` from `Makefile`) or `Makefile` | yes | include fragment avoids clobbering an existing `Makefile`; it does not touch your `SHELL`. If your Makefile already defines `test:`, the alias adds `kit-test` as an extra prerequisite (your recipe still runs, after the kit tests); set `KIT_NO_TEST_ALIAS := 1` to skip the aliases entirely — canonical `kit-test`/`kit-test-race` targets always exist |
    | `scripts/kit-check.sh`, `scripts/check-changes.sh`, `scripts/check-gate-integrity.sh` | `scripts/` | yes | executable gate scripts used by `Makefile.kit` (`check-changes`, `check-fast`, `audit`, `verify`) and CI |
    | `templates/project-specific-rules.md` | `docs/project-specific-rules.md` | no | copy manually; fill in layering, invariants, commands |
    | `templates/arch_dep_test.go.tmpl` | `arch_dep_test.go` | no | copy manually; replace module path, layer table, denied imports |
    | `archcheck/` | `tools/archcheck/` | no | optional; own `go.mod`, never enters app dependency graph |
    | `ci/<platform>/...` | CI config | no | merge into existing pipelines (see CI README) |
 
-4. **Build `archcheck` once (if used).**
+4. **Build `archcheck` — and optionally the kit-engine core (if used).**
 
    ```sh
    (cd tools/archcheck && go build -o ../../bin/archcheck ./cmd/archcheck)
    archcheck -config archcheck.yaml ./...
    ```
 
-   Pin the binary in CI by building from the committed `tools/archcheck/` source
-   with the same Go toolchain, or install a tagged release of this kit. Record
-   the kit version in `.go-kit-version` (for example `v0.1.0` or a commit SHA)
-   so upgrades are explicit.
+   The gate scripts work without any Go core: they fall back to POSIX shell.
+   Building the kit's Go core upgrades them to hunk-level `archcheck` diff
+   filtering, multi-module discovery, severity tiers, and JSON/Markdown
+   reports:
+
+   ```sh
+   # from a kit checkout: builds bin/kit-engine (kit/ module)
+   make build-kit-engine && make test-kit-engine
+   # in a consuming repo, vendor the kit's kit/ module or install the binary
+   scripts/kit-check.sh check-changes --base origin/main   # uses it when found
+   ```
+
+   Pin the binaries in CI by building from committed source with the same Go
+   toolchain, or install a tagged release of this kit. Record the kit version
+   in `.go-kit-version` (for example `v0.2.0` or a commit SHA) so upgrades are
+   explicit.
 
 5. **Prove the gate is live.** Run `make check-fast`, `make check`,
    `make check-architecture`, `make test-race`. Then intentionally break a rule

@@ -72,6 +72,11 @@ Request human or cross-family review when a change:
 
 - modifies `.golangci.yml`, `archcheck.yaml`, CI config, scripts, or this file;
 - adds a `//nolint`, `archcheck:dto`, exclusion rule, `t.Skip`, or built-in ignore;
+- widens an exemption (`allow_in_paths`, `allow_in_funcs`, `allow_target_packages`,
+  `ignore-package-globs`, `exclude-rules`, `ignore_tests`, `exclude_tests`) or
+  downgrades a rule severity to `advisory`, `audit`, or `off`;
+- hides a gate file (`.golangci.yml`, `archcheck.yaml`, `Makefile.kit`,
+  `AGENTS.md`, `scripts/`) behind `.gitignore`;
 - changes a domain constructor, validation rule, state transition, error classification, or public contract;
 - adds a new top-level package, layer, or external dependency;
 - touches serialization / projections across a privacy boundary.

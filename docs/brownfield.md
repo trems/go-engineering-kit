@@ -178,19 +178,35 @@ Practical notes:
 not implement `--new-from-rev`. `scripts/check-changes.sh` bridges this:
 
 - Computes and verifies the same merge-base/base SHA used by golangci-lint.
-- Runs `archcheck` and filters its diagnostics to changed Go files plus any new
-  packages that did not exist at the merge-base (whole package scope for new
-  directories); legacy findings in untouched files stay out of the MR gate.
-- Because `archcheck` rules are structural and package-level, a modified legacy
-  file is checked as a whole file once touched; findings on untouched lines of
-  other legacy files are not reported. Use `--whole-files` for `golangci-lint`
-  when you want every finding in every touched file.
-- `scripts/check-changes.sh` exit codes: `0` clean, `1` new findings, `2`
-  fail-closed baseline/environment error (missing revision, shallow clone,
-  missing tool/config). It **fails closed** if the base revision or merge-base
-  cannot be resolved — it never exits 0 because Git data was unavailable.
+- With the kit-engine Go core (`bin/kit-engine`), `archcheck` findings are
+  filtered at **hunk level**: a legacy `[ARCH001]` on an untouched line of a
+  file you edited does not block; the same rule on a line you added or
+  modified does. The POSIX-shell fallback filters at file level (any
+  `archcheck` finding in a changed file or new package is reported), so
+  shell-only repos are stricter, never looser.
+- Findings on untouched files stay out of the MR gate either way. Use
+  `--whole-files` for `golangci-lint` when you want every finding in every
+  touched file.
+- Build tags are honored everywhere: pass `--tags integration` (or set
+  `KIT_GO_TAGS`) so violations inside `//go:build integration` files are
+  caught; without the tag those files are not compiled and are silently
+  out of scope — the same is true for `golangci-lint` and `go test`.
+- `scripts/check-changes.sh` exit codes: `0` clean (advisory/audit findings
+  allowed), `1` blocking findings (or advisory with `--fail-on-advisory`),
+  `2` fail-closed baseline/environment error (missing revision, shallow
+  clone, missing tool/config). It **fails closed** if the base revision or
+  merge-base cannot be resolved — it never exits 0 because Git data was
+  unavailable.
 - Uncommitted changes in the working tree also count as changed (useful for
   local runs); CI typically compares committed HEAD to the merge-base.
+
+### Severity tiers in incremental mode
+
+By default every new finding is blocking. When a rule is too noisy for a
+legacy area, downgrade it explicitly instead of disabling it:
+`--rule-severity errcheck=advisory` (exit 0 + warning, exit 1 with
+`--fail-on-advisory`) or `--rule-severity errcheck=audit` (summarized, never
+blocks). See the [Rule Catalog](rule-catalog.md#three-tier-severity-model).
 
 ## 3. Git Edge Cases (Renames, Moves, Line Shifts, Deletions, New Packages)
 
@@ -273,19 +289,21 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
 
 ## 5. Multi-Module Repositories
 
+- With `bin/kit-engine` present, `scripts/check-changes.sh` discovers Go
+  modules automatically (`--multi-module auto`, the default: every module
+  containing changed files is checked, skipping `.git`, `vendor`, and
+  `testdata`). `--multi-module on` forces discovery, `off` checks only the
+  module at `--dir` (v0.1.0 behavior).
+- Without the engine (shell fallback), exactly **one** module is checked (the
+  current directory or `--dir <module>`). Run the script once per module
+  containing changed files and fail the job if any invocation fails; see the
+  per-module loop in [Troubleshooting](troubleshooting.md#multi-module-invocation).
 - Root `golangci-lint run ./...` operates per Go module (golangci-lint skips
-  nested modules unless run inside them). Detect changed modules from changed
-  `go.mod`/`.go` paths and run checks in each affected module directory.
-- Run `archcheck` from each module root (or with `-config` pointing at that
-  module's `archcheck.yaml`); `go vet -vettool` also works per module.
-- Run the dependency test per module; `templates/arch_dep_test.go.tmpl` walks up
-  to the nearest `go.mod`.
+  nested modules unless run inside them); `archcheck` and the dependency test
+  are also per-module (`templates/arch_dep_test.go.tmpl` walks up to the
+  nearest `go.mod`).
 - In a `go.work` workspace, `go test ./...` from root may include all modules;
   linters and `archcheck` still need per-module invocation.
-  `scripts/check-changes.sh` checks exactly **one** module (the current
-  directory or `--dir <module>`); it does not iterate modules. Run it once per
-  module containing changed files and fail the job if any invocation fails;
-  see the per-module loop in [Troubleshooting](troubleshooting.md#multi-module-invocation).
 - Keep one `archcheck` module per repo (for example `tools/archcheck/`) rather
   than copying it into every service module; reference it with `-config` paths
   and build it once in CI.

@@ -35,6 +35,7 @@ env:
   GO_VERSION: "1.27.4"
   GOLANGCI_LINT_VERSION: "v2.16.0"
   ARCHCHECK_DIR: "tools/archcheck"
+  KIT_DIR: "tools/kit"
   GIT_DEPTH: "0"
 
 jobs:
@@ -67,6 +68,9 @@ jobs:
           if [ -d "$ARCHCHECK_DIR" ]; then
             (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           fi
+          if [ -d "$KIT_DIR" ]; then
+            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
+          fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
 
@@ -82,7 +86,7 @@ jobs:
           test -n "$MERGE_BASE"
           echo "MERGE_BASE=$MERGE_BASE" >> "$GITHUB_ENV"
 
-      - name: Incremental change checks (golangci-lint --new-from-rev + archcheck)
+      - name: Incremental change checks (hunk-filtered lint + archcheck)
         run: scripts/check-changes.sh --base "$MERGE_BASE"
 
       - name: Fast checks
@@ -120,6 +124,9 @@ jobs:
           if [ -d "$ARCHCHECK_DIR" ]; then
             (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           fi
+          if [ -d "$KIT_DIR" ]; then
+            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
+          fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
 
@@ -149,6 +156,9 @@ jobs:
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
           if [ -d "$ARCHCHECK_DIR" ]; then
             (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          fi
+          if [ -d "$KIT_DIR" ]; then
+            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 

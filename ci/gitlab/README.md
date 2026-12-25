@@ -13,6 +13,24 @@ tools).
 > instance. Expect to adjust image names, runner tags, proxy settings, and
 > artifact policies.
 
+> **Corporate CI adapter boundary:** this pipeline is a standalone example.
+> Keep organization-specific runner tags, registry images, proxy mirrors,
+> `include:` chains, and approval flows in a **separate adapter file** in your
+> infrastructure repo — do not fold them into this kit or edit its scripts to
+> accommodate one environment. The kit stays generic and removable; the
+> adapter carries the corporate specifics and can be upgraded independently.
+
+When `bin/kit-engine` (built from the kit's `kit/` module) is present on the
+runner, the wrapper scripts automatically delegate to it for hunk-level
+`archcheck` diff filtering, multi-module discovery, build tags
+(`--tags` / `KIT_GO_TAGS`), severity tiers (`--rule-severity`,
+`--severity-config`, `--fail-on-advisory`), and JSON/Markdown reports.
+Building it in `prepare-tools` and passing `bin/kit-engine` as an artifact
+is an **optional adapter change** — the example pipeline in
+`.gitlab-ci.yml` does not do it; add it in your own adapter if you want the
+engine path in CI. Without the binary, jobs fall back to the POSIX-shell
+behavior (single module, text output).
+
 ## What the Pipeline Runs
 
 | Job | Stage | When | What |
