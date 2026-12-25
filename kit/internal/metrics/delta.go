@@ -1,0 +1,529 @@
+package metrics
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"go/build"
+	"go/token"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"go-engineering-kit/kit/internal/diff"
+	"go-engineering-kit/kit/internal/modules"
+	"go-engineering-kit/kit/internal/report"
+)
+
+// pkgTouch is one touched (module, package) pair; pkgDir is the module-
+// relative slash directory of the package ("." for the module root).
+type pkgTouch struct {
+	mod    modules.Module
+	pkgDir string
+}
+
+// CollectDelta computes per-package before/after design metrics for the
+// packages touched by changes. The baseline is read strictly in memory via
+// read-only git access (ls-tree/show); the working tree provides the "after"
+// side. It returns a non-nil DesignMetricsDelta with an empty (non-nil)
+// Packages slice when nothing is touched.
+func CollectDelta(ctx context.Context, gitRoot, mergeBase string, mods []modules.Module, tags []string, changes *diff.Set) (*report.DesignMetricsDelta, error) {
+	out := &report.DesignMetricsDelta{Packages: []report.PackageMetricsDelta{}}
+	if changes == nil || len(changes.Files) == 0 {
+		return out, nil
+	}
+	touches := touchedPackages(gitRoot, mods, changes)
+	for _, group := range groupByModule(touches) {
+		pkgs, signals, err := collectModuleDelta(ctx, gitRoot, mergeBase, group.mod, group.touches, tags)
+		if err != nil {
+			return nil, err
+		}
+		out.Packages = append(out.Packages, pkgs...)
+		out.Signals = append(out.Signals, signals...)
+	}
+	// Global sort so multi-module ordering matches Collect's (ID, Module, ...).
+	sortSignals(out.Signals)
+	return out, nil
+}
+
+// touchedPackages maps every changed non-test .go path (including OldPath of
+// renames) to its active module's package dir, sorted by (module, package).
+func touchedPackages(gitRoot string, mods []modules.Module, changes *diff.Set) []pkgTouch {
+	seen := map[string]bool{}
+	var out []pkgTouch
+	add := func(p string) {
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return
+		}
+		mod := modules.ForFile(mods, gitRoot, filepath.Join(gitRoot, filepath.FromSlash(p)))
+		if mod == nil {
+			return
+		}
+		// p is git-root-relative while the accumulator keys are module-
+		// relative: derive the package dir from the path relative to the
+		// module dir ("." for module-root files).
+		rel, err := filepath.Rel(mod.AbsDir, filepath.Join(gitRoot, filepath.FromSlash(p)))
+		if err != nil {
+			return
+		}
+		pkgDir := path.Dir(filepath.ToSlash(rel))
+		key := mod.AbsDir + "\x00" + pkgDir
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, pkgTouch{mod: *mod, pkgDir: pkgDir})
+	}
+	for p, fc := range changes.Files {
+		add(p)
+		// Rename sources are touched; copy sources are not.
+		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
+			add(fc.OldPath)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].mod.RelDir != out[j].mod.RelDir {
+			return out[i].mod.RelDir < out[j].mod.RelDir
+		}
+		return out[i].pkgDir < out[j].pkgDir
+	})
+	return out
+}
+
+type moduleGroup struct {
+	mod     modules.Module
+	touches []pkgTouch
+}
+
+// groupByModule groups consecutively sorted touches per module.
+func groupByModule(touches []pkgTouch) []moduleGroup {
+	var groups []moduleGroup
+	for _, t := range touches {
+		if n := len(groups); n > 0 && groups[n-1].mod.AbsDir == t.mod.AbsDir {
+			groups[n-1].touches = append(groups[n-1].touches, t)
+			continue
+		}
+		groups = append(groups, moduleGroup{mod: t.mod, touches: []pkgTouch{t}})
+	}
+	return groups
+}
+
+// collectModuleDelta computes the delta entries and Review Radar signals for
+// one module's touched packages. ALL selectable packages of the module (both
+// baseline and working-tree sides) are folded so fan-in/fan-out match
+// Collect exactly; only touched packages are emitted.
+func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m modules.Module, touches []pkgTouch, tags []string) ([]report.PackageMetricsDelta, []report.DesignSignal, error) {
+	modGitRel, err := moduleGitRel(gitRoot, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	baseline, hasOwnGomod, err := baselineFiles(ctx, gitRoot, mergeBase, modGitRel)
+	if err != nil {
+		return nil, nil, err
+	}
+	after, err := workingTreeFiles(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The PR may rename the module directive: resolve the before side's path
+	// from the baseline go.mod (read-only). A newly added module has no
+	// baseline go.mod; fall back to the working-tree path.
+	beforePath := m.ModulePath
+	if hasOwnGomod {
+		mp, mpErr := baselineModulePath(ctx, gitRoot, mergeBase, modGitRel)
+		if mpErr != nil {
+			return nil, nil, mpErr
+		}
+		if mp != "" {
+			beforePath = mp
+		}
+	}
+
+	beforeAcc := map[string]*pkgAccum{}
+	afterAcc := map[string]*pkgAccum{}
+	fset := token.NewFileSet()
+	// The virtual dirs keep identical file names on the before/after sides
+	// apart for build.Context's in-memory OpenFile lookups.
+	for rel := range baseline {
+		src, showErr := gitShowFile(ctx, gitRoot, mergeBase, modGitRel, rel)
+		if showErr != nil {
+			return nil, nil, showErr
+		}
+		if foldErr := foldSource(fset, beforeAcc, tags, m, "/before", rel, src); foldErr != nil {
+			return nil, nil, foldErr
+		}
+	}
+	for rel := range after {
+		src, readErr := os.ReadFile(filepath.Join(m.AbsDir, filepath.FromSlash(rel)))
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		if foldErr := foldSource(fset, afterAcc, tags, m, "/after", rel, src); foldErr != nil {
+			return nil, nil, foldErr
+		}
+	}
+	// Fan paths derive from the folded packages (generated and build-tag
+	// excluded files never create an accumulator), matching Collect.
+	resolveFan(beforePath, beforeAcc, pkgPathSet(beforePath, accDirs(beforeAcc)))
+	resolveFan(m.ModulePath, afterAcc, pkgPathSet(m.ModulePath, accDirs(afterAcc)))
+
+	var pkgs []report.PackageMetricsDelta
+	var afterPms []report.PackageMetrics
+	var afterFns []report.FunctionMetric
+	for _, t := range touches {
+		b, a := accOr(beforeAcc, t.pkgDir), accOr(afterAcc, t.pkgDir)
+		bv, av := valuesOf(b), valuesOf(a)
+		status := "modified"
+		switch {
+		case b.files == 0:
+			status = "added"
+		case a.files == 0:
+			status = "deleted"
+		}
+		pkgs = append(pkgs, report.PackageMetricsDelta{
+			Package: t.pkgDir, Module: m.RelDir, Status: status,
+			Before: bv, After: av, Delta: deltaValues(bv, av),
+			Regressions: deltaRegressions(status, bv, av, b.fns, a.fns),
+		})
+		if a.files == 0 {
+			continue
+		}
+		// Review Radar evaluates only touched packages present in after.
+		afterPms = append(afterPms, report.PackageMetrics{
+			Package: t.pkgDir, Module: m.RelDir,
+			Files: a.files, ImplLOC: a.implLOC, ExportedSymbols: a.exported,
+			DepthRatio:          depthRatio(a.implLOC, a.exported),
+			InternalFanIn:       a.fanIn,
+			InternalFanOut:      a.fanOut,
+			MaxInterfaceMethods: a.maxIface,
+		})
+		afterFns = append(afterFns, a.fns...)
+	}
+	return pkgs, evaluateSignals(afterPms, afterFns), nil
+}
+
+// accOr returns the package's accumulator, or an empty one when none of its
+// files were selectable (all generated or excluded by build tags).
+func accOr(acc map[string]*pkgAccum, dir string) *pkgAccum {
+	if a := acc[dir]; a != nil {
+		return a
+	}
+	return &pkgAccum{relDir: dir, imports: map[string]bool{}}
+}
+
+// accDirs returns the package dirs of all folded accumulators.
+func accDirs(acc map[string]*pkgAccum) map[string]bool {
+	out := make(map[string]bool, len(acc))
+	for dir := range acc {
+		out[dir] = true
+	}
+	return out
+}
+
+// baselineModulePath reads the module directive of the baseline go.mod via
+// read-only git show. Callers must skip it when the module had no go.mod at
+// mergeBase (newly added module).
+func baselineModulePath(ctx context.Context, gitRoot, mergeBase, modGitRel string) (string, error) {
+	gitPath := "go.mod"
+	if modGitRel != "." {
+		gitPath = modGitRel + "/go.mod"
+	}
+	cmd := diff.NewReadOnlyGitCmd(ctx, gitRoot, "show", mergeBase+":"+gitPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git show %s:%s: %s", mergeBase, gitPath, strings.TrimSpace(stderr.String()))
+	}
+	return modulePathOf(stdout.Bytes()), nil
+}
+
+// modulePathOf extracts the module directive from go.mod content.
+func modulePathOf(src []byte) string {
+	for _, line := range strings.Split(string(src), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "module ") && !strings.HasPrefix(line, "module\t") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "module"))
+		if i := strings.Index(rest, "//"); i >= 0 {
+			rest = strings.TrimSpace(rest[:i])
+		}
+		if len(rest) >= 2 && (rest[0] == '"' || rest[0] == '`') && rest[len(rest)-1] == rest[0] {
+			rest = rest[1 : len(rest)-1]
+		}
+		if rest != "" {
+			return rest
+		}
+	}
+	return ""
+}
+
+// foldSource matches one in-memory .go file against the build tags (via a
+// build.Context whose OpenFile serves the file's bytes from memory, so no
+// disk write or worktree is ever needed) and folds its counters into the
+// accumulator of the file's package, creating it on first counted file.
+// vdir namespaces the before/after sides.
+func foldSource(fset *token.FileSet, acc map[string]*pkgAccum, tags []string, m modules.Module, vdir, rel string, src []byte) error {
+	name := path.Base(rel)
+	virtual := filepath.Join(vdir, rel)
+	bctx := build.Default
+	bctx.BuildTags = tags
+	bctx.OpenFile = func(p string) (io.ReadCloser, error) {
+		if p == virtual {
+			return io.NopCloser(bytes.NewReader(src)), nil
+		}
+		return nil, fmt.Errorf("no in-memory source for %q", p)
+	}
+	match, err := bctx.MatchFile(filepath.Dir(virtual), name)
+	if err != nil {
+		return err
+	}
+	if !match {
+		return nil
+	}
+	fc, counted, err := parseGoSource(fset, virtual, displayFile(m, rel), m.RelDir, src)
+	if err != nil {
+		return err
+	}
+	if !counted {
+		return nil
+	}
+	pkgDir := path.Dir(rel)
+	a := acc[pkgDir]
+	if a == nil {
+		a = &pkgAccum{relDir: pkgDir, imports: map[string]bool{}}
+		acc[pkgDir] = a
+	}
+	a.fold(fc)
+	return nil
+}
+
+// displayFile prefixes a module-relative path with the module's RelDir when
+// it is not the module root (matching Collect's FunctionMetric.File).
+func displayFile(m modules.Module, rel string) string {
+	if m.RelDir == "." {
+		return rel
+	}
+	return m.RelDir + "/" + rel
+}
+
+// moduleGitRel returns the module dir relative to the git root, slash-
+// separated ("." for the root module).
+func moduleGitRel(gitRoot string, m modules.Module) (string, error) {
+	rel, err := filepath.Rel(gitRoot, m.AbsDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+// baselineFiles lists the module's non-test .go files at mergeBase from the
+// baseline tree (read-only), excluding skipped directories and nested
+// module subdirs (any dir carrying a go.mod in the listing). hasOwnGomod
+// reports whether the module's own go.mod exists at mergeBase (false for a
+// newly added module).
+func baselineFiles(ctx context.Context, gitRoot, mergeBase, modGitRel string) (map[string]bool, bool, error) {
+	out, err := runGitRO(ctx, gitRoot, "ls-tree", "-r", "-z", "--name-only", mergeBase, "--", modGitRel)
+	if err != nil {
+		return nil, false, err
+	}
+	ownGomod := "go.mod"
+	if modGitRel != "." {
+		ownGomod = modGitRel + "/go.mod"
+	}
+	hasOwnGomod := false
+	var files []string
+	nested := map[string]bool{}
+	for _, raw := range strings.Split(out, "\x00") {
+		if raw == "" {
+			continue
+		}
+		p := filepath.ToSlash(raw)
+		switch {
+		case p == ownGomod:
+			hasOwnGomod = true
+		case strings.HasSuffix(p, "/go.mod"):
+			dir := path.Dir(p)
+			if modGitRel != "." {
+				dir = strings.TrimPrefix(dir, modGitRel+"/")
+			}
+			nested[dir] = true
+		case strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go"):
+			files = append(files, p)
+		}
+	}
+	res := make(map[string]bool, len(files))
+	for _, p := range files {
+		rel := p
+		if modGitRel != "." {
+			rel = strings.TrimPrefix(p, modGitRel+"/")
+		}
+		if skippedRel(rel, nested) {
+			continue
+		}
+		res[rel] = true
+	}
+	return res, hasOwnGomod, nil
+}
+
+// skippedRel reports whether a module-relative path sits under a skipped
+// directory or a nested module root.
+func skippedRel(rel string, nested map[string]bool) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if modules.IsSkipDir(seg) {
+			return true
+		}
+	}
+	for root := range nested {
+		if rel == root || strings.HasPrefix(rel, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// workingTreeFiles lists the module's non-test .go files in the working
+// tree, module-relative, honoring skipped dirs and nested modules.
+func workingTreeFiles(m modules.Module) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := filepath.WalkDir(m.AbsDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if p == m.AbsDir {
+				return nil
+			}
+			if modules.IsSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			// Nested modules belong to their own entry in mods, not this one.
+			if _, statErr := os.Stat(filepath.Join(p, "go.mod")); statErr == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		rel, relErr := filepath.Rel(m.AbsDir, p)
+		if relErr != nil {
+			return relErr
+		}
+		out[filepath.ToSlash(rel)] = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// runGitRO runs one read-only git command via diff.NewReadOnlyGitCmd.
+func runGitRO(ctx context.Context, gitRoot string, args ...string) (string, error) {
+	cmd := diff.NewReadOnlyGitCmd(ctx, gitRoot, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+// gitShowFile reads one baseline file's content via read-only `git show`.
+func gitShowFile(ctx context.Context, gitRoot, mergeBase, modGitRel, rel string) ([]byte, error) {
+	gitPath := rel
+	if modGitRel != "." {
+		gitPath = modGitRel + "/" + rel
+	}
+	cmd := diff.NewReadOnlyGitCmd(ctx, gitRoot, "show", mergeBase+":"+gitPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git show %s:%s: %s", mergeBase, gitPath, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+// pkgPathSet maps package dirs to their import paths inside the module.
+func pkgPathSet(modulePath string, dirs map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(dirs))
+	for d := range dirs {
+		out[pkgImportPath(modulePath, d)] = true
+	}
+	return out
+}
+
+func valuesOf(a *pkgAccum) report.PackageMetricsValues {
+	return report.PackageMetricsValues{
+		Files:               a.files,
+		ImplLOC:             a.implLOC,
+		ExportedSymbols:     a.exported,
+		DepthRatio:          depthRatio(a.implLOC, a.exported),
+		InternalFanIn:       a.fanIn,
+		InternalFanOut:      a.fanOut,
+		MaxInterfaceMethods: a.maxIface,
+	}
+}
+
+// deltaValues computes After - Before; the depth_ratio delta is rounded to
+// one decimal.
+func deltaValues(before, after report.PackageMetricsValues) report.PackageMetricsValues {
+	return report.PackageMetricsValues{
+		Files:               after.Files - before.Files,
+		ImplLOC:             after.ImplLOC - before.ImplLOC,
+		ExportedSymbols:     after.ExportedSymbols - before.ExportedSymbols,
+		DepthRatio:          math.Round((after.DepthRatio-before.DepthRatio)*10) / 10,
+		InternalFanIn:       after.InternalFanIn - before.InternalFanIn,
+		InternalFanOut:      after.InternalFanOut - before.InternalFanOut,
+		MaxInterfaceMethods: after.MaxInterfaceMethods - before.MaxInterfaceMethods,
+	}
+}
+
+// deltaRegressions lists the design regressions of one package change per
+// DeltaCueSpecs' SSOT conditions.
+func deltaRegressions(status string, before, after report.PackageMetricsValues, beforeFns, afterFns []report.FunctionMetric) []string {
+	var regs []string
+	switch status {
+	case "modified":
+		if after.DepthRatio < before.DepthRatio && after.ExportedSymbols > before.ExportedSymbols {
+			regs = append(regs, "depth_ratio dropped while exported_symbols grew")
+		}
+		if after.InternalFanOut > before.InternalFanOut {
+			regs = append(regs, fmt.Sprintf("internal_fan_out grew from %d to %d", before.InternalFanOut, after.InternalFanOut))
+		}
+		if after.MaxInterfaceMethods > before.MaxInterfaceMethods {
+			regs = append(regs, fmt.Sprintf("max_interface_methods grew from %d to %d", before.MaxInterfaceMethods, after.MaxInterfaceMethods))
+		}
+	case "added":
+		if after.InternalFanOut >= HighFanOutMin {
+			regs = append(regs, fmt.Sprintf("internal_fan_out starts at %d (>= %d)", after.InternalFanOut, HighFanOutMin))
+		}
+		if after.MaxInterfaceMethods >= WideInterfaceMinMethods {
+			regs = append(regs, fmt.Sprintf("max_interface_methods starts at %d (>= %d)", after.MaxInterfaceMethods, WideInterfaceMinMethods))
+		}
+	}
+	wasLong := map[string]bool{}
+	for _, fn := range beforeFns {
+		if fn.Lines >= LongFunctionMinLines {
+			wasLong[fn.Name] = true
+		}
+	}
+	// Sorted so map iteration order never leaks into the report.
+	var newLong []string
+	for _, fn := range afterFns {
+		if fn.Lines >= LongFunctionMinLines && !wasLong[fn.Name] {
+			newLong = append(newLong, fmt.Sprintf("new long function %s (%d lines)", fn.Name, fn.Lines))
+		}
+	}
+	sort.Strings(newLong)
+	return append(regs, newLong...)
+}

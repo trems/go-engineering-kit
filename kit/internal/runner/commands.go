@@ -256,6 +256,50 @@ type toolStats struct {
 	arch     report.ToolStat
 }
 
+// filterActiveChanges narrows a change set to files owned by an active
+// module: ownership resolves against DISCOVERED modules so edits under an
+// inactive nested module are dropped instead of reattributed to the parent
+// (mirrors attributeModuleChanges). Renames crossing the active/inactive
+// boundary are split: the inactive half is dropped, the active half is kept
+// (a rename-in loses its OldPath; a rename-out becomes a synthetic deletion).
+func (p *prepared) filterActiveChanges(changes *diff.Set) *diff.Set {
+	active := make(map[string]bool, len(p.mods))
+	for _, m := range p.mods {
+		active[m.AbsDir] = true
+	}
+	owner := func(rel string) bool {
+		mod := modules.ForFile(p.discoveredMods, p.gitRoot, filepath.Join(p.gitRoot, filepath.FromSlash(rel)))
+		return mod != nil && active[mod.AbsDir]
+	}
+	out := &diff.Set{Files: map[string]*diff.FileChange{}}
+	for rel, fc := range changes.Files {
+		dstActive := owner(rel)
+		oldActive := false
+		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
+			oldActive = owner(fc.OldPath)
+		}
+		switch {
+		case !dstActive && !oldActive:
+			continue
+		case dstActive && oldActive:
+			out.Files[rel] = fc
+		case dstActive:
+			// Rename in from an inactive module: drop the old half.
+			stripped := *fc
+			stripped.IsRenamed = false
+			stripped.OldPath = ""
+			out.Files[rel] = &stripped
+		default:
+			// Rename out to an inactive module: the deletion from the
+			// active module still counts.
+			if _, exists := out.Files[fc.OldPath]; !exists {
+				out.Files[fc.OldPath] = &diff.FileChange{Path: fc.OldPath, IsDeleted: true}
+			}
+		}
+	}
+	return out
+}
+
 // CheckChanges implements the incremental gate.
 func CheckChanges(opts Options) (string, int, error) {
 	p, err := prepare(opts, true, true)
@@ -312,6 +356,16 @@ func CheckChanges(opts Options) (string, int, error) {
 	rep.Baseline = fmt.Sprintf("merge-base %.12s (from '%s', shallow=%t)", baseline.MergeBase, baseline.BaseRef, baseline.Shallow)
 	if totalChanged == 0 {
 		rep.Notes = append(rep.Notes, "no changed Go files since baseline: nothing to check")
+	}
+	// Telemetry is advisory: a collection failure degrades to a note and
+	// never alters the rendered report or the exit code.
+	if opts.DesignMetrics {
+		dmd, dmErr := metrics.CollectDelta(p.ctx, p.gitRoot, baseline.MergeBase, p.mods, p.tags, p.filterActiveChanges(changes))
+		if dmErr != nil {
+			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
+		} else {
+			rep.DesignMetricsDelta = dmd
+		}
 	}
 	out, err := p.render(rep)
 	if err != nil {

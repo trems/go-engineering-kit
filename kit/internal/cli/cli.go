@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go-engineering-kit/kit/internal/gate"
+	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/runner"
 )
 
@@ -111,6 +112,16 @@ func emit(out string, code int, err error, stdout, stderr io.Writer) int {
 	return code
 }
 
+// explainMetrics prints the code-as-SSOT metric reference and exits without
+// touching go.mod, git, or any linter.
+func explainMetrics(format string, stdout, stderr io.Writer) int {
+	out, err := metrics.Explain(format)
+	if err != nil {
+		return emit("", 2, err, stdout, stderr)
+	}
+	return emit(out, 0, nil, stdout, stderr)
+}
+
 func runCheckChanges(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("check-changes", stderr, "check-changes [flags]")
 	var opts runner.Options
@@ -131,10 +142,16 @@ func runCheckChanges(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	var explain bool
+	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
+	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect per-package design metrics delta vs the baseline")
 	if code, done := parse(fs, args); done {
 		return code
 	}
 	opts.RuleSeverity = rules
+	if explain {
+		return explainMetrics(opts.Format, stdout, stderr)
+	}
 	out, code, err := runner.CheckChanges(opts)
 	return emit(out, code, err, stdout, stderr)
 }
@@ -159,10 +176,15 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	var explain bool
+	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
 	if code, done := parse(fs, args); done {
 		return code
 	}
 	opts.RuleSeverity = rules
+	if explain {
+		return explainMetrics(opts.Format, stdout, stderr)
+	}
 	out, code, err := runner.Audit(opts)
 	return emit(out, code, err, stdout, stderr)
 }

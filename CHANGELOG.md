@@ -28,6 +28,22 @@ experimental pass-through audit analyzer.
   (non-blocking) when `enabled: true` without explicit `severity`. Supports
   `ignore_tests`, `allow_in_paths`, `ignore_funcs`, and `--rule-severity
   ARCH005=...`.
+- **Code-as-SSOT metric help (`--explain-metrics`) & Review Radar (M5.5)**:
+  - `kit/internal/metrics/spec.go` defines single-source-of-truth threshold
+    constants and structured metadata (`MetricSpec`, `SignalSpec`,
+    `DeltaCueSpec`) rendered by `Explain(text|json|markdown)` and guarded by
+    a reflection test against `report.PackageMetrics`.
+  - `--explain-metrics` on `kit-engine audit` and `check-changes` (and
+    shell wrappers; fail-closed exit `2` without engine) prints the help
+    and exits `0` immediately without requiring `go.mod` or a git repo.
+  - Review Radar (`design_metrics.signals`): informational `shallow-api`,
+    `wide-interface`, `high-fan-out`, and `long-function` cues derived from
+    the same SSOT constants.
+  - Read-only PR diff delta (`check-changes --design-metrics`,
+    `design_metrics_delta`): compares merge-base (in-memory via
+    `diff.NewReadOnlyGitCmd`, zero `.git/index` writes) against the working
+    tree for touched packages (`added`/`modified`/`deleted` + regression cues
+    and Review Radar signals). Never affects `DecideExit` or exit codes.
 - **Verification suite**: `tests/test_m5_telemetry.sh` (wired into
   `tests/verify_all.sh`).
 

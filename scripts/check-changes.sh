@@ -20,7 +20,8 @@
 #                         [--tags <list>] [--multi-module <auto|on|off>]
 #                         [--severity-config <file>]
 #                         [--rule-severity <rule>=<level>]... (repeatable)
-#                         [--fail-on-advisory] [--format <text|json|markdown>]
+#                         [--fail-on-advisory] [--design-metrics] [--explain-metrics]
+#                         [--format <text|json|markdown>]
 #                         [--kit-root <path>] [--kit-engine-bin <path>]
 #
 # Exit codes: 0 clean (advisory/audit allowed), 1 blocking findings
@@ -59,7 +60,7 @@ KIT_ROOT=$(CDPATH= cd -P -- "$SCRIPT_DIR/.." && pwd)
 
 die() { printf 'check-changes: %s\n' "$1" >&2; exit "${2:-2}"; }
 log() { printf 'check-changes: %s\n' "$1" >&2; }
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # git_ro: read-only git with machine-readable output pinned: no color, no
 # path quoting (spaces stay literal), no prefix/textconv surprises, no index
@@ -82,6 +83,8 @@ MULTI_MODULE=""
 SEVERITY_CONFIG=""
 RULE_SEVERITY=""
 FAIL_ON_ADVISORY=0
+DESIGN_METRICS=0
+EXPLAIN_METRICS=0
 FORMAT=""
 KIT_ROOT_ARG=""
 KIT_ENGINE_BIN=""
@@ -104,6 +107,8 @@ while [ $# -gt 0 ]; do
 			case "$2" in *=blocking|*=advisory|*=audit|*=off) ;; *) die "--rule-severity wants <rule>=<level> with level blocking|advisory|audit|off" ;; esac
 			RULE_SEVERITY="$RULE_SEVERITY $2"; shift ;;
 		--fail-on-advisory) FAIL_ON_ADVISORY=1 ;;
+		--design-metrics) DESIGN_METRICS=1 ;;
+		--explain-metrics) EXPLAIN_METRICS=1 ;;
 		--format) [ $# -ge 2 ] || die "--format needs a value"; FORMAT=$2; shift ;;
 		--kit-root) [ $# -ge 2 ] || die "--kit-root needs a value"; KIT_ROOT_ARG=$2; shift ;;
 		--kit-engine-bin) [ $# -ge 2 ] || die "--kit-engine-bin needs a value"; KIT_ENGINE_BIN=$2; shift ;;
@@ -190,6 +195,8 @@ if [ -n "$ENGINE" ]; then
 	[ -n "$SEVERITY_CONFIG" ] && set -- "$@" --severity-config "$SEVERITY_CONFIG"
 	for _rs in $RULE_SEVERITY; do set -- "$@" --rule-severity "$_rs"; done
 	[ "$FAIL_ON_ADVISORY" = "1" ] && set -- "$@" --fail-on-advisory
+	[ "$DESIGN_METRICS" = "1" ] && set -- "$@" --design-metrics
+	[ "$EXPLAIN_METRICS" = "1" ] && set -- "$@" --explain-metrics
 	[ "$WHOLE_FILES" = "1" ] && set -- "$@" --whole-files
 	[ -n "$FORMAT" ] && set -- "$@" --format "$FORMAT"
 	[ -n "$ENGINE_PARALLEL" ] && set -- "$@" "$ENGINE_PARALLEL"
@@ -203,6 +210,9 @@ fi
 # instead of silently ignoring the requested policy.
 if [ -n "$RULE_SEVERITY" ] || [ -n "$SEVERITY_CONFIG" ]; then
 	die "--rule-severity/--severity-config require kit-engine (build bin/kit-engine or pass --kit-engine-bin); the shell fallback cannot honor policy overrides" 2
+fi
+if [ "$DESIGN_METRICS" = "1" ] || [ "$EXPLAIN_METRICS" = "1" ]; then
+	die "--design-metrics/--explain-metrics require kit-engine (build bin/kit-engine or pass --kit-engine-bin); the shell fallback cannot collect or explain design telemetry" 2
 fi
 [ "$FAIL_ON_ADVISORY" = "0" ] || log "--fail-on-advisory applies to archcheck advisory findings in the shell fallback; --rule-severity/--severity-config tiers require kit-engine"
 case "$FORMAT" in ""|text) ;; *) log "shell fallback prints text output only (requested: --format $FORMAT)" ;; esac

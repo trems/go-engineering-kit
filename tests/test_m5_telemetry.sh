@@ -35,7 +35,7 @@ fi
 # Isolated script copy without bin/ so we can test shell fallback cleanly.
 NOENG_KIT="$WORK/noeng-kit"
 mkdir -p "$NOENG_KIT/scripts" "$NOENG_KIT/profiles"
-cp "$KIT_ROOT/scripts/kit-check.sh" "$NOENG_KIT/scripts/"
+cp "$KIT_ROOT/scripts/kit-check.sh" "$KIT_ROOT/scripts/check-changes.sh" "$NOENG_KIT/scripts/"
 cp -R "$KIT_ROOT/profiles/." "$NOENG_KIT/profiles/"
 
 ISOBIN="$WORK/isobin"
@@ -245,6 +245,177 @@ fi
 assert_contains "passthrough" "passthrough:" "$(cat "$KIT_ROOT/templates/archcheck.yaml")"
 assert_contains "catalog ARCH005" "ARCH005" "$(cat "$KIT_ROOT/docs/rule-catalog.md")"
 assert_contains "catalog flag" "--design-metrics" "$(cat "$KIT_ROOT/docs/rule-catalog.md")"
+assert_contains "catalog explain" "--explain-metrics" "$(cat "$KIT_ROOT/docs/rule-catalog.md")"
+assert_contains "workflow checklist" "--design-metrics" "$(cat "$KIT_ROOT/docs/agent-workflow.md")"
+
+# --- 3b. M5.5: --explain-metrics (empty dir, no go.mod/git) + fail-closed ---
+EMPTY_DIR="$WORK/empty"
+mkdir -p "$EMPTY_DIR"
+t "--explain-metrics works in empty directory (text/json/markdown, invalid=2)"
+EXP_TXT=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics 2>"$WORK/exp1")
+RC=$?
+assert_eq "text rc" "0" "$RC"
+assert_contains "depth_ratio" "depth_ratio" "$EXP_TXT"
+assert_contains "shallow-api" "shallow-api" "$EXP_TXT"
+
+EXP_JSON=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" check-changes --explain-metrics --format json 2>"$WORK/exp2")
+RC=$?
+assert_eq "json rc" "0" "$RC"
+if ruby -rjson -e 'd=JSON.parse(STDIN.read); raise "missing keys" unless d["metrics"] && d["signals"] && d["delta_cues"]' <<EOF
+$EXP_JSON
+EOF
+then
+	ok
+else
+	fail "explain json validation failed: $EXP_JSON"
+fi
+
+EXP_MD=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics --format markdown 2>"$WORK/exp3")
+RC=$?
+assert_eq "md rc" "0" "$RC"
+assert_contains "md heading" "# " "$EXP_MD"
+
+(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics --format yaml) >"$WORK/exp4" 2>&1
+RC=$?
+assert_eq "invalid format rc" "2" "$RC"
+
+t "wrappers forward --explain-metrics and fail closed (exit 2) without kit-engine"
+OUT_EW=$(sh "$KIT_ROOT/scripts/kit-check.sh" audit --dir "$EMPTY_DIR" --explain-metrics --kit-engine-bin "$KIT_ENGINE" 2>"$WORK/ew1")
+RC=$?
+assert_eq "kit-check forward rc" "0" "$RC"
+assert_contains "kit-check explain" "depth_ratio" "$OUT_EW"
+
+OUT_EW2=$(sh "$KIT_ROOT/scripts/check-changes.sh" --dir "$EMPTY_DIR" --explain-metrics --kit-engine-bin "$KIT_ENGINE" 2>"$WORK/ew2")
+RC=$?
+assert_eq "check-changes forward rc" "0" "$RC"
+assert_contains "check-changes explain" "shallow-api" "$OUT_EW2"
+
+PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew3" 2>&1
+RC=$?
+assert_eq "kit-check no-engine rc" "2" "$RC"
+
+PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew4" 2>&1
+RC=$?
+assert_eq "check-changes no-engine rc" "2" "$RC"
+
+PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$REPO" --design-metrics >"$WORK/ew5" 2>&1
+RC=$?
+assert_eq "check-changes --design-metrics no-engine rc" "2" "$RC"
+
+# --- 3c. M5.5: check-changes --design-metrics PR delta + Trace2 read-only ---
+DREPO="$WORK/drepo"
+mkdir -p "$DREPO/internal/dep" "$DREPO/internal/core" "$DREPO/internal/gone"
+cat >"$DREPO/go.mod" <<'EOF'
+module example.com/m55delta
+
+go 1.26.0
+EOF
+cat >"$DREPO/internal/dep/dep.go" <<'EOF'
+package dep
+
+func D() int { return 1 }
+EOF
+cat >"$DREPO/internal/core/core.go" <<'EOF'
+package core
+
+func Run() int {
+	a := 1
+	b := 2
+	c := 3
+	d := 4
+	e := 5
+	return a + b + c + d + e
+}
+
+type Reader interface {
+	Read()
+}
+EOF
+cat >"$DREPO/internal/gone/gone.go" <<'EOF'
+package gone
+
+func Bye() {}
+EOF
+(
+	cd "$DREPO" &&
+	git init -q -b main &&
+	git config user.email test@example.com &&
+	git config user.name Test &&
+	git add . &&
+	git commit -q -m base
+) || { fail "failed to init drepo"; summary "m5-telemetry"; }
+
+# Touch mtime on tracked dep file so any index refresh would mutate .git/index.
+touch "$DREPO/internal/dep/dep.go"
+cat >"$DREPO/internal/core/core.go" <<'EOF'
+package core
+
+import "example.com/m55delta/internal/dep"
+
+func Run() int    { return dep.D() }
+func Extra1() int { return 1 }
+func Extra2() int { return 2 }
+
+type Reader interface {
+	Read()
+	Write()
+}
+EOF
+mkdir -p "$DREPO/internal/fresh"
+cat >"$DREPO/internal/fresh/fresh.go" <<'EOF'
+package fresh
+
+func New() int { return 1 }
+EOF
+rm -rf "$DREPO/internal/gone"
+
+t "check-changes without --design-metrics omits design_metrics_delta"
+CC_PLAIN=$("$KIT_ENGINE" check-changes --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --format json 2>"$WORK/cc0")
+RC=$?
+assert_eq "plain rc" "0" "$RC"
+assert_not_contains "omitted delta" "design_metrics_delta" "$CC_PLAIN"
+
+t "check-changes --design-metrics PR delta + Trace2 read-only .git/index"
+IDX_BEFORE=$(shasum -a 256 "$DREPO/.git/index" | awk '{print $1}')
+TRACE="$WORK/trace2.jsonl"
+CC_JSON=$(GIT_TRACE2_EVENT="$TRACE" "$KIT_ENGINE" check-changes --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --design-metrics --format json 2>"$WORK/cc1")
+RC=$?
+assert_eq "delta rc" "0" "$RC"
+IDX_AFTER=$(shasum -a 256 "$DREPO/.git/index" | awk '{print $1}')
+assert_eq "index sha256 unchanged" "$IDX_BEFORE" "$IDX_AFTER"
+if [ -f "$TRACE" ] && grep -q 'do_write_index.*true' "$TRACE"; then
+	fail "git wrote .git/index during check-changes --design-metrics"
+else
+	ok
+fi
+if ruby -rjson -e '
+	d = JSON.parse(STDIN.read)
+	dm = d.fetch("design_metrics_delta")
+	pkgs = dm.fetch("packages")
+	by = pkgs.each_with_object({}) { |p, h| h[p["package"]] = p }
+	core = by.fetch("internal/core")
+	raise "core status" unless core["status"] == "modified"
+	raise "core depth delta" unless core["delta"]["depth_ratio"] < 0
+	raise "core fan_out delta" unless core["delta"]["internal_fan_out"] == 1
+	raise "core max_iface delta" unless core["delta"]["max_interface_methods"] == 1
+	raise "core regressions" unless core.fetch("regressions", []).size >= 3
+	raise "fresh missing" unless by["internal/fresh"] && by["internal/fresh"]["status"] == "added"
+	raise "gone missing" unless by["internal/gone"] && by["internal/gone"]["status"] == "deleted"
+	raise "untouched dep leaked" if by["internal/dep"]
+' <<EOF
+$CC_JSON
+EOF
+then
+	ok
+else
+	fail "PR delta JSON validation failed: $CC_JSON"
+fi
+
+CC_TXT=$(sh "$KIT_ROOT/scripts/check-changes.sh" --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --kit-engine-bin "$KIT_ENGINE" --design-metrics --format text 2>"$WORK/cc2")
+RC=$?
+assert_eq "delta text rc" "0" "$RC"
+assert_contains "delta text heading" "Design Metrics Delta" "$CC_TXT"
+assert_contains "delta text hint" "--explain-metrics" "$CC_TXT"
 
 # --- 4. Dogfood: --design-metrics on kit/ itself ----------------------------
 t "dogfood audit --design-metrics on kit/ JSON"

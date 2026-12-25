@@ -96,10 +96,52 @@ type FunctionMetric struct {
 	Lines  int    `json:"lines"`
 }
 
+// DesignSignal is one Review Radar observation on a package or function.
+type DesignSignal struct {
+	ID      string `json:"id"`
+	Module  string `json:"module"`
+	Package string `json:"package"`
+	File    string `json:"file,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Symbol  string `json:"symbol,omitempty"`
+	Message string `json:"message"`
+}
+
+// PackageMetricsValues holds the numeric design metrics of one package
+// snapshot (before, after, or their difference).
+type PackageMetricsValues struct {
+	Files               int     `json:"files"`
+	ImplLOC             int     `json:"impl_loc"`
+	ExportedSymbols     int     `json:"exported_symbols"`
+	DepthRatio          float64 `json:"depth_ratio"`
+	InternalFanIn       int     `json:"internal_fan_in"`
+	InternalFanOut      int     `json:"internal_fan_out"`
+	MaxInterfaceMethods int     `json:"max_interface_methods"`
+}
+
+// PackageMetricsDelta compares one package's design metrics before and after
+// a PR; Status is added, deleted, or modified.
+type PackageMetricsDelta struct {
+	Package     string               `json:"package"`
+	Module      string               `json:"module"`
+	Status      string               `json:"status"`
+	Before      PackageMetricsValues `json:"before"`
+	After       PackageMetricsValues `json:"after"`
+	Delta       PackageMetricsValues `json:"delta"`
+	Regressions []string             `json:"regressions,omitempty"`
+}
+
+// DesignMetricsDelta is the optional --design-metrics PR diff delta block.
+type DesignMetricsDelta struct {
+	Packages []PackageMetricsDelta `json:"packages"`
+	Signals  []DesignSignal        `json:"signals,omitempty"`
+}
+
 // DesignMetrics is the optional --design-metrics telemetry block.
 type DesignMetrics struct {
 	Packages     []PackageMetrics `json:"packages"`
 	TopFunctions []FunctionMetric `json:"top_functions"`
+	Signals      []DesignSignal   `json:"signals,omitempty"`
 }
 
 // Report is the JSON output schema shared by all commands.
@@ -118,6 +160,8 @@ type Report struct {
 	Notes      []string            `json:"notes,omitempty"`
 
 	DesignMetrics *DesignMetrics `json:"design_metrics,omitempty"`
+
+	DesignMetricsDelta *DesignMetricsDelta `json:"design_metrics_delta,omitempty"`
 }
 
 // NewReport builds a report with non-nil collections and computed summary.
@@ -297,6 +341,11 @@ func RenderText(r *Report) string {
 	}
 	if r.DesignMetrics != nil {
 		writeDesignMetricsText(&b, r.DesignMetrics)
+		writeReviewRadarText(&b, r.DesignMetrics.Signals)
+	}
+	if r.DesignMetricsDelta != nil {
+		writeDesignMetricsDeltaText(&b, r.DesignMetricsDelta)
+		writeReviewRadarText(&b, r.DesignMetricsDelta.Signals)
 	}
 	if r.Command == "audit" {
 		fmt.Fprintf(&b, "audit summary: golangci-lint=%d archcheck=%d blocking=%d advisory=%d audit=%d\n",
@@ -323,6 +372,38 @@ func writeDesignMetricsText(b *strings.Builder, dm *DesignMetrics) {
 	}
 }
 
+// writeReviewRadarText renders the Review Radar signals (when present) plus
+// the SSOT --explain-metrics hint.
+func writeReviewRadarText(b *strings.Builder, signals []DesignSignal) {
+	if len(signals) > 0 {
+		fmt.Fprintln(b, "Review Radar:")
+		for _, s := range signals {
+			fmt.Fprintf(b, "  [%s] %s: %s\n", s.ID, s.Package, s.Message)
+		}
+	}
+	fmt.Fprintln(b, "Run with --explain-metrics for metric definitions and thresholds.")
+}
+
+// writeDesignMetricsDeltaText renders the per-package PR diff delta block.
+func writeDesignMetricsDeltaText(b *strings.Builder, d *DesignMetricsDelta) {
+	fmt.Fprintln(b, "Design Metrics Delta:")
+	for _, p := range d.Packages {
+		fmt.Fprintf(b, "  %s (module %s): %s\n", p.Package, p.Module, p.Status)
+		fmt.Fprintf(b, "    before: files=%d impl_loc=%d exported=%d depth_ratio=%.1f fan_in=%d fan_out=%d max_iface_methods=%d\n",
+			p.Before.Files, p.Before.ImplLOC, p.Before.ExportedSymbols, p.Before.DepthRatio,
+			p.Before.InternalFanIn, p.Before.InternalFanOut, p.Before.MaxInterfaceMethods)
+		fmt.Fprintf(b, "    after:  files=%d impl_loc=%d exported=%d depth_ratio=%.1f fan_in=%d fan_out=%d max_iface_methods=%d\n",
+			p.After.Files, p.After.ImplLOC, p.After.ExportedSymbols, p.After.DepthRatio,
+			p.After.InternalFanIn, p.After.InternalFanOut, p.After.MaxInterfaceMethods)
+		fmt.Fprintf(b, "    delta:  files=%+d impl_loc=%+d exported=%+d depth_ratio=%+.1f fan_in=%+d fan_out=%+d max_iface_methods=%+d\n",
+			p.Delta.Files, p.Delta.ImplLOC, p.Delta.ExportedSymbols, p.Delta.DepthRatio,
+			p.Delta.InternalFanIn, p.Delta.InternalFanOut, p.Delta.MaxInterfaceMethods)
+		for _, reg := range p.Regressions {
+			fmt.Fprintf(b, "    regression: %s\n", reg)
+		}
+	}
+}
+
 // writeDesignMetricsMarkdown renders the design telemetry tables.
 func writeDesignMetricsMarkdown(b *strings.Builder, dm *DesignMetrics) {
 	b.WriteString("## Design Metrics\n\n")
@@ -336,6 +417,49 @@ func writeDesignMetricsMarkdown(b *strings.Builder, dm *DesignMetrics) {
 	b.WriteString("\n**Top Functions**\n\n| Location | Name | Lines |\n|---|---|---:|\n")
 	for _, fn := range dm.TopFunctions {
 		fmt.Fprintf(b, "| `%s:%d` | `%s` | %d |\n", mdEscape(fn.File), fn.Line, mdEscape(fn.Name), fn.Lines)
+	}
+	b.WriteByte('\n')
+}
+
+// writeReviewRadarMarkdown renders the Review Radar signals (when present)
+// plus the SSOT --explain-metrics hint.
+func writeReviewRadarMarkdown(b *strings.Builder, signals []DesignSignal) {
+	if len(signals) > 0 {
+		b.WriteString("## Review Radar\n\n")
+		for _, s := range signals {
+			fmt.Fprintf(b, "- `%s` (%s): %s\n", mdEscape(s.ID), mdEscape(s.Package), mdEscape(s.Message))
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("Run with `--explain-metrics` for metric definitions and thresholds.\n\n")
+}
+
+// writeDesignMetricsDeltaMarkdown renders the per-package PR diff delta table.
+func writeDesignMetricsDeltaMarkdown(b *strings.Builder, d *DesignMetricsDelta) {
+	b.WriteString("## Design Metrics Delta\n\n")
+	b.WriteString("| Package | Module | Status | Impl LOC | Exported | Depth Ratio | Fan In | Fan Out | Max Iface |\n")
+	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|\n")
+	for _, p := range d.Packages {
+		fmt.Fprintf(b, "| `%s` | `%s` | %s | %d → %d (%+d) | %d → %d (%+d) | %.1f → %.1f (%+.1f) | %d → %d (%+d) | %d → %d (%+d) | %d → %d (%+d) |\n",
+			mdEscape(p.Package), mdEscape(p.Module), mdEscape(p.Status),
+			p.Before.ImplLOC, p.After.ImplLOC, p.Delta.ImplLOC,
+			p.Before.ExportedSymbols, p.After.ExportedSymbols, p.Delta.ExportedSymbols,
+			p.Before.DepthRatio, p.After.DepthRatio, p.Delta.DepthRatio,
+			p.Before.InternalFanIn, p.After.InternalFanIn, p.Delta.InternalFanIn,
+			p.Before.InternalFanOut, p.After.InternalFanOut, p.Delta.InternalFanOut,
+			p.Before.MaxInterfaceMethods, p.After.MaxInterfaceMethods, p.Delta.MaxInterfaceMethods)
+	}
+	var regs []string
+	for _, p := range d.Packages {
+		for _, reg := range p.Regressions {
+			regs = append(regs, fmt.Sprintf("- `%s`: %s", mdEscape(p.Package), mdEscape(reg)))
+		}
+	}
+	if len(regs) > 0 {
+		b.WriteString("\n**Regressions**\n\n")
+		for _, reg := range regs {
+			b.WriteString(reg + "\n")
+		}
 	}
 	b.WriteByte('\n')
 }
@@ -383,12 +507,19 @@ func RenderMarkdown(r *Report) string {
 		r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
 	if len(r.Findings) == 0 {
 		b.WriteString("No findings.\n")
-		if r.DesignMetrics == nil {
+		if r.DesignMetrics == nil && r.DesignMetricsDelta == nil {
 			return b.String()
 		}
+		// Keep a blank line between "No findings." and the next section.
+		b.WriteByte('\n')
 	}
 	if r.DesignMetrics != nil {
 		writeDesignMetricsMarkdown(&b, r.DesignMetrics)
+		writeReviewRadarMarkdown(&b, r.DesignMetrics.Signals)
+	}
+	if r.DesignMetricsDelta != nil {
+		writeDesignMetricsDeltaMarkdown(&b, r.DesignMetricsDelta)
+		writeReviewRadarMarkdown(&b, r.DesignMetricsDelta.Signals)
 	}
 	sections := []struct {
 		sev   string

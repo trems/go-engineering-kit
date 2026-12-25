@@ -178,26 +178,29 @@ finding.
 | `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
 | `[ARCH005]` | `passthrough` (experimental) | Single-statement function/method forwarding all parameters verbatim in order to a non-builtin, non-type-conversion callee; or 0-arg method forwarding to a same-named method on a receiver field (`r.dep.Foo()`), excluding Go protocol methods (`Close`, `String`, `Error`, `Unwrap`, `GoString`, `MarshalJSON`, `UnmarshalJSON`, `MarshalText`, `UnmarshalText`) | Remove shallow forwarding layers or pull real decisions (validation, normalization, retries, defaults) into the callee. Use `allow_in_paths` / `ignore_funcs` for intentional facade/adapter packages. | Disabled (`off`) when `passthrough:` is omitted from `archcheck.yaml`. Defaults to `audit` (non-blocking) when `enabled: true` without explicit `severity`; promote with `severity: advisory\|blocking` or `--rule-severity ARCH005=blocking`. 0-arg top-level helpers and field getters are never flagged. |
 
-## Informational Design Telemetry (`--design-metrics`)
+## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
-`kit-engine audit --design-metrics` (also forwarded by `scripts/kit-check.sh
-audit --design-metrics`; fails closed with exit `2` when `kit-engine` is
-unavailable) attaches optional, **informational-only** structural telemetry
-for every non-generated, non-test Go package in the selected modules (honoring
-build tags):
+`kit-engine` provides opt-in, **informational-only** structural telemetry
+and a built-in Review Radar:
 
-- Per package (`design_metrics.packages`): `files`, `impl_loc` (non-empty,
-  non-comment code lines), `exported_symbols`, `depth_ratio`
-  (`impl_loc / max(exported_symbols, 1)` rounded to 1 decimal),
-  `internal_fan_in`, `internal_fan_out` (deduplicated intra-module imports),
-  and `max_interface_methods` (explicit method specs).
-- Across selected modules (`design_metrics.top_functions`): the 5 longest
-  non-test, non-generated functions (`module`, `file`, `line`, `name`,
-  `lines`).
+- `kit-engine audit --design-metrics` (and `scripts/kit-check.sh audit
+  --design-metrics`): full-module package metrics, top functions, and Review
+  Radar `signals`.
+- `kit-engine check-changes --design-metrics` (and
+  `scripts/check-changes.sh --design-metrics` / `scripts/kit-check.sh
+  check-changes --design-metrics`): read-only PR diff delta
+  (`design_metrics_delta`) computed in-memory from merge-base for touched
+  packages only (`added`/`modified`/`deleted` + regression cues and signals).
+- `kit-engine audit --explain-metrics` (or `check-changes --explain-metrics`,
+  with `--format text|json|markdown`): prints every metric definition,
+  formula, threshold, legitimate exception, and anti-gaming note straight
+  from the Go SSOT (`kit/internal/metrics/spec.go`) and exits `0` without
+  needing a Go module or git repo.
 
-`design_metrics` is omitted from JSON/text/markdown output unless
-`--design-metrics` is passed, and it **never** affects `DecideExit` or exit
-codes. Treat it as a human-review radar, not a pass/fail gate.
+All three flags fail closed with exit `2` in shell wrappers when `kit-engine`
+is unavailable. `design_metrics` and `design_metrics_delta` are omitted when
+`--design-metrics` is not passed, and they **never** affect `DecideExit` or
+exit codes. Treat them as a human-review radar, not a pass/fail gate.
 
 ## Rule Lifecycle Audit: Retained, Modified, and Rejected
 

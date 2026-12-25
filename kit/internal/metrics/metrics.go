@@ -4,6 +4,7 @@
 package metrics
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -12,6 +13,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,7 +34,32 @@ type pkgAccum struct {
 	maxIface int
 	imports  map[string]bool
 	fns      []report.FunctionMetric
+	fanIn    int
 	fanOut   int
+}
+
+// fileCounters is one parsed file's contribution to a package accumulator.
+type fileCounters struct {
+	files    int
+	implLOC  int
+	exported int
+	maxIface int
+	imports  map[string]bool
+	fns      []report.FunctionMetric
+}
+
+// fold merges one file's counters into the package accumulator.
+func (a *pkgAccum) fold(fc *fileCounters) {
+	a.files += fc.files
+	a.implLOC += fc.implLOC
+	a.exported += fc.exported
+	if fc.maxIface > a.maxIface {
+		a.maxIface = fc.maxIface
+	}
+	for imp := range fc.imports {
+		a.imports[imp] = true
+	}
+	a.fns = append(a.fns, fc.fns...)
 }
 
 // Collect walks every selected module and computes design metrics. On
@@ -53,6 +80,7 @@ func Collect(mods []modules.Module, tags []string) (*report.DesignMetrics, error
 		top = append(top, fns...)
 	}
 	sortPackages(dm.Packages)
+	dm.Signals = evaluateSignals(dm.Packages, top)
 	dm.TopFunctions = topFunctions(top)
 	return dm, nil
 }
@@ -119,51 +147,69 @@ func collectDir(bctx *build.Context, m modules.Module, fset *token.FileSet, dir,
 		if readErr != nil {
 			return readErr
 		}
-		f, parseErr := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+		fileRel, relErr := filepath.Rel(m.AbsDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		file := filepath.ToSlash(fileRel)
+		if m.RelDir != "." {
+			file = m.RelDir + "/" + file
+		}
+		fc, counted, parseErr := parseGoSource(fset, path, file, m.RelDir, src)
 		if parseErr != nil {
 			return parseErr
 		}
-		if ast.IsGenerated(f) {
+		if !counted {
 			continue
 		}
 		if a == nil {
 			a = &pkgAccum{relDir: relDir, imports: map[string]bool{}}
 			acc[relDir] = a
 		}
-		a.files++
-		a.implLOC += implLOC(src)
-		a.exported += exportedSymbols(f)
-		if im := maxInterfaceMethods(f); im > a.maxIface {
-			a.maxIface = im
-		}
-		collectImports(f, a)
-		collectFuncs(f, fset, m, path, a)
+		a.fold(fc)
 	}
 	return nil
 }
 
+// parseGoSource parses one in-memory non-test .go file and returns its
+// counters; counted is false for generated files, which contribute nothing.
+// It is the single source of truth for AST/LOC/fan inputs shared by the
+// on-disk Collect walk and the in-memory CollectDelta baseline read.
+func parseGoSource(fset *token.FileSet, filename, file, module string, src []byte) (*fileCounters, bool, error) {
+	f, err := parser.ParseFile(fset, filename, src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, false, err
+	}
+	if ast.IsGenerated(f) {
+		return nil, false, nil
+	}
+	fc := &fileCounters{
+		files:    1,
+		implLOC:  implLOC(src),
+		exported: exportedSymbols(f),
+		maxIface: maxInterfaceMethods(f),
+		imports:  map[string]bool{},
+	}
+	collectImports(f, fc)
+	collectFuncs(f, fset, file, module, fc)
+	return fc, true, nil
+}
+
 // collectImports records the file's import paths for fan-in/out resolution.
-func collectImports(f *ast.File, a *pkgAccum) {
+func collectImports(f *ast.File, fc *fileCounters) {
 	for _, imp := range f.Imports {
 		v := imp.Path.Value
 		// Import path literals are always quoted strings.
 		if len(v) >= 2 {
-			a.imports[v[1:len(v)-1]] = true
+			fc.imports[v[1:len(v)-1]] = true
 		}
 	}
 }
 
 // collectFuncs appends every non-test, non-generated function body of the
-// file as a candidate top function.
-func collectFuncs(f *ast.File, fset *token.FileSet, m modules.Module, path string, a *pkgAccum) {
-	fileRel, err := filepath.Rel(m.AbsDir, path)
-	if err != nil {
-		return
-	}
-	file := filepath.ToSlash(fileRel)
-	if m.RelDir != "." {
-		file = m.RelDir + "/" + file
-	}
+// file as a candidate top function. file is the display path: slash-separated
+// and prefixed with the module's RelDir when it is not the module root.
+func collectFuncs(f *ast.File, fset *token.FileSet, file, module string, fc *fileCounters) {
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -171,8 +217,8 @@ func collectFuncs(f *ast.File, fset *token.FileSet, m modules.Module, path strin
 		}
 		start := fset.Position(fn.Pos()).Line
 		end := fset.Position(fn.End()).Line
-		a.fns = append(a.fns, report.FunctionMetric{
-			Module: m.RelDir,
+		fc.fns = append(fc.fns, report.FunctionMetric{
+			Module: module,
 			File:   file,
 			Line:   start,
 			Name:   funcName(fn),
@@ -327,24 +373,15 @@ func implLOC(src []byte) int {
 }
 
 // finalize resolves intra-module fan-in/fan-out and assembles the module's
-// sorted package metrics and function candidates.
+// package metrics and function candidates (unsorted; Collect sorts).
 func finalize(m modules.Module, acc map[string]*pkgAccum) ([]report.PackageMetrics, []report.FunctionMetric) {
 	paths := make(map[string]bool, len(acc))
 	for rel := range acc {
-		paths[pkgImportPath(m, rel)] = true
+		paths[pkgImportPath(m.ModulePath, rel)] = true
 	}
-	fanIn := make(map[string]int, len(acc))
+	resolveFan(m.ModulePath, acc, paths)
 	var fns []report.FunctionMetric
 	for _, a := range acc {
-		own := pkgImportPath(m, a.relDir)
-		for imp := range a.imports {
-			// Only unique imports of packages inside this same module count.
-			if imp == own || !paths[imp] {
-				continue
-			}
-			fanIn[imp]++
-			a.fanOut++
-		}
 		fns = append(fns, a.fns...)
 	}
 	pkgs := make([]report.PackageMetrics, 0, len(acc))
@@ -356,7 +393,7 @@ func finalize(m modules.Module, acc map[string]*pkgAccum) ([]report.PackageMetri
 			ImplLOC:             a.implLOC,
 			ExportedSymbols:     a.exported,
 			DepthRatio:          depthRatio(a.implLOC, a.exported),
-			InternalFanIn:       fanIn[pkgImportPath(m, a.relDir)],
+			InternalFanIn:       a.fanIn,
 			InternalFanOut:      a.fanOut,
 			MaxInterfaceMethods: a.maxIface,
 		})
@@ -364,13 +401,35 @@ func finalize(m modules.Module, acc map[string]*pkgAccum) ([]report.PackageMetri
 	return pkgs, fns
 }
 
+// resolveFan counts intra-module fan-in/fan-out across acc: fan-out is a
+// package's unique imports of sibling packages present in allPaths, fan-in
+// the reverse. allPaths must cover every folded package in acc so both
+// directions are exact.
+func resolveFan(modulePath string, acc map[string]*pkgAccum, allPaths map[string]bool) {
+	fanIn := make(map[string]int, len(acc))
+	for _, a := range acc {
+		own := pkgImportPath(modulePath, a.relDir)
+		for imp := range a.imports {
+			// Only unique imports of packages inside this same module count.
+			if imp == own || !allPaths[imp] {
+				continue
+			}
+			fanIn[imp]++
+			a.fanOut++
+		}
+	}
+	for _, a := range acc {
+		a.fanIn = fanIn[pkgImportPath(modulePath, a.relDir)]
+	}
+}
+
 // pkgImportPath maps a package's module-relative directory to its import
 // path within the module.
-func pkgImportPath(m modules.Module, relDir string) string {
+func pkgImportPath(modulePath, relDir string) string {
 	if relDir == "." {
-		return m.ModulePath
+		return modulePath
 	}
-	return m.ModulePath + "/" + relDir
+	return modulePath + "/" + relDir
 }
 
 // depthRatio is impl LOC per exported symbol, rounded to one decimal.
@@ -416,4 +475,86 @@ func topFunctions(fns []report.FunctionMetric) []report.FunctionMetric {
 		out = out[:topFunctionsKept]
 	}
 	return out
+}
+
+// evaluateSignals evaluates the Review Radar signals over per-package
+// metrics (from spec.go's SSOT thresholds) and ALL function candidates. It
+// returns nil when nothing fires.
+func evaluateSignals(pkgs []report.PackageMetrics, fns []report.FunctionMetric) []report.DesignSignal {
+	var out []report.DesignSignal
+	for _, p := range pkgs {
+		if p.ExportedSymbols >= ShallowAPIMinExported && p.DepthRatio < ShallowAPIMaxDepth {
+			out = append(out, report.DesignSignal{
+				ID: "shallow-api", Module: p.Module, Package: p.Package,
+				Message: fmt.Sprintf("inspect shallow API: %d exported symbols at depth_ratio %.1f (< %.1f) (legitimate for deliberately flat utility packages)",
+					p.ExportedSymbols, p.DepthRatio, ShallowAPIMaxDepth),
+			})
+		}
+		if p.MaxInterfaceMethods >= WideInterfaceMinMethods {
+			out = append(out, report.DesignSignal{
+				ID: "wide-interface", Module: p.Module, Package: p.Package,
+				Message: fmt.Sprintf("inspect wide interface: %d explicit methods (>= %d) (legitimate for stdlib-style broad interfaces like io.ReadWriteCloser)",
+					p.MaxInterfaceMethods, WideInterfaceMinMethods),
+			})
+		}
+		if p.InternalFanOut >= HighFanOutMin {
+			out = append(out, report.DesignSignal{
+				ID: "high-fan-out", Module: p.Module, Package: p.Package,
+				Message: fmt.Sprintf("inspect high fan-out: %d internal package imports (>= %d) (legitimate for orchestrators and wiring code)",
+					p.InternalFanOut, HighFanOutMin),
+			})
+		}
+	}
+	for _, fn := range fns {
+		if fn.Lines < LongFunctionMinLines {
+			continue
+		}
+		out = append(out, report.DesignSignal{
+			ID: "long-function", Module: fn.Module, Package: packageFromFile(fn.Module, fn.File),
+			File: fn.File, Line: fn.Line, Symbol: fn.Name,
+			Message: fmt.Sprintf("inspect long function: %s at %s:%d is %d lines (>= %d) (legitimate for table-driven or declarative code)",
+				fn.Name, fn.File, fn.Line, fn.Lines, LongFunctionMinLines),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sortSignals(out)
+	return out
+}
+
+// packageFromFile derives the module-relative package dir from a function's
+// display file path ("internal/a/x.go" -> "internal/a", "a.go" -> ".").
+func packageFromFile(module, file string) string {
+	dir := path.Dir(file)
+	if dir == module {
+		return "."
+	}
+	return strings.TrimPrefix(dir, module+"/")
+}
+
+// sortSignals orders signals deterministically.
+func sortSignals(sigs []report.DesignSignal) {
+	sort.Slice(sigs, func(i, j int) bool {
+		a, b := sigs[i], sigs[j]
+		if a.ID != b.ID {
+			return a.ID < b.ID
+		}
+		if a.Module != b.Module {
+			return a.Module < b.Module
+		}
+		if a.Package != b.Package {
+			return a.Package < b.Package
+		}
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		return a.Message < b.Message
+	})
 }

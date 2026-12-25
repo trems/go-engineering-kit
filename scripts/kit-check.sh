@@ -40,7 +40,8 @@
 #   --rule-severity <r>=<lvl> per-rule severity override, repeatable
 #                             (blocking | advisory | audit | off)
 #   --fail-on-advisory        fail when advisory findings exist
-#   --design-metrics          audit: include informational design telemetry (kit-engine only)
+#   --design-metrics          audit/check-changes: include informational design telemetry (kit-engine only)
+#   --explain-metrics         audit/check-changes: print metric definitions/thresholds and exit 0 (kit-engine only)
 #   --format <text|json|markdown>  report format (kit-engine output)
 #   --kit-root <path>         kit root for profiles/binaries (default: this
 #                             script's kit checkout)
@@ -70,7 +71,7 @@ KIT_ROOT=$(CDPATH= cd -P -- "$SCRIPT_DIR/.." && pwd)
 die() { printf 'kit-check: %s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf 'kit-check: %s\n' "$1" >&2; }
 
-usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; }
 
 DIR=.
 PROFILE=standard
@@ -88,6 +89,7 @@ SEVERITY_CONFIG=""
 RULE_SEVERITY=""
 FAIL_ON_ADVISORY=0
 DESIGN_METRICS=0
+EXPLAIN_METRICS=0
 FORMAT=""
 KIT_ROOT_ARG=""
 KIT_ENGINE_BIN=""
@@ -116,6 +118,7 @@ while [ $# -gt 0 ]; do
 			RULE_SEVERITY="$RULE_SEVERITY $2"; shift ;;
 		--fail-on-advisory) FAIL_ON_ADVISORY=1 ;;
 		--design-metrics) DESIGN_METRICS=1 ;;
+		--explain-metrics) EXPLAIN_METRICS=1 ;;
 		--format) [ $# -ge 2 ] || die "--format needs a value"; FORMAT=$2; shift ;;
 		--kit-root) [ $# -ge 2 ] || die "--kit-root needs a value"; KIT_ROOT_ARG=$2; shift ;;
 		--kit-engine-bin) [ $# -ge 2 ] || die "--kit-engine-bin needs a value"; KIT_ENGINE_BIN=$2; shift ;;
@@ -134,7 +137,9 @@ esac
 case "$MULTI_MODULE" in ""|auto|on|off) ;; *) die "--multi-module wants auto|on|off" ;; esac
 case "$FORMAT" in ""|text|json|markdown) ;; *) die "--format wants text|json|markdown" ;; esac
 
-command -v go >/dev/null 2>&1 || die "go not found in PATH"
+if [ "$EXPLAIN_METRICS" != "1" ]; then
+	command -v go >/dev/null 2>&1 || die "go not found in PATH"
+fi
 
 # Canonicalize everything while the caller's cwd is still current, so
 # relative --dir/--config/--archcheck-* paths resolve against the
@@ -232,11 +237,11 @@ if [ -z "$ENGINE" ] && { [ -n "$RULE_SEVERITY" ] || [ -n "$SEVERITY_CONFIG" ]; }
 	esac
 fi
 
-# --design-metrics is a kit-engine audit feature: fail closed without engine.
-if [ "$DESIGN_METRICS" = "1" ] && [ -z "$ENGINE" ]; then
+# --design-metrics / --explain-metrics are kit-engine features: fail closed without engine.
+if [ -z "$ENGINE" ] && { [ "$DESIGN_METRICS" = "1" ] || [ "$EXPLAIN_METRICS" = "1" ]; }; then
 	case "$SUB" in
-		audit)
-			die "--design-metrics requires kit-engine (build bin/kit-engine or pass --kit-engine-bin); the shell fallback cannot collect design telemetry" 2
+		audit|check-changes)
+			die "--design-metrics/--explain-metrics require kit-engine (build bin/kit-engine or pass --kit-engine-bin); the shell fallback cannot collect or explain design telemetry" 2
 			;;
 	esac
 fi
@@ -271,6 +276,8 @@ case "$SUB" in
 					[ -n "$ARCHCHECK_BIN" ] && set -- "$@" --archcheck-bin "$ARCHCHECK_BIN"
 					[ -n "$ENGINE_PARALLEL" ] && set -- "$@" "$ENGINE_PARALLEL"
 					[ "$FAIL_ON_ADVISORY" = "1" ] && set -- "$@" --fail-on-advisory
+					[ "$DESIGN_METRICS" = "1" ] && set -- "$@" --design-metrics
+					[ "$EXPLAIN_METRICS" = "1" ] && set -- "$@" --explain-metrics
 					[ "$WHOLE_FILES" = "1" ] && set -- "$@" --whole-files
 					[ -n "$BASE" ] && set -- "$@" --base "$BASE"
 					;;
@@ -283,6 +290,7 @@ case "$SUB" in
 					[ "$REPORT_ONLY" = "1" ] && set -- "$@" --report-only
 					[ "$FAIL_ON_ADVISORY" = "1" ] && set -- "$@" --fail-on-advisory
 					[ "$DESIGN_METRICS" = "1" ] && set -- "$@" --design-metrics
+					[ "$EXPLAIN_METRICS" = "1" ] && set -- "$@" --explain-metrics
 					;;
 				check-architecture)
 					[ -n "$ARCHCHECK_CONFIG" ] && set -- "$@" --archcheck-config "$ARCHCHECK_CONFIG"

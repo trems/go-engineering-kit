@@ -227,6 +227,10 @@ be a human or a different model family from the author, with fresh context.
 - [ ] Interfaces are narrow and consumer-side; no bloated producer
       interfaces, no boolean flag parameters emulating two behaviors?
 - [ ] Comments explain why and invariants, rather than repeating the code?
+- [ ] Optional telemetry reviewed? Run `kit-engine check-changes
+      --design-metrics` (or `audit --design-metrics`) to spot depth drops,
+      fan-out spikes, wide interfaces, or long functions; run
+      `--explain-metrics` for SSOT definitions and legitimate exceptions.
 
 **Public contracts and domain invariants**
 
