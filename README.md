@@ -206,12 +206,12 @@ gek upgrade --profile <minimal|standard|strict> [--target <dir>] [--dry-run] [--
 Offline only (embedded assets, no network updater). Reuses the `gek init`
 planner: atomic symlink-ancestor preflight, `.gitignore` warnings,
 alternate-config shadowing, `O_EXCL` writes. The default and `--dry-run` print
-accurate `git diff --no-index` unified diffs (bounded at 64 KiB) and write
-nothing; `--dry-run --apply` fails closed (exit `2`). `--apply` computes every
-diff first (zero writes on a diff error), stages conflicts as `*.kit-new`,
-never overwrites existing local edits or edited `*.kit-new` (exit `1` when
-preserved), and prints an exact rollback hint listing only the paths newly
-created or written by that run.
+accurate `git diff --no-index` unified diffs (each diff bounded at 64 KiB) and
+write nothing; `--dry-run --apply` fails closed (exit `2`). `--apply` computes
+every diff first (zero writes on a diff error), stages conflicts as
+`*.kit-new`, never overwrites existing local edits or edited `*.kit-new`
+(exit `1` when preserved), and on a completed run prints an exact rollback
+hint listing only the paths newly created or written by that run.
 
 ### Reproducible local release artifacts
 

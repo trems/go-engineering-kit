@@ -112,9 +112,9 @@ type aliases and generics; the config schema is in
 ### Rule explanations and version (`gek explain`, `archcheck -version`)
 
 ```sh
-gek explain --list                      # all rule IDs and names
-gek explain ARCH002 [--format text|json|markdown]
-archcheck -version                      # standalone single argument only
+gek explain --list                                  # all rule IDs and names
+gek explain [--format text|json|markdown] <RULE_ID>  # CLI also accepts a trailing --format
+archcheck -version                                  # standalone single argument only
 ```
 
 `gek explain` gives an offline explanation of each rule: reason, a bad

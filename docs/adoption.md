@@ -221,10 +221,10 @@ git -C "$target" diff
 ```
 
 `--apply` never overwrites existing local edits or edited `*.kit-new` files
-(exit `1` when preserved) and prints an exact rollback hint listing only the
-paths it created or wrote in that run — existing and preserved files are never
-advised for deletion. Inspect new files separately because `git diff` omits
-untracked files. Merge `*.kit-new` conflicts manually, rerun `gek doctor`
+(exit `1` when preserved) and on a completed run prints an exact rollback hint
+listing only the paths it created or wrote in that run — existing and
+preserved files are never advised for deletion. Inspect new files separately
+because `git diff` omits untracked files. Merge `*.kit-new` conflicts manually, rerun `gek doctor`
 and `gek verify`, and update `.go-kit-version` in the same change.
 `gek gate-integrity` flags edits to `.go-kit-version` and gate files so
 reviewers check actual tool revisions. The equivalent older flow

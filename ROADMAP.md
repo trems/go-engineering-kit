@@ -91,12 +91,13 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
    [--dry-run] [--apply]`** — offline (embedded assets, no network updater);
    reuses the `gek init` planner (atomic symlink-ancestor preflight,
    `.gitignore` warnings, alternate-config shadowing). Dry-run prints accurate
-   `git diff --no-index` unified diffs (bounded 64 KiB) without writing;
-   `--apply` stages conflicts as `*.kit-new`, never overwrites existing local
-   edits or edited `*.kit-new` (exit `1` when preserved), and prints an exact
-   rollback hint listing only newly written paths. `--dry-run --apply` fails
-   closed (exit `2`).
-4. **`gek explain [--list | <RULE_ID>] [--format text|json|markdown]`** —
+   `git diff --no-index` unified diffs (each diff bounded at 64 KiB) without
+   writing; `--apply` stages conflicts as `*.kit-new`, never overwrites
+   existing local edits or edited `*.kit-new` (exit `1` when preserved), and
+   on a completed run prints an exact rollback hint listing only newly written
+   paths. `--dry-run --apply` fails closed (exit `2`).
+4. **`gek explain [--format text|json|markdown] <RULE_ID>`** (also
+   `gek explain --list`; the CLI additionally accepts a trailing `--format`) —
    offline explanations for ARCH001–ARCH005: reason, bad/good example, fix,
    verified `archcheck.yaml` config keys (ARCH005 experimental, disabled by
    default). Unknown rule exits `2`.
