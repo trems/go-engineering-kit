@@ -259,10 +259,11 @@ func TestFilterActiveChangesMoveDeletedNestedToRoot(t *testing.T) {
 		discoveredMods: []modules.Module{rootMod},
 		mods:           []modules.Module{rootMod},
 	}
-	gotAuto, err := auto.filterActiveChanges(t.Context(), base, changes)
+	baselineMods, err := metrics.BaselineModules(t.Context(), root, base, root)
 	if err != nil {
-		t.Fatalf("filter auto: %v", err)
+		t.Fatalf("BaselineModules: %v", err)
 	}
+	gotAuto := auto.filterActiveChanges(baselineMods, changes)
 	fc, ok := gotAuto.Files["foo.go"]
 	if !ok || !fc.IsRenamed || fc.OldPath != "a/foo.go" {
 		t.Errorf("auto deleted nested move must keep original source owner: %+v", gotAuto.Files)
@@ -274,10 +275,7 @@ func TestFilterActiveChangesMoveDeletedNestedToRoot(t *testing.T) {
 		discoveredMods: []modules.Module{rootMod},
 		mods:           []modules.Module{rootMod},
 	}
-	gotOff, err := off.filterActiveChanges(t.Context(), base, changes)
-	if err != nil {
-		t.Fatalf("filter off: %v", err)
-	}
+	gotOff := off.filterActiveChanges(baselineMods, changes)
 	offFC, ok := gotOff.Files["foo.go"]
 	if !ok || offFC.IsRenamed || offFC.OldPath != "" {
 		t.Errorf("off rename-in must strip inactive source half: %+v", gotOff.Files)
@@ -314,10 +312,11 @@ func TestFilterActiveChangesDeletedNestedModuleOwnership(t *testing.T) {
 		discoveredMods: []modules.Module{rootMod},
 		mods:           []modules.Module{rootMod},
 	}
-	got, err := auto.filterActiveChanges(t.Context(), base, changes)
+	baselineMods, err := metrics.BaselineModules(t.Context(), root, base, root)
 	if err != nil {
-		t.Fatalf("filter auto: %v", err)
+		t.Fatalf("BaselineModules: %v", err)
 	}
+	got := auto.filterActiveChanges(baselineMods, changes)
 	if fc, ok := got.Files["sub/x.go"]; !ok || !fc.IsDeleted {
 		t.Errorf("deleted nested module file must stay for baseline attribution: %+v", got.Files)
 	}
@@ -328,10 +327,7 @@ func TestFilterActiveChangesDeletedNestedModuleOwnership(t *testing.T) {
 		discoveredMods: []modules.Module{rootMod},
 		mods:           []modules.Module{rootMod},
 	}
-	gotOff, err := off.filterActiveChanges(t.Context(), base, changes)
-	if err != nil {
-		t.Fatalf("filter off: %v", err)
-	}
+	gotOff := off.filterActiveChanges(baselineMods, changes)
 	if _, leaked := gotOff.Files["sub/x.go"]; leaked {
 		t.Errorf("inactive deleted nested module must be dropped under --multi-module off: %+v", gotOff.Files)
 	}

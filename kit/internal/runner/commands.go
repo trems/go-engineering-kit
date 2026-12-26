@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -266,11 +265,7 @@ type toolStats struct {
 // active/inactive boundary are split: the inactive half is dropped, the active
 // half is kept (a rename-in loses its OldPath; a rename-out becomes a synthetic
 // deletion).
-func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, changes *diff.Set) (*diff.Set, error) {
-	baseline, err := metrics.BaselineModules(ctx, p.gitRoot, mergeBase, p.root)
-	if err != nil {
-		return nil, err
-	}
+func (p *prepared) filterActiveChanges(baseline []modules.Module, changes *diff.Set) *diff.Set {
 	active := make(map[string]bool, len(p.mods)+len(baseline))
 	for _, m := range p.mods {
 		active[modules.EvalSymlinks(m.AbsDir)] = true
@@ -282,6 +277,10 @@ func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, ch
 	}
 	absOf := func(rel string) string {
 		return filepath.Join(p.gitRoot, filepath.FromSlash(rel))
+	}
+	inScope := func(rel string) bool {
+		r, err := filepath.Rel(p.root, absOf(rel))
+		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
 	}
 	isActive := func(mod *modules.Module) bool {
 		return mod != nil && active[modules.EvalSymlinks(mod.AbsDir)]
@@ -306,6 +305,12 @@ func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, ch
 		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
 			oldActive = isActive(baselineOwner(fc.OldPath))
 		}
+		// Keep in-scope go.mod boundary changes so CollectDeltaWithBaseline
+		// sees module splits/dissolutions even under --multi-module off.
+		if !dstActive && !oldActive && filepath.Base(rel) == "go.mod" && inScope(rel) {
+			out.Files[rel] = fc
+			continue
+		}
 		switch {
 		case !dstActive && !oldActive:
 			continue
@@ -325,7 +330,7 @@ func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, ch
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 // collectGateFindings runs gate-integrity over the same change scope as Diff
@@ -426,13 +431,16 @@ func Diff(opts Options) (string, int, error) {
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
 	if opts.DesignMetrics {
-		filtered, filterErr := p.filterActiveChanges(p.ctx, baseline.MergeBase, changes)
-		if filterErr != nil {
-			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+filterErr.Error())
-		} else if dmd, dmErr := metrics.CollectDeltaScoped(p.ctx, p.gitRoot, baseline.MergeBase, p.root, p.mods, p.tags, filtered); dmErr != nil {
-			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
+		baselineMods, bmErr := metrics.BaselineModules(p.ctx, p.gitRoot, baseline.MergeBase, p.root)
+		if bmErr != nil {
+			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+bmErr.Error())
 		} else {
-			rep.DesignMetricsDelta = dmd
+			filtered := p.filterActiveChanges(baselineMods, changes)
+			if dmd, dmErr := metrics.CollectDeltaWithBaseline(p.ctx, p.gitRoot, baseline.MergeBase, p.root, p.mods, baselineMods, p.opts.MultiModule != "off", p.tags, filtered); dmErr != nil {
+				rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
+			} else {
+				rep.DesignMetricsDelta = dmd
+			}
 		}
 	}
 	out, err := p.render(rep)

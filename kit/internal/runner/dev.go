@@ -230,7 +230,10 @@ func buildGoTestDevArgs(tags []string, race bool) []string {
 // detector cannot run (CGO disabled or no C compiler available).
 func raceDetectorUnavailable(text string) bool {
 	lower := strings.ToLower(text)
-	return strings.Contains(lower, "requires cgo") || strings.Contains(lower, "cgo_enabled=0")
+	return strings.Contains(lower, "requires cgo") ||
+		strings.Contains(lower, "cgo_enabled=0") ||
+		strings.Contains(lower, "c compiler") ||
+		(strings.Contains(lower, "cgo:") && strings.Contains(lower, "not found"))
 }
 
 // runGoTest runs `go test -json [-race] ./...` for one module. A real test

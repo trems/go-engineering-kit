@@ -569,6 +569,9 @@ func FormatFindingLine(f Finding) string {
 	if rule != "" {
 		rule = "[" + rule + "] "
 	}
+	if loc == "" {
+		return fmt.Sprintf("%s%s", rule, f.Message)
+	}
 	return fmt.Sprintf("%s: %s%s", loc, rule, f.Message)
 }
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go-engineering-kit/kit/internal/diff"
+	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/modules"
 )
 
@@ -48,10 +49,11 @@ func TestFilterActiveChangesCrossBoundaryRenames(t *testing.T) {
 		},
 	}}
 
-	got, err := p.filterActiveChanges(t.Context(), base, changes)
+	baselineMods, err := metrics.BaselineModules(t.Context(), root, base, root)
 	if err != nil {
-		t.Fatalf("filterActiveChanges: %v", err)
+		t.Fatalf("BaselineModules: %v", err)
 	}
+	got := p.filterActiveChanges(baselineMods, changes)
 	inFC, ok := got.Files["internal/moved_in.go"]
 	if !ok {
 		t.Fatalf("missing internal/moved_in.go: %+v", got.Files)
