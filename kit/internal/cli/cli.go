@@ -11,9 +11,12 @@ import (
 
 	"go-engineering-kit/kit/internal/adopt"
 	"go-engineering-kit/kit/internal/doctor"
+	"go-engineering-kit/kit/internal/explain"
 	"go-engineering-kit/kit/internal/gate"
 	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/runner"
+	"go-engineering-kit/kit/internal/upgrade"
+	"go-engineering-kit/kit/internal/version"
 )
 
 type stringList []string
@@ -42,6 +45,9 @@ Subcommands:
   modules             list discovered Go module directories
   test                go test across modules
   test-race           go test -race across modules
+  upgrade             preview or stage embedded config updates (offline)
+  explain             explain an archcheck rule (ARCH001-ARCH005)
+  version             print gek version and supported toolchain versions
 
 Run "gek <subcommand> --help" for command flags.
 `
@@ -91,6 +97,12 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runTest(ctx, "test", false, args[1:], stdout, stderr)
 	case "test-race":
 		code = runTest(ctx, "test-race", true, args[1:], stdout, stderr)
+	case "upgrade":
+		code = runUpgrade(ctx, args[1:], stdout, stderr)
+	case "explain":
+		code = runExplain(args[1:], stdout, stderr)
+	case "version":
+		code = version.Run(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "gek: unknown subcommand %q (try --help)\n", sub)
 		return 2
@@ -393,4 +405,59 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	out, code, err := doctor.Run(ctx, opts)
 	return emit(out, code, err, stdout, stderr)
+}
+
+func runUpgrade(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("upgrade", stderr, "upgrade --profile <minimal|standard|strict> [--target <dir>] [--dry-run] [--apply] [--format text|json]")
+	var opts upgrade.Options
+	opts.DryRun = true
+	fs.StringVar(&opts.Target, "target", ".", "target repository directory (default \".\")")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (required)")
+	fs.BoolVar(&opts.DryRun, "dry-run", true, "preview diffs without writing (default true)")
+	fs.BoolVar(&opts.Apply, "apply", false, "stage updates as *.kit-new without overwriting local edits")
+	fs.StringVar(&opts.Format, "format", "text", "text | json")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "dry-run" {
+			opts.DryRunSet = true
+		}
+	})
+	out, code, err := upgrade.Run(ctx, opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+func runExplain(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("explain", stderr, "explain [--list | <RULE_ID>] [--format text|json|markdown]")
+	var list bool
+	var format string
+	fs.BoolVar(&list, "list", false, "list all archcheck rule IDs")
+	fs.StringVar(&format, "format", "text", "text | json | markdown")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if list || fs.NArg() == 0 {
+		if fs.NArg() > 0 {
+			fmt.Fprintln(stderr, "gek: --list does not take a rule ID")
+			return 2
+		}
+		out, err := explain.RenderList(format)
+		if err != nil {
+			return emit("", 2, err, stdout, stderr)
+		}
+		return emit(out, 0, nil, stdout, stderr)
+	}
+	if fs.NArg() > 1 {
+		fmt.Fprintf(stderr, "gek: unexpected argument %q (want a single rule ID)\n", fs.Arg(1))
+		return 2
+	}
+	out, err := explain.Explain(fs.Arg(0), format)
+	if err != nil {
+		return emit("", 2, err, stdout, stderr)
+	}
+	return emit(out, 0, nil, stdout, stderr)
 }

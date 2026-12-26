@@ -14,6 +14,7 @@ import (
 	"go-engineering-kit/kit/internal/modules"
 	"go-engineering-kit/kit/internal/report"
 	"go-engineering-kit/kit/internal/severity"
+	"go-engineering-kit/kit/internal/version"
 )
 
 const archTestPattern = "Test.*Arch|TestPackageDependencies|TestEveryInternalPackage"
@@ -96,7 +97,7 @@ func (p *prepared) reportContext() *report.ReportContext {
 
 func reportVersions() map[string]string {
 	return map[string]string{
-		"gek": "0.3.0-dev",
+		"gek": version.Version,
 		"go":  runtime.Version(),
 	}
 }
