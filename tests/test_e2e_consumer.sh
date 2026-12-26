@@ -207,17 +207,10 @@ elif mode == "sarif":
     assert rules and results, "want non-empty rules and results"
     ids = [r["id"] for r in rules]
     assert len(ids) == len(set(ids)), f"rules not deduplicated: {ids}"
-    empty_gate = 0
-    xfail_gate = extra == "gate-xfail"
     for r in results:
         assert r["ruleId"] in ids, r
         assert r["level"] in ("error", "warning", "note", "none"), r.get("level")
-        if not r["message"]["text"].strip():
-            # Empty message.text is only tolerated for gate-integrity findings
-            # and only in XFAIL mode (known defect, see reports/gek-e2e.md).
-            assert xfail_gate and r["ruleId"].startswith("gate-integrity/"), (
-                f"empty message.text: {r}")
-            empty_gate += 1
+        assert r["message"]["text"].strip(), f"empty message.text: {r}"
         assert r["partialFingerprints"]["gek/v1"], r
         loc = r["locations"][0]["physicalLocation"]
         assert loc["artifactLocation"]["uri"].strip(), f"empty artifactLocation.uri: {r}"
@@ -225,9 +218,6 @@ elif mode == "sarif":
         # findings must have a valid one.
         if "region" in loc:
             assert loc["region"]["startLine"] >= 1, loc
-    if empty_gate:
-        print(f"known defect: {empty_gate} gate-integrity SARIF result(s) with empty message.text")
-        sys.exit(3)
 elif mode == "audit-json":
     for key in ("command", "findings", "summary", "module_plan", "versions"):
         assert key in d, f"missing {key}"
@@ -280,8 +270,10 @@ if [ "$OVERRIDE" = "1" ]; then
 	ok
 	OVBIN="$WORK/override-bin"
 	mkdir -p "$OVBIN"
-	ln -sf "$GEK" "$OVBIN/gek"
-	ln -sf "$ARCHCHECK_BIN_PATH" "$OVBIN/archcheck"
+	# Copy (not symlink) so doctor's realpath check never leaks an in-checkout bin/ dir.
+	cp -p "$GEK" "$OVBIN/gek"
+	cp -p "$ARCHCHECK_BIN_PATH" "$OVBIN/archcheck"
+	chmod 755 "$OVBIN/gek" "$OVBIN/archcheck"
 	PATH="$OVBIN:$PATH"
 	export PATH
 	INSTALL=""
@@ -658,16 +650,7 @@ t "diff --format sarif: exit 1, valid SARIF 2.1.0 envelope"
 gek_run gek diff --dir "$BF" --base main --format sarif
 assert_rc "sarif diff exits 1" 1 "$CAP_RC"
 printf '%s' "$CAP_OUT" >"$WORK/diff-sarif.json"
-cap_in "$UNRELATED" python3 "$PY" sarif "$WORK/diff-sarif.json" gate-xfail
-if [ "$CAP_RC" = "0" ]; then
-	ok
-elif [ "$CAP_RC" = "3" ]; then
-	# Known product defect, kept visible instead of silently passed: strict
-	# non-empty message.text auto-tightens once the fallback lands.
-	printf '  KNOWN-DEFECT %s\n' "$CAP_OUT (see reports/gek-e2e.md; strict check passes once fixed)" >&2
-else
-	fail "sarif structure valid: $CAP_OUT"
-fi
+pycheck "sarif structure valid" sarif "$WORK/diff-sarif.json"
 
 t "diff --format summary: exit 1, Markdown review summary"
 gek_run gek diff --dir "$BF" --base main --format summary
