@@ -271,7 +271,7 @@ func TestCheckChangesHunkFilteringAndUntracked(t *testing.T) {
 		ArchcheckConfig: filepath.Join(repo, "archcheck.yaml"), ArchcheckBin: bin,
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 1 {
 		t.Fatalf("check-changes code=%d err=%v\n%s", code, err, out)
 	}
@@ -303,7 +303,7 @@ func TestCheckChangesHunkFilteringAndUntracked(t *testing.T) {
 	}
 	// whole-files includes the legacy line.
 	opts.WholeFiles = true
-	out, _, err = CheckChanges(opts)
+	out, _, err = Diff(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestCheckChangesHunkFilteringAndUntracked(t *testing.T) {
 	opts.WholeFiles = false
 	opts.Format = "text"
 	opts.RuleSeverity = []string{"errcheck=off", "ARCH001=advisory"}
-	out, code, err = CheckChanges(opts)
+	out, code, err = Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("advisory override code=%d err=%v\n%s", code, err, out)
 	}
@@ -322,7 +322,7 @@ func TestCheckChangesHunkFilteringAndUntracked(t *testing.T) {
 		t.Fatalf("unexpected advisory output:\n%s", out)
 	}
 	opts.FailOnAdvisory = true
-	_, code, err = CheckChanges(opts)
+	_, code, err = Diff(opts)
 	if err != nil || code != 1 {
 		t.Fatalf("fail-on-advisory code=%d err=%v", code, err)
 	}
@@ -345,7 +345,7 @@ func TestCheckChangesPureRenameAndBaselineError(t *testing.T) {
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}}
 	opts := Options{Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"), AllowParallelRunners: true, Format: "text", Exec: fe}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("pure rename code=%d err=%v\n%s", code, err, out)
 	}
@@ -354,7 +354,7 @@ func TestCheckChangesPureRenameAndBaselineError(t *testing.T) {
 	}
 	// Missing baseline fails closed with exit 2.
 	opts.Base = "no-such-ref"
-	_, code, err = CheckChanges(opts)
+	_, code, err = Diff(opts)
 	if code != 2 || err == nil || !strings.Contains(err.Error(), "base revision") {
 		t.Fatalf("missing base code=%d err=%v", code, err)
 	}
@@ -436,7 +436,7 @@ func TestCheckChangesNestedModulePathNormalization(t *testing.T) {
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 		// Config named relative under nested module is reported module-relative.
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 1 {
 		t.Fatalf("nested module code=%d err=%v\n%s", code, err, out)
 	}
@@ -571,7 +571,7 @@ func TestTypecheckFailsBeforeFilteringAndOverrides(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		RuleSeverity: []string{"typecheck=off"}, Format: "text", Exec: fe,
 	}
-	_, code, err := CheckChanges(opts)
+	_, code, err := Diff(opts)
 	if code != 2 || err == nil || !strings.Contains(err.Error(), "typecheck") {
 		t.Fatalf("check-changes typecheck code=%d err=%v", code, err)
 	}
@@ -664,7 +664,7 @@ func TestCheckChangesDeletedFileRunsModuleAndFailsOnBrokenImport(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("clean deletion code=%d err=%v\n%s", code, err, out)
 	}
@@ -681,7 +681,7 @@ func TestCheckChangesDeletedFileRunsModuleAndFailsOnBrokenImport(t *testing.T) {
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}
 	opts.Format = "text"
-	_, code, err = CheckChanges(opts)
+	_, code, err = Diff(opts)
 	if code != 2 || err == nil || !strings.Contains(err.Error(), "typecheck") {
 		t.Fatalf("broken deletion code=%d err=%v want exit 2 typecheck", code, err)
 	}
@@ -709,7 +709,7 @@ func TestCheckChangesDeletedNestedModuleDoesNotCrash(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("deleted nested module code=%d err=%v\n%s", code, err, out)
 	}
@@ -747,7 +747,7 @@ func TestCheckChangesGoModTriggersOwningModule(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("go.mod-only code=%d err=%v\n%s", code, err, out)
 	}
@@ -793,7 +793,7 @@ func TestCheckChangesGoWorkTriggersAllModules(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("go.work-only code=%d err=%v\n%s", code, err, out)
 	}
@@ -843,7 +843,7 @@ func TestCheckChangesStagedErrorUndoneInWorkingTree(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("staged error undone in worktree code=%d err=%v\n%s", code, err, out)
 	}
@@ -878,7 +878,7 @@ func TestCheckChangesCrossDirRenameMatchesWholeFile(t *testing.T) {
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 1 || !strings.Contains(out, "moved") {
 		t.Fatalf("cross-dir rename code=%d err=%v\n%s", code, err, out)
 	}
@@ -906,7 +906,7 @@ func TestCheckChangesConfigRelativeFindingPath(t *testing.T) {
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}}
 	opts := Options{Dir: repo, Base: base, Config: cfg, AllowParallelRunners: true, Format: "text", Exec: fe}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 1 || !strings.Contains(out, "a b.go") || !strings.Contains(out, "relpath") {
 		t.Fatalf("config-relative path code=%d err=%v\n%s", code, err, out)
 	}
@@ -935,7 +935,7 @@ func TestCheckChangesNonRootDirExternalChangeReportsNothingToCheck(t *testing.T)
 		Dir: sub, Base: base, Config: filepath.Join(sub, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	}
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("external change code=%d err=%v\n%s", code, err, out)
 	}
@@ -953,7 +953,7 @@ func TestCheckChangesNonRootDirExternalChangeReportsNothingToCheck(t *testing.T)
 		}
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}
-	out, code, err = CheckChanges(opts)
+	out, code, err = Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("mixed change code=%d err=%v\n%s", code, err, out)
 	}
@@ -981,7 +981,7 @@ func TestCheckChangesAndAuditOrphanGoFileExits2(t *testing.T) {
 		t.Fatalf("unexpected tool run %s %v", c.name, c.args)
 		return Result{ExitCode: 2}
 	}}
-	_, code, err := CheckChanges(Options{
+	_, code, err := Diff(Options{
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 	})
@@ -1017,7 +1017,7 @@ func TestGoWorkPartialFailsClosedAndFullRunsAll(t *testing.T) {
 		}
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}}
-	_, code, err := CheckChanges(Options{
+	_, code, err := Diff(Options{
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 	})
@@ -1102,7 +1102,7 @@ func TestCheckChangesModulePlanSeparatesCheckedAndSkipped(t *testing.T) {
 		}
 		return Result{ExitCode: 1, Err: os.ErrNotExist}
 	}}
-	out, code, err := CheckChanges(Options{
+	out, code, err := Diff(Options{
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "json", Exec: fe,
 	})
@@ -1138,7 +1138,7 @@ func TestCheckChangesModulePlanSeparatesCheckedAndSkipped(t *testing.T) {
 	if len(rep.ModulePlan.Skipped) != 1 || rep.ModulePlan.Skipped[0].Module != "." || rep.ModulePlan.Skipped[0].Reason == "" {
 		t.Fatalf("skipped = %+v", rep.ModulePlan.Skipped)
 	}
-	if rep.Baseline == "" || rep.Versions["kit-engine"] == "" || rep.Versions["go"] == "" || !rep.ToolStats["golangci-lint"].Ran {
+	if rep.Baseline == "" || rep.Versions["gek"] == "" || rep.Versions["go"] == "" || !rep.ToolStats["golangci-lint"].Ran {
 		t.Fatalf("missing json metadata: baseline=%q versions=%v tool_stats=%v", rep.Baseline, rep.Versions, rep.ToolStats)
 	}
 }
@@ -1323,7 +1323,7 @@ func TestCheckChangesExternalGoWorkIgnored(t *testing.T) {
 		t.Fatalf("unexpected tool run for external go.work: %s %v", c.name, c.args)
 		return Result{ExitCode: 2}
 	}}
-	out, code, err := CheckChanges(Options{
+	out, code, err := Diff(Options{
 		Dir: sub, Base: base, Config: filepath.Join(sub, ".golangci.yml"),
 		AllowParallelRunners: true, Format: "text", Exec: fe,
 	})
@@ -1360,7 +1360,7 @@ func TestStrictProfileNestedCLIAllowedAndPkgForbidden(t *testing.T) {
 
 	// Nested CLI calling os.Exit(1) must PASS under strict profile.
 	write(t, filepath.Join(repo, "cmd", "sub", "main.go"), "package main\n\nimport \"os\"\n\nfunc main() {\n\tos.Exit(1)\n}\n")
-	out, code, err := CheckChanges(Options{
+	out, code, err := Diff(Options{
 		Dir: repo, Base: base, Config: strictCfg, KitRoot: kitRoot,
 		AllowParallelRunners: true, Format: "text",
 	})
@@ -1370,7 +1370,7 @@ func TestStrictProfileNestedCLIAllowedAndPkgForbidden(t *testing.T) {
 
 	// Ordinary package calling os.Exit(1) must FAIL with forbidigo.
 	write(t, filepath.Join(repo, "pkg", "bad.go"), "package pkg\n\nimport \"os\"\n\nfunc Bad() {\n\tos.Exit(1)\n}\n")
-	out, code, err = CheckChanges(Options{
+	out, code, err = Diff(Options{
 		Dir: repo, Base: base, Config: strictCfg, KitRoot: kitRoot,
 		AllowParallelRunners: true, Format: "text",
 	})
@@ -1419,7 +1419,7 @@ func TestCheckChangesMultiModuleOffDoesNotAttributeNestedEdit(t *testing.T) {
 		t.Fatalf("unexpected tool run %s %v (only nested sub/s.go changed under --multi-module off)", c.name, c.args)
 		return Result{ExitCode: 2}
 	}}
-	out, code, err := CheckChanges(Options{
+	out, code, err := Diff(Options{
 		Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
 		MultiModule: "off", AllowParallelRunners: true, Format: "json", Exec: fe,
 	})
@@ -1716,7 +1716,7 @@ func TestAuditAdvisoryPolicyAndParity(t *testing.T) {
 	}
 
 	// Default advisory exits 0 across all three commands.
-	if out, code, err := CheckChanges(baseOpts); err != nil || code != 0 || !strings.Contains(out, "ADVISORY") {
+	if out, code, err := Diff(baseOpts); err != nil || code != 0 || !strings.Contains(out, "ADVISORY") {
 		t.Fatalf("check-changes advisory code=%d err=%v\n%s", code, err, out)
 	}
 	if out, code, err := Audit(baseOpts); err != nil || code != 0 || !strings.Contains(out, "ADVISORY") {
@@ -1741,7 +1741,7 @@ func TestAuditAdvisoryPolicyAndParity(t *testing.T) {
 	// --fail-on-advisory exits 1 across all three commands.
 	failOpts := baseOpts
 	failOpts.FailOnAdvisory = true
-	if out, code, err := CheckChanges(failOpts); err != nil || code != 1 {
+	if out, code, err := Diff(failOpts); err != nil || code != 1 {
 		t.Fatalf("check-changes fail-on-advisory code=%d err=%v\n%s", code, err, out)
 	}
 	if out, code, err := Audit(failOpts); err != nil || code != 1 {
@@ -1762,7 +1762,7 @@ func TestAuditAdvisoryPolicyAndParity(t *testing.T) {
 	// ARCHCHECK_MIN_SEVERITY=blocking was in caller env.
 	promoOpts := baseOpts
 	promoOpts.RuleSeverity = []string{"ARCH004:general=blocking"}
-	if out, code, err := CheckChanges(promoOpts); err != nil || code != 1 || !strings.Contains(out, "BLOCKING") {
+	if out, code, err := Diff(promoOpts); err != nil || code != 1 || !strings.Contains(out, "BLOCKING") {
 		t.Fatalf("check-changes promoted advisory code=%d err=%v\n%s", code, err, out)
 	}
 }

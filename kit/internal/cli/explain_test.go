@@ -19,7 +19,7 @@ func TestExplainMetricsFlagWorksWithoutRepoOrGoMod(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(orig) })
 
-	for _, sub := range []string{"audit", "check-changes"} {
+	for _, sub := range []string{"audit", "diff"} {
 		var out, errBuf bytes.Buffer
 		rc := Run([]string{sub, "--explain-metrics"}, &out, &errBuf)
 		if rc != 0 {

@@ -47,6 +47,46 @@ type Result struct {
 	Format   string
 }
 
+// validate resolves the repo and applies the same input validation for Run
+// and Collect.
+func validate(ctx context.Context, opts Options) (string, error) {
+	switch opts.Format {
+	case "", "text", "json", "markdown":
+	default:
+		return "", fmt.Errorf("invalid --format %q (want text, json or markdown)", opts.Format)
+	}
+	repoOpt := opts.Repo
+	if repoOpt == "" {
+		repoOpt = "."
+	}
+	abs, err := filepath.Abs(repoOpt)
+	if err != nil {
+		return "", err
+	}
+	repo := diff.EvalSymlinks(abs)
+	if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("repository directory not found: %s", opts.Repo)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, repo, "rev-parse", "--is-inside-work-tree"); err != nil {
+		return "", fmt.Errorf("not a git repository: %s", opts.Repo)
+	}
+	return repo, nil
+}
+
+// Collect performs the gate-integrity check bound to ctx and returns the
+// typed findings without rendering, so callers (e.g. gek diff) can embed them
+// in their own report.
+func Collect(ctx context.Context, opts Options) ([]Finding, error) {
+	repo, err := validate(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return collectFindings(ctx, repo, opts)
+}
+
 // Run performs the gate-integrity check bound to ctx and returns rendered
 // output and exit code.
 func Run(ctx context.Context, opts Options) (string, int, error) {
@@ -56,24 +96,9 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if opts.Format == "" {
 		opts.Format = "text"
 	}
-	switch opts.Format {
-	case "text", "json", "markdown":
-	default:
-		return "", 2, fmt.Errorf("invalid --format %q (want text, json or markdown)", opts.Format)
-	}
-	abs, err := filepath.Abs(opts.Repo)
+	repo, err := validate(ctx, opts)
 	if err != nil {
 		return "", 2, err
-	}
-	repo := diff.EvalSymlinks(abs)
-	if fi, err := os.Stat(repo); err != nil || !fi.IsDir() {
-		return "", 2, fmt.Errorf("repository directory not found: %s", opts.Repo)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", 2, err
-	}
-	if _, err := git(ctx, repo, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return "", 2, fmt.Errorf("not a git repository: %s", opts.Repo)
 	}
 	findings, err := collectFindings(ctx, repo, opts)
 	if err != nil {
@@ -591,7 +616,7 @@ func render(res Result) (string, error) {
 			})
 		}
 		rep := report.NewReport("gate-integrity", []string{"."}, nil, pf)
-		return "# Gate integrity report\n\n" + strings.TrimPrefix(report.RenderMarkdown(rep), "# kit-engine gate-integrity report\n\n"), nil
+		return "# Gate integrity report\n\n" + strings.TrimPrefix(report.RenderMarkdown(rep), "# gek gate-integrity report\n\n"), nil
 	default:
 		return renderText(res), nil
 	}

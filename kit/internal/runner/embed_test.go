@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	kitassets "go-engineering-kit"
+	"go-engineering-kit/kit/internal/diff"
 	"go-engineering-kit/kit/internal/modules"
 )
 
@@ -102,7 +103,7 @@ func TestEmbeddedProfileTempFileRewriteAndCleanup(t *testing.T) {
 		t.Fatalf("embedded sentinel leaked into argv: %v", c.call.args)
 	}
 	// Temp config lives outside the target repo.
-	if !filepath.IsAbs(c.cfg) || strings.HasPrefix(c.cfg, evalDir) {
+	if !filepath.IsAbs(c.cfg) || strings.HasPrefix(diff.EvalSymlinks(c.cfg), evalDir) {
 		t.Fatalf("config should be a temp file outside the repo: %q", c.cfg)
 	}
 	if !strings.Contains(strings.Join(c.call.args, " "), "--path-mode=abs") {
@@ -226,7 +227,7 @@ func TestNoImplicitCWDDiscoveryDecoysIgnored(t *testing.T) {
 	if !strings.Contains(caps[0].content, "STRICT enforcement profile") {
 		t.Fatalf("expected embedded strict profile content, got:\n%.200s", caps[0].content)
 	}
-	if !filepath.IsAbs(caps[0].cfg) || strings.HasPrefix(caps[0].cfg, decoy) {
+	if !filepath.IsAbs(caps[0].cfg) || strings.HasPrefix(diff.EvalSymlinks(caps[0].cfg), diff.EvalSymlinks(decoy)) {
 		t.Fatalf("config must be a temp file, not the decoy: %q", caps[0].cfg)
 	}
 }

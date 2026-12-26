@@ -40,11 +40,20 @@ type Summary struct {
 	ByCategory map[string]int `json:"by_category"`
 }
 
-// ToolStat records per-tool execution totals for audit text output.
+// ToolStat records per-tool execution totals for text output.
 type ToolStat struct {
 	Findings int  `json:"findings"`
 	ExitCode int  `json:"exit_code"`
 	Ran      bool `json:"ran"`
+}
+
+// GateFinding is one gate-integrity signal embedded in a diff report.
+type GateFinding struct {
+	Tag  string `json:"tag"`
+	File string `json:"file"`
+	Line int    `json:"line,omitempty"`
+	Text string `json:"text,omitempty"`
+	High bool   `json:"high,omitempty"`
 }
 
 // SkippedModule records one module not checked, with the reason.
@@ -146,18 +155,20 @@ type DesignMetrics struct {
 
 // Report is the JSON output schema shared by all commands.
 type Report struct {
-	Tool       string              `json:"tool"`
-	Command    string              `json:"command"`
-	Modules    []string            `json:"modules"`
-	Tags       []string            `json:"tags"`
-	Summary    Summary             `json:"summary"`
-	Findings   []Finding           `json:"findings"`
-	ModulePlan ModulePlan          `json:"module_plan"`
-	Baseline   string              `json:"baseline,omitempty"`
-	Context    *ReportContext      `json:"context,omitempty"`
-	Versions   map[string]string   `json:"versions,omitempty"`
-	ToolStats  map[string]ToolStat `json:"tool_stats,omitempty"`
-	Notes      []string            `json:"notes,omitempty"`
+	Tool         string              `json:"tool"`
+	Command      string              `json:"command"`
+	Modules      []string            `json:"modules"`
+	Tags         []string            `json:"tags"`
+	Summary      Summary             `json:"summary"`
+	Findings     []Finding           `json:"findings"`
+	GateChecked  bool                `json:"gate_checked,omitempty"`
+	GateFindings []GateFinding       `json:"gate_findings"`
+	ModulePlan   ModulePlan          `json:"module_plan"`
+	Baseline     string              `json:"baseline,omitempty"`
+	Context      *ReportContext      `json:"context,omitempty"`
+	Versions     map[string]string   `json:"versions,omitempty"`
+	ToolStats    map[string]ToolStat `json:"tool_stats,omitempty"`
+	Notes        []string            `json:"notes,omitempty"`
 
 	DesignMetrics *DesignMetrics `json:"design_metrics,omitempty"`
 
@@ -177,11 +188,12 @@ func NewReport(command string, mods, tags []string, findings []Finding) *Report 
 	}
 	sortFindings(findings)
 	r := &Report{
-		Tool:     "kit-engine",
-		Command:  command,
-		Modules:  mods,
-		Tags:     tags,
-		Findings: findings,
+		Tool:         "gek",
+		Command:      command,
+		Modules:      mods,
+		Tags:         tags,
+		Findings:     findings,
+		GateFindings: []GateFinding{},
 	}
 	r.ModulePlan = ModulePlan{
 		Discovered: []string{},
@@ -294,13 +306,41 @@ func RenderJSON(r *Report) (string, error) {
 	return string(data) + "\n", nil
 }
 
+func showsToolStats(command string) bool {
+	switch command {
+	case "audit", "check", "verify", "test", "test-race":
+		return true
+	}
+	return false
+}
+
+func toolStatOrder(stats map[string]ToolStat) []string {
+	order := []string{"gofmt", "go-vet", "go-test", "golangci-lint", "archcheck"}
+	seen := map[string]bool{}
+	var out []string
+	for _, tool := range order {
+		if _, ok := stats[tool]; ok {
+			out = append(out, tool)
+			seen[tool] = true
+		}
+	}
+	var rest []string
+	for tool := range stats {
+		if !seen[tool] {
+			rest = append(rest, tool)
+		}
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
+}
+
 // RenderText renders findings in clearly separated severity sections.
 func RenderText(r *Report) string {
 	var b strings.Builder
-	if r.Command == "audit" {
-		for _, tool := range []string{"golangci-lint", "archcheck"} {
-			st, ok := r.ToolStats[tool]
-			if !ok || !st.Ran {
+	if showsToolStats(r.Command) {
+		for _, tool := range toolStatOrder(r.ToolStats) {
+			st := r.ToolStats[tool]
+			if !st.Ran {
 				continue
 			}
 			fmt.Fprintf(&b, "%s: %d findings (exit %d)\n", tool, st.Findings, st.ExitCode)
@@ -339,6 +379,9 @@ func RenderText(r *Report) string {
 			b.WriteString("  " + FormatFindingLine(f) + "\n")
 		}
 	}
+	if r.GateChecked {
+		writeGateText(&b, r.GateFindings)
+	}
 	if r.DesignMetrics != nil {
 		writeDesignMetricsText(&b, r.DesignMetrics)
 		writeReviewRadarText(&b, r.DesignMetrics.Signals)
@@ -356,6 +399,48 @@ func RenderText(r *Report) string {
 			r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
 	}
 	return b.String()
+}
+
+// writeGateText renders the gate-integrity section of a diff report.
+func writeGateText(b *strings.Builder, findings []GateFinding) {
+	if len(findings) == 0 {
+		b.WriteString("GATE INTEGRITY: clean\n")
+		return
+	}
+	fmt.Fprintf(b, "GATE INTEGRITY (%d):\n", len(findings))
+	for _, g := range findings {
+		loc := g.File
+		if g.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, g.Line)
+		}
+		if g.Text != "" {
+			fmt.Fprintf(b, "  [%s] %s: %s\n", g.Tag, loc, g.Text)
+		} else {
+			fmt.Fprintf(b, "  [%s] %s\n", g.Tag, loc)
+		}
+	}
+}
+
+// writeGateMarkdown renders the gate-integrity section of a markdown report.
+func writeGateMarkdown(b *strings.Builder, findings []GateFinding) {
+	if len(findings) == 0 {
+		b.WriteString("Gate integrity: clean.\n\n")
+		return
+	}
+	fmt.Fprintf(b, "## Gate Integrity (%d)\n\n", len(findings))
+	b.WriteString("| Tag | File | Line | Detail |\n|---|---|---:|---|\n")
+	for _, g := range findings {
+		line := ""
+		if g.Line > 0 {
+			line = fmt.Sprintf("%d", g.Line)
+		}
+		detail := g.Text
+		if detail == "" && g.High {
+			detail = "high-risk enforcement file modified"
+		}
+		fmt.Fprintf(b, "| `%s` | `%s` | %s | %s |\n", mdEscape(g.Tag), mdEscape(g.File), line, mdEscape(detail))
+	}
+	b.WriteByte('\n')
 }
 
 // writeDesignMetricsText renders a compact design telemetry block.
@@ -490,13 +575,13 @@ func FormatFindingLine(f Finding) string {
 // RenderMarkdown renders a summary and grouped tables.
 func RenderMarkdown(r *Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# kit-engine %s report\n\n", r.Command)
+	fmt.Fprintf(&b, "# gek %s report\n\n", r.Command)
 	if len(r.Tags) > 0 {
 		fmt.Fprintf(&b, "**Build tags:** `%s`\n\n", strings.Join(r.Tags, ", "))
 	}
 	fmt.Fprintf(&b, "**Modules:** %s\n\n", strings.Join(r.Modules, ", "))
-	if r.Command == "audit" {
-		for _, tool := range []string{"golangci-lint", "archcheck"} {
+	if showsToolStats(r.Command) {
+		for _, tool := range toolStatOrder(r.ToolStats) {
 			if st, ok := r.ToolStats[tool]; ok && st.Ran {
 				fmt.Fprintf(&b, "- %s: %d findings (exit %d)\n", tool, st.Findings, st.ExitCode)
 			}
@@ -507,11 +592,14 @@ func RenderMarkdown(r *Report) string {
 		r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
 	if len(r.Findings) == 0 {
 		b.WriteString("No findings.\n")
-		if r.DesignMetrics == nil && r.DesignMetricsDelta == nil {
+		if r.DesignMetrics == nil && r.DesignMetricsDelta == nil && !r.GateChecked {
 			return b.String()
 		}
 		// Keep a blank line between "No findings." and the next section.
 		b.WriteByte('\n')
+	}
+	if r.GateChecked {
+		writeGateMarkdown(&b, r.GateFindings)
 	}
 	if r.DesignMetrics != nil {
 		writeDesignMetricsMarkdown(&b, r.DesignMetrics)
