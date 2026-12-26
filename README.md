@@ -20,12 +20,13 @@ golangci-lint 2.16.0 (v2 schema).
 
 **Release status.** [v0.2.0](CHANGELOG.md) is the latest released baseline
 (profiles, earlier engine, ARCH001–004). **M5–M5.5** (experimental ARCH005 and
-design metrics) are **unreleased**. **v0.3.0 (M6)** replaces `kit-engine` and
-the shell wrappers with the unified `gek` CLI (implemented in this working tree,
-pending acceptance / not yet released; see [roadmap](ROADMAP.md)). Versioned
-release binaries are planned for v0.4.0 at
-`github.com/trems/go-engineering-kit` (`main`); until then build `gek` and
-`archcheck` from source.
+design metrics) and **v0.3.0 (M6)** (unified `gek` CLI replacing `kit-engine`
+and the shell wrappers) are **unreleased**. **v0.4.0** (`gek version`,
+`gek upgrade`, `gek explain`, reproducible local release artifacts) is
+implemented locally, pending acceptance. No release binaries are published
+yet; the planned destination is `github.com/trems/go-engineering-kit`
+(`main`). Until then, build from source or produce reproducible local
+artifacts (see [Install, verify, and roll back](#install-verify-and-roll-back)).
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
 using only `gek` to see an existing lint issue pass and a newly introduced one
@@ -155,6 +156,9 @@ exposes:
 | `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` across active modules |
 | `verify` | `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) — pre-MR gate |
+| `version` | print version, commit, build date, Go runtime, and supported toolchain versions (`--format text|json`) |
+| `upgrade` | preview or stage embedded config updates for one profile (offline, dry-run default, never overwrites local edits) |
+| `explain` | offline explanation of `ARCH001`–`ARCH005`: reason, bad/good example, fix, verified config keys (`--list` supported) |
 
 Use `--tags` or `KIT_GO_TAGS` for build tags. Config resolution order:
 explicit `--config` → local `.golangci.yml`/`.yaml` → explicit
@@ -177,6 +181,65 @@ both baseline and working-tree ownership when `go.mod` boundaries change.
 [Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
 are informational. Ordinary blocking findings still fail the incremental check.
 
+## Version, Upgrades, and Release Artifacts
+
+### Version and supported toolchain
+
+```sh
+gek version [--format text|json]   # version, commit, build date, Go runtime, support matrix
+archcheck -version                 # standalone single argument only
+```
+
+Source builds report commit `unknown` (metadata is injected at link time,
+never derived from git at runtime) plus the supported toolchain the release is
+verified against: Go 1.27.4, golangci-lint 2.16.0, and a companion `archcheck`
+matching the `gek` version. `archcheck -version` accepts only a standalone
+single argument; mixed arguments fall through to normal analysis and fail
+closed on invalid usage.
+
+### Upgrading adoption files (`gek upgrade`)
+
+```sh
+gek upgrade --profile <minimal|standard|strict> [--target <dir>] [--dry-run] [--apply] [--format text|json]
+```
+
+Offline only (embedded assets, no network updater). Reuses the `gek init`
+planner: atomic symlink-ancestor preflight, `.gitignore` warnings,
+alternate-config shadowing, `O_EXCL` writes. The default and `--dry-run` print
+accurate `git diff --no-index` unified diffs (bounded at 64 KiB) and write
+nothing; `--dry-run --apply` fails closed (exit `2`). `--apply` computes every
+diff first (zero writes on a diff error), stages conflicts as `*.kit-new`,
+never overwrites existing local edits or edited `*.kit-new` (exit `1` when
+preserved), and prints an exact rollback hint listing only the paths newly
+created or written by that run.
+
+### Reproducible local release artifacts
+
+v0.4.0 artifacts are built locally; nothing is published to GitHub Releases
+yet (future destination `github.com/trems/go-engineering-kit`, `main`):
+
+```sh
+make release-artifacts RELEASE_VERSION=v0.4.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
+# equivalent: go run ./kit/cmd/release --version v0.4.0 --commit <sha> --out dist --verify
+```
+
+Builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64` archives
+(each containing `gek`, `archcheck`, and `VERSION`) plus `SHA256SUMS`. Builds
+are byte-identical across repeated runs and source directories
+(`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`, `CGO_ENABLED=0`,
+`GOTOOLCHAIN=local`).
+
+### Install, verify, and roll back
+
+```sh
+(cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
+mkdir -p ~/opt/go-kit/v0.4.0
+tar -xzf dist/go-engineering-kit_v0.4.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.4.0 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.4.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
+# Roll back by switching the symlink back to the previous versioned directory:
+ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
+```
+
 ## `archcheck` Rules
 
 Standalone Go module (`archcheck/`, own `go.mod`). Diagnostics start with a
@@ -192,6 +255,9 @@ stable rule ID and include remediation.
 
 Config schema and starter: [`templates/archcheck.yaml`](templates/archcheck.yaml).
 Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
+`gek explain --list` / `gek explain <RULE_ID>` prints the offline rationale,
+examples, fix, and verified config keys of each rule (see the
+[Rule Catalog](docs/rule-catalog.md)).
 
 ## Repository Layout
 
@@ -202,8 +268,9 @@ assets.go             single-source //go:embed all:profiles all:templates
 docs/                 philosophy, architecture, adoption, brownfield,
                       agent-workflow, rule-catalog, troubleshooting, research
 kit/cmd/gek/          gek CLI entry point -> bin/gek
-kit/internal/         adopt, cli, diff, doctor, gate, metrics, modules,
-                      report, runner, severity
+kit/cmd/release/      reproducible local release packager (make release-artifacts)
+kit/internal/         adopt, cli, diff, doctor, explain, gate, metrics, modules,
+                      report, runner, severity, upgrade, version
 archcheck/            standalone go/analysis module (ARCH001..ARCH005)
 profiles/             minimal, standard, strict golangci-lint v2 profiles
 templates/            AGENTS.md, project-specific-rules.md, archcheck.yaml,

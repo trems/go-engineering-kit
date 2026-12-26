@@ -109,6 +109,21 @@ skip generated files (`ast.IsGenerated` / standard generated header) and handle
 type aliases and generics; the config schema is in
 [`templates/archcheck.yaml`](../templates/archcheck.yaml).
 
+### Rule explanations and version (`gek explain`, `archcheck -version`)
+
+```sh
+gek explain --list                      # all rule IDs and names
+gek explain ARCH002 [--format text|json|markdown]
+archcheck -version                      # standalone single argument only
+```
+
+`gek explain` gives an offline explanation of each rule: reason, a bad
+example, a good example, the suggested fix, and the verified
+`archcheck.yaml` config keys (`ARCH005` experimental and disabled by
+default). Unknown rule IDs exit `2`. `archcheck -version` prints version,
+commit (default `unknown` for source builds), build date, and Go runtime
+version; mixed arguments fall through to normal analysis and fail closed.
+
 ### v0.2.0 config options (backward compatible)
 
 - Top-level `exclude_tests: true` — skip `*_test.go` in all analyzers
