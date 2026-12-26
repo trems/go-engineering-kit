@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go-engineering-kit/kit/internal/report"
+)
+
+func writeComparableAuditJSON(t *testing.T, path string, findings []report.Finding, tags []string) {
+	t.Helper()
+	rep := report.NewReport("audit", []string{"."}, tags, findings)
+	rep.ModulePlan = report.ModulePlan{Discovered: []string{"."}, Selected: []string{"."}, Checked: []string{"."}}
+	rep.Context = &report.ReportContext{Profile: "standard", MultiModule: "auto"}
+	rep.Versions = map[string]string{"gek": "0.5.0-dev", "go": "go1.27.4", "golangci-lint": "2.16.0"}
+	rep.ToolStats = map[string]report.ToolStat{"golangci-lint": {Ran: true}}
+	rep.Complete = true
+	rep.ConfigDigests = map[string]string{".:golangci-lint": strings.Repeat("a", 64)}
+	rep.PolicyDigest = strings.Repeat("b", 64)
+	data, err := report.RenderJSON(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLICompareComparableAndUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.json")
+	cur := filepath.Join(dir, "cur.json")
+	diffTag := filepath.Join(dir, "diff_tag.json")
+
+	fOld := report.Finding{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", Module: ".", File: "a.go", Line: 10, Message: "unchecked"}
+	fShift := report.Finding{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", Module: ".", File: "a.go", Line: 25, Message: "unchecked"}
+	fNew := report.Finding{Tool: "golangci-lint", Rule: "ineffassign", Severity: "blocking", Module: ".", File: "b.go", Line: 5, Message: "ineffectual"}
+	writeComparableAuditJSON(t, base, []report.Finding{fOld}, []string{})
+	writeComparableAuditJSON(t, cur, []report.Finding{fShift, fNew}, []string{})
+	writeComparableAuditJSON(t, diffTag, []report.Finding{fShift}, []string{"integration"})
+
+	// Comparable -> 1 existing (line shifted), 1 new, 0 fixed.
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"compare", "--baseline", base, "--current", cur, "--format", "json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("compare exit %d: %s", code, errBuf.String())
+	}
+	var cmp report.Comparison
+	if err := json.Unmarshal(out.Bytes(), &cmp); err != nil {
+		t.Fatalf("invalid compare json: %v\n%s", err, out.String())
+	}
+	if !cmp.Comparable || len(cmp.Existing) != 1 || len(cmp.New) != 1 || len(cmp.Fixed) != 0 {
+		t.Fatalf("unexpected comparison: %+v", cmp)
+	}
+
+	// Non-comparable tags -> comparable=false, empty slices.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"compare", "--baseline", base, "--current", diffTag, "--format", "summary"}, &out, &errBuf); code != 0 {
+		t.Fatalf("compare unavailable exit %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(strings.ToLower(out.String()), "unavailable") {
+		t.Fatalf("expected unavailable message, got:\n%s", out.String())
+	}
+
+	// Missing required flag -> exit 2.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"compare", "--baseline", base}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --current, got %d", code)
+	}
+}

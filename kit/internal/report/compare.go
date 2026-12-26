@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,61 +137,24 @@ func isKnownReportCommand(cmd string) bool {
 	return false
 }
 
-// reportEvidence reads the m7-evidence fields when report.go defines them.
 func reportEvidence(r *Report) ComparableMeta {
 	if r == nil {
 		return ComparableMeta{}
 	}
-	v := reflect.ValueOf(r)
-	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return ComparableMeta{}
+	return ComparableMeta{
+		Complete:      r.Complete,
+		ConfigDigests: r.ConfigDigests,
+		PolicyDigest:  r.PolicyDigest,
 	}
-	v = v.Elem()
-	var meta ComparableMeta
-	if f := v.FieldByName("Complete"); f.IsValid() && f.CanInterface() && f.Kind() == reflect.Bool {
-		meta.Complete = f.Bool()
-	}
-	if f := v.FieldByName("ConfigDigests"); f.IsValid() && f.CanInterface() &&
-		f.Kind() == reflect.Map && f.Type().Key().Kind() == reflect.String && f.Type().Elem().Kind() == reflect.String && !f.IsNil() {
-		meta.ConfigDigests = make(map[string]string, f.Len())
-		iter := f.MapRange()
-		for iter.Next() {
-			meta.ConfigDigests[iter.Key().String()] = iter.Value().String()
-		}
-	}
-	if f := v.FieldByName("PolicyDigest"); f.IsValid() && f.CanInterface() && f.Kind() == reflect.String {
-		meta.PolicyDigest = f.String()
-	}
-	return meta
 }
 
-// applyEvidence mirrors wrapper evidence onto Report fields when report.go
-// gains them, keeping Compare(*Report) working after integration.
 func applyEvidence(r *Report, meta ComparableMeta) {
 	if r == nil {
 		return
 	}
-	v := reflect.ValueOf(r)
-	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return
-	}
-	v = v.Elem()
-	if f := v.FieldByName("Complete"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
-		f.SetBool(meta.Complete)
-	}
-	if f := v.FieldByName("ConfigDigests"); f.IsValid() && f.CanSet() &&
-		f.Kind() == reflect.Map && f.Type().Key().Kind() == reflect.String && f.Type().Elem().Kind() == reflect.String {
-		if meta.ConfigDigests != nil {
-			m := reflect.MakeMapWithSize(f.Type(), len(meta.ConfigDigests))
-			for k, val := range meta.ConfigDigests {
-				m.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(val))
-			}
-			f.Set(m)
-		}
-	}
-	if f := v.FieldByName("PolicyDigest"); f.IsValid() && f.CanSet() && f.Kind() == reflect.String {
-		f.SetString(meta.PolicyDigest)
-	}
+	r.Complete = meta.Complete
+	r.ConfigDigests = meta.ConfigDigests
+	r.PolicyDigest = meta.PolicyDigest
 }
 
 func reportOf(cr *ComparableReport) *Report {
@@ -206,17 +168,7 @@ func evidenceOf(cr *ComparableReport) ComparableMeta {
 	if cr == nil {
 		return ComparableMeta{}
 	}
-	meta := reportEvidence(cr.Report)
-	if cr.Meta.Complete {
-		meta.Complete = true
-	}
-	if len(cr.Meta.ConfigDigests) > 0 {
-		meta.ConfigDigests = cr.Meta.ConfigDigests
-	}
-	if cr.Meta.PolicyDigest != "" {
-		meta.PolicyDigest = cr.Meta.PolicyDigest
-	}
-	return meta
+	return cr.Meta
 }
 
 // CheckComparable reports whether two reports prove a strict new/fixed/
@@ -224,8 +176,8 @@ func evidenceOf(cr *ComparableReport) ComparableMeta {
 // all mismatch reasons are collected.
 func CheckComparable(baseline, current *Report) (bool, []string) {
 	return CheckComparableReports(
-		&ComparableReport{Report: baseline},
-		&ComparableReport{Report: current},
+		&ComparableReport{Report: baseline, Meta: reportEvidence(baseline)},
+		&ComparableReport{Report: current, Meta: reportEvidence(current)},
 	)
 }
 

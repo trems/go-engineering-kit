@@ -14,6 +14,7 @@ import (
 	"go-engineering-kit/kit/internal/explain"
 	"go-engineering-kit/kit/internal/gate"
 	"go-engineering-kit/kit/internal/metrics"
+	"go-engineering-kit/kit/internal/report"
 	"go-engineering-kit/kit/internal/runner"
 	"go-engineering-kit/kit/internal/upgrade"
 	"go-engineering-kit/kit/internal/version"
@@ -40,6 +41,7 @@ Subcommands:
   check               gofmt, go vet, golangci-lint, go test across modules
   verify              full gate: check + architecture checks + race tests
   audit               full golangci-lint + archcheck report across modules
+  compare             compare two complete audit JSON reports (new/fixed/existing)
   check-architecture  archcheck + architecture tests
   gate-integrity      detect gate-file edits and newly added weakening
   modules             list discovered Go module directories
@@ -87,6 +89,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runVerify(ctx, args[1:], stdout, stderr)
 	case "audit":
 		code = runAudit(ctx, args[1:], stdout, stderr)
+	case "compare":
+		code = runCompare(args[1:], stdout, stderr)
 	case "check-architecture":
 		code = runCheckArchitecture(ctx, args[1:], stdout, stderr)
 	case "gate-integrity":
@@ -178,7 +182,7 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.FailOnGate, "fail-on-gate", false, "exit 1 when gate-integrity findings exist")
 	fs.BoolVar(&opts.NoGateIntegrity, "no-gate-integrity", false, "skip the integrated gate-integrity check")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	var explain bool
 	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
 	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect per-package design metrics delta vs the baseline")
@@ -205,7 +209,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.BoolVar(&opts.Fast, "fast", false, "skip go test (gofmt + go vet + golangci-lint only)")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -231,7 +235,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -247,7 +251,7 @@ func runTest(ctx context.Context, name string, race bool, args []string, stdout,
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -281,7 +285,7 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect structural design telemetry (packages, LOC, fan-in/out)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	var explain bool
 	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
 	if code, done := parse(fs, args); done {
@@ -310,7 +314,7 @@ func runCheckArchitecture(ctx context.Context, args []string, stdout, stderr io.
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -478,4 +482,51 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 		return emit("", 2, err, stdout, stderr)
 	}
 	return emit(out, 0, nil, stdout, stderr)
+}
+
+func runCompare(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("compare", stderr, "compare --baseline <before.json> --current <after.json> [--rename old=new] [--format text|json|markdown|summary]")
+	var baselinePath, currentPath, format string
+	var renameFlags stringList
+	fs.StringVar(&baselinePath, "baseline", "", "baseline audit JSON report (required)")
+	fs.StringVar(&currentPath, "current", "", "current audit JSON report (required)")
+	fs.Var(&renameFlags, "rename", "old=new path mapping applied to baseline findings (repeatable)")
+	fs.StringVar(&format, "format", "text", "text | json | markdown | summary")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	if baselinePath == "" || currentPath == "" {
+		return emit("", 2, errors.New("--baseline and --current are required"), stdout, stderr)
+	}
+	renames := map[string]string{}
+	for _, item := range renameFlags {
+		oldP, newP, ok := strings.Cut(item, "=")
+		if !ok || strings.TrimSpace(oldP) == "" || strings.TrimSpace(newP) == "" {
+			return emit("", 2, fmt.Errorf("invalid --rename %q (want old=new)", item), stdout, stderr)
+		}
+		renames[oldP] = newP
+	}
+	baseRep, err := report.LoadComparableReport(baselinePath)
+	if err != nil {
+		return emit("", 2, fmt.Errorf("baseline: %w", err), stdout, stderr)
+	}
+	curRep, err := report.LoadComparableReport(currentPath)
+	if err != nil {
+		return emit("", 2, fmt.Errorf("current: %w", err), stdout, stderr)
+	}
+	cmp := report.CompareReports(baseRep, curRep, renames)
+	switch format {
+	case "", "text":
+		return emit(report.RenderComparisonText(cmp), 0, nil, stdout, stderr)
+	case "json":
+		data, err := report.RenderComparisonJSON(cmp)
+		if err != nil {
+			return emit("", 2, err, stdout, stderr)
+		}
+		return emit(string(data), 0, nil, stdout, stderr)
+	case "markdown", "summary":
+		return emit(report.RenderComparisonMarkdown(cmp), 0, nil, stdout, stderr)
+	default:
+		return emit("", 2, fmt.Errorf("invalid --format %q (want text, json, markdown or summary)", format), stdout, stderr)
+	}
 }

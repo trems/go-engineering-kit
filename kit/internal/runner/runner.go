@@ -483,9 +483,9 @@ func (p *prepared) applyDefaults() error {
 	}
 	p.format = p.opts.Format
 	switch p.opts.Format {
-	case "text", "json", "markdown":
+	case "text", "json", "markdown", "gitlab", "sarif", "summary":
 	default:
-		return fmt.Errorf("invalid --format %q (want text, json or markdown)", p.opts.Format)
+		return fmt.Errorf("invalid --format %q (want text, json, markdown, gitlab, sarif or summary)", p.opts.Format)
 	}
 	switch p.opts.Profile {
 	case "minimal", "standard", "strict":
@@ -813,14 +813,7 @@ func (p *prepared) finalizeFinding(f report.Finding, rawFile string, m modules.M
 }
 
 func (p *prepared) render(rep *report.Report) (string, error) {
-	switch p.format {
-	case "json":
-		return report.RenderJSON(rep)
-	case "markdown":
-		return report.RenderMarkdown(rep), nil
-	default:
-		return report.RenderText(rep), nil
-	}
+	return report.Render(rep, p.format)
 }
 
 func (p *prepared) baseEnv() []string {
