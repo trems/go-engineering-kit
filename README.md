@@ -25,7 +25,7 @@ and the shell wrappers) are **unreleased**. **v0.4.0** (`gek version`,
 `gek upgrade`, `gek explain`, reproducible local release artifacts) is
 implemented and accepted locally, not published. **v0.5.0 (M7)** (GitLab
 Code Quality / GitHub SARIF / Markdown summary report formats and
-`gek compare`) is implemented locally, pending acceptance. No release
+`gek compare`) is implemented and accepted locally, not published. No release
 binaries are published yet; the planned destination is
 `github.com/trems/go-engineering-kit` (`main`). Until then, build from source
 or produce reproducible local artifacts (see

@@ -105,7 +105,7 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
 Still open: publishing checksummed binaries to GitHub Releases and a clean
 install test from the published artifact (blocked on acceptance/publishing).
 
-## v0.5.0 — M7, review feedback formats and comparison (implemented locally, pending acceptance / not yet released)
+## v0.5.0 — M7, review feedback formats and comparison (implemented and accepted locally, not published)
 
 1. **Report formats** — `gek diff`, `audit`, `check`, `verify`, and
    `check-architecture` accept `--format gitlab` (GitLab Code Quality JSON
