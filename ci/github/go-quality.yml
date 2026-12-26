@@ -6,12 +6,14 @@
 #   - require CODEOWNERS review when enforcement files change
 #
 # Copy to .github/workflows/go-quality.yml.
-# All checks run through the `gek` CLI, built from the gek source
-# ($GEK_DIR: go.mod + kit/cmd/gek — the repo root here, or a vendored kit
-# such as `tools/go-engineering-kit`). Race jobs need CGO_ENABLED=1 and a C
-# compiler; keep them separate from offline CGO_ENABLED=0 builds. A future
+# All checks run through the `gek` CLI: a preinstalled binary wins, else it
+# is built from the OPTIONAL out-of-tree source dir $GEK_SRC_DIR (empty by
+# default — never vendor kit source under this repo root, it would pollute
+# module discovery). Missing gek fails the job; archcheck is optional.
+# Race jobs run on ubuntu-latest, where -race requires CGO_ENABLED=1 and a
+# C compiler (darwin/arm64 would run -race with CGO_ENABLED=0). A future
 # release may publish gek binaries (github.com/trems/go-engineering-kit);
-# none exist yet, so this builds from source.
+# none exist yet.
 
 name: go-quality
 
@@ -40,9 +42,10 @@ env:
   GOLANGCI_LINT_VERSION: "v2.16.0"
   # "brownfield" runs race tests on PRs; "greenfield" runs full `gek verify`.
   KIT_MODE: "brownfield"
-  # Directory containing the gek CLI source (go.mod + kit/cmd/gek).
-  GEK_DIR: "."
-  ARCHCHECK_DIR: "tools/archcheck"
+  # OPTIONAL out-of-tree source dirs to build gek/archcheck from when they
+  # are not preinstalled. Empty by default.
+  GEK_SRC_DIR: ""
+  ARCHCHECK_SRC_DIR: ""
 
 jobs:
   # Fast incremental gate for pull requests: only changed/new code.
@@ -69,13 +72,31 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/bin"
+          # golangci-lint installs via the module proxy; do NOT set GOPROXY=off
+          # (breaks cold caches) — offline runners can opt in with a warm cache.
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
-          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
-          if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          # gek is mandatory: preinstalled binary wins, else the optional
+          # out-of-tree GEK_SRC_DIR; otherwise fail closed.
+          if command -v gek >/dev/null 2>&1; then
+            ln -sf "$(command -v gek)" "$RUNNER_TEMP/bin/gek"
+          elif [ -n "${GEK_SRC_DIR:-}" ]; then
+            test -f "$GEK_SRC_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            test -f "$GEK_SRC_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            (cd "$GEK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
+          else
+            echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
+            exit 1
+          fi
+          # archcheck is optional: without it, architecture checks rely on
+          # dependency tests (gek reports this).
+          if command -v archcheck >/dev/null 2>&1; then
+            ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
+          elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
+            test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
+            (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          else
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
@@ -95,13 +116,15 @@ jobs:
       - name: Incremental change checks (hunk-filtered lint + archcheck)
         run: gek diff --base "$MERGE_BASE"
 
-      - name: Fast checks
-        run: gek check --fast
+      # No full-repo `gek check --fast` here: in brownfield mode historical
+      # debt would block clean PRs. Greenfield runs full `gek verify` in the
+      # validate job.
 
       - name: Enforcement-rule-change review gate
         run: gek gate-integrity --base "$MERGE_BASE" --strict
 
   # Full validation: race tests (brownfield) or full gate (greenfield).
+  # ubuntu-latest: -race requires CGO_ENABLED=1 + a C compiler.
   validate:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
@@ -125,13 +148,31 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/bin"
+          # golangci-lint installs via the module proxy; do NOT set GOPROXY=off
+          # (breaks cold caches) — offline runners can opt in with a warm cache.
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
-          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
-          if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          # gek is mandatory: preinstalled binary wins, else the optional
+          # out-of-tree GEK_SRC_DIR; otherwise fail closed.
+          if command -v gek >/dev/null 2>&1; then
+            ln -sf "$(command -v gek)" "$RUNNER_TEMP/bin/gek"
+          elif [ -n "${GEK_SRC_DIR:-}" ]; then
+            test -f "$GEK_SRC_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            test -f "$GEK_SRC_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            (cd "$GEK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
+          else
+            echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
+            exit 1
+          fi
+          # archcheck is optional: without it, architecture checks rely on
+          # dependency tests (gek reports this).
+          if command -v archcheck >/dev/null 2>&1; then
+            ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
+          elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
+            test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
+            (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          else
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
@@ -164,13 +205,31 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/bin"
+          # golangci-lint installs via the module proxy; do NOT set GOPROXY=off
+          # (breaks cold caches) — offline runners can opt in with a warm cache.
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
-          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
-          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
-          if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          # gek is mandatory: preinstalled binary wins, else the optional
+          # out-of-tree GEK_SRC_DIR; otherwise fail closed.
+          if command -v gek >/dev/null 2>&1; then
+            ln -sf "$(command -v gek)" "$RUNNER_TEMP/bin/gek"
+          elif [ -n "${GEK_SRC_DIR:-}" ]; then
+            test -f "$GEK_SRC_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            test -f "$GEK_SRC_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_SRC_DIR='$GEK_SRC_DIR'" >&2; exit 1; }
+            (cd "$GEK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
+          else
+            echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
+            exit 1
+          fi
+          # archcheck is optional: without it, architecture checks rely on
+          # dependency tests (gek reports this).
+          if command -v archcheck >/dev/null 2>&1; then
+            ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
+          elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
+            test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
+            (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
+          else
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 

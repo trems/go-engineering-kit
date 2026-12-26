@@ -18,9 +18,11 @@
 # the binary. `gek template --list` / `gek template <name>` prints the
 # embedded configs (archcheck.yaml, AGENTS.md, ...) without a kit checkout.
 #
-# NOTE: `make verify` and `make test-race` need CGO_ENABLED=1 and a C
-# compiler (race detector). Keep them separate from offline CGO_ENABLED=0
-# builds.
+# NOTE: `make test-race` and `make verify` run the race detector. Whether that
+# needs CGO depends on platform: Go 1.20+ runs -race with CGO_ENABLED=0 on
+# darwin/arm64, while linux/amd64 requires CGO_ENABLED=1 and a C compiler.
+# `check`/`diff` additionally depend on the checked code's own CGO needs.
+# Keep race runs separate from offline CGO_ENABLED=0 builds.
 #
 #   make check-fast
 #   make check
@@ -52,29 +54,29 @@ gek-require:
 	@command -v "$(GEK)" >/dev/null 2>&1 || { echo "error: gek not found or not executable; install it, or set GEK=<path>" >&2; exit 1; }
 
 check-fast: gek-require
-	$(GEK) check --fast $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" check --fast $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 check: gek-require
-	$(GEK) check $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" check $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 check-architecture: gek-require
-	$(GEK) check-architecture $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" check-architecture $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 diff: gek-require
-	$(GEK) diff --base "$(KIT_BASE)" $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_DIFF_ARGS)
+	"$(GEK)" diff --base "$(KIT_BASE)" $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_DIFF_ARGS)
 
 audit: gek-require
-	$(GEK) audit $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_AUDIT_ARGS)
+	"$(GEK)" audit $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_AUDIT_ARGS)
 
 doctor: gek-require
-	$(GEK) doctor $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" doctor $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 # Canonical kit test targets never collide with a repo's own `test:`.
 kit-test: gek-require
-	$(GEK) test $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" test $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 kit-test-race: gek-require
-	$(GEK) test-race $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" test-race $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 ifneq ($(strip $(KIT_NO_TEST_ALIAS)),1)
 test: kit-test
@@ -83,4 +85,4 @@ test-race: kit-test-race
 endif
 
 verify: gek-require
-	$(GEK) verify $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+	"$(GEK)" verify $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
