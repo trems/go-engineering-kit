@@ -16,7 +16,7 @@ func writeComparableAuditJSON(t *testing.T, path string, findings []report.Findi
 	rep := report.NewReport("audit", []string{"."}, tags, findings)
 	rep.ModulePlan = report.ModulePlan{Discovered: []string{"."}, Selected: []string{"."}, Checked: []string{"."}}
 	rep.Context = &report.ReportContext{Profile: "standard", MultiModule: "auto"}
-	rep.Versions = map[string]string{"gek": "0.5.0-dev", "go": "go1.27.4", "golangci-lint": "2.16.0"}
+	rep.Versions = map[string]string{"gek": "0.5.0-dev", "gek_commit": "abc1234", "go": "go1.27.4", "go_platform": "linux/amd64", "golangci-lint": "2.16.0"}
 	rep.ToolStats = map[string]report.ToolStat{"golangci-lint": {Ran: true}}
 	rep.Complete = true
 	rep.ConfigDigests = map[string]string{".:golangci-lint": strings.Repeat("a", 64)}
