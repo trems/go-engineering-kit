@@ -117,9 +117,12 @@ flag.
 If a gate file matches `.gitignore`, it exists locally but is never
 committed, so CI and reviewers run without it — the gate silently
 disappears. `gek gate-integrity` (and `gek diff`) reports
-`GITIGNORE-HIDDEN <file>` for the gate-file set (`.golangci.yml`,
-`archcheck.yaml`, `kit-severity.yml`, `Makefile.kit`, `AGENTS.md`,
-`.go-kit-version`, CI configs). `gek init` warns before adoption.
+`GITIGNORE-HIDDEN <file>` for the **root-level** gate-file candidates:
+`.golangci.yml`, `.golangci.yaml`, `.archcheck.yaml`, `archcheck.yaml`,
+`kit-severity.y(a)ml`, `.go-kit-version`, `Makefile.kit`, `AGENTS.md`,
+`.gitlab-ci.yml`, and `docs/project-specific-rules.md`. The check is
+root-only: CI configs or gate configs nested in subdirectories are not part
+of this candidate set. `gek init` warns before adoption.
 Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
 `git add` the file.
 

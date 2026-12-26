@@ -88,7 +88,8 @@ done
 golangci-lint run -c /path/to/profiles/standard/.golangci.yml ./...
 ```
 
-The `archcheck` analyzers ([ARCH001]–[ARCH004]) are a separate Go module and
+The `archcheck` analyzers ([ARCH001]–[ARCH004], plus the experimental
+[ARCH005] `passthrough`, off by default) are a separate Go module and
 tool, not golangci-lint linters. Build and run it standalone or through
 `go vet -vettool`; see [`../archcheck/README.md`](../archcheck/README.md) and
 `profiles/strict/archcheck.yaml`.

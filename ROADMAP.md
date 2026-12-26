@@ -35,7 +35,8 @@ variant with a warm module cache after `go mod download`:
    Makefile fallback without compatibility aliases. Consumer `Makefile.kit`
    targets delegate only to `gek`.
 3. Updated CI examples, templates, docs, fixtures and tests together in M6
-   (pending final integration and acceptance).
+   (local integration and acceptance runs passed; the CI examples remain
+   unexecuted on live remote runners).
 
 ### Implemented commands
 
@@ -62,9 +63,9 @@ variant with a warm module cache after `go mod download`:
 - **Walkthrough** — scratch-repo brownfield walkthrough verified with standalone
   `gek` and sibling `archcheck` from an unrelated temp directory (zero kit
   checkout).
-- **Pending acceptance** — full integration run across migrated CI examples,
-  templates, and test suites; both GitLab and GitHub CI examples are
-  syntax-validated only and remain unexecuted on live remote runners.
+- **Remaining before publish** — local integration and acceptance runs passed;
+  both GitLab and GitHub CI examples are syntax-validated only and remain
+  unexecuted on live remote runners.
 
 ## v0.4.0 — versioning, upgrades, and rule explanations (implemented and accepted locally, not published)
 

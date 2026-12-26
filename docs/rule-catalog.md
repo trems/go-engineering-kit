@@ -99,12 +99,17 @@ Notes:
 
 ```sh
 archcheck [-config archcheck.yaml] ./...
-ARCHCHECK_CONFIG=archcheck.yaml go vet -vettool="$(which archcheck)" ./...
+ARCHCHECK_CONFIG="$PWD/archcheck.yaml" go vet -vettool="$(which archcheck)" ./...
 ```
 
 Config discovery walks upward from the package/CWD to `go.mod` looking for
 `archcheck.yaml` or `.archcheck.yaml`; missing config, invalid YAML, or unknown
-keys fail with exit `1`. Findings report exit `3`; clean exits `0`. All rules
+keys fail with exit `1`. Unknown flags or bad flag values exit `2` (multichecker
+usage error). Findings report exit `3` in text mode and clean exits `0`; with
+`-json`, findings are reported in the JSON document with exit `0` (the mode
+`gek` parses). Under `go vet -vettool`, the vettool runs from each package's
+directory, so a relative `ARCHCHECK_CONFIG` resolves per package — use an
+absolute path or rely on auto-discovery. All rules
 skip generated files (`ast.IsGenerated` / standard generated header) and handle
 type aliases and generics; the config schema is in
 [`templates/archcheck.yaml`](../templates/archcheck.yaml).

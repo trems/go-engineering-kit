@@ -40,7 +40,9 @@ Everything in `standard` (see `../standard/README.md`), plus:
   `unreachable-code`, `unused-parameter`, `use-any`, `var-naming`,
   `waitgroup-by-value`.
 
-`profiles/strict/archcheck.yaml` enables all four `archcheck` analyzers with
+`profiles/strict/archcheck.yaml` enables the four core `archcheck` analyzers
+(`ARCH001`–`ARCH004`; the experimental `ARCH005` `passthrough` stays off by
+default) with
 `exclude_generated: true`, `require_dto_reason: true`, protected `**/domain`
 packages, and example `boundaries` for domain infrastructure isolation. Adapt
 the paths/boundaries to your repository layout; non-standard layouts (for

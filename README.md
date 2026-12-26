@@ -11,8 +11,10 @@ and coding agents edit them together. It gives a repository three things:
    one command interface (`check --fast` → `verify`) usable by any coding agent
    or CI without a kit checkout or shell wrappers.
 3. **A brownfield path** — incremental changed-code enforcement (`gek diff`)
-   with integrated gate-integrity checks that fails closed, without a cleanup
-   sprint or a custom baseline format.
+   with integrated gate-integrity review (fail the MR with `--fail-on-gate`,
+   or run the separate `gek gate-integrity --strict` CI job); `gek diff`
+   itself fails closed when the base revision is missing. No cleanup
+   sprint or custom baseline format.
 
 No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
@@ -51,7 +53,7 @@ CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 
 Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
 `PATH`. Stock CI runners (e.g. `ubuntu-latest`, `golang:1.27.4-bookworm`) do
-not include `gek` and no v0.3.0 release binaries are published yet, so CI
+not include `gek` and no release binaries are published yet, so CI
 examples expect a preinstalled binary or an explicit out-of-tree `GEK_SRC_DIR`
 build step (configured `archcheck.yaml` without `archcheck` fails closed with
 exit `2`). Race tests (`gek test-race` and `gek verify`) may require
@@ -284,7 +286,9 @@ stable rule ID and include remediation.
 | `[ARCH005]` | `passthrough` (experimental) | Flags simple forwarding wrappers. Disabled by default, audit severity when enabled unless overridden. |
 
 Config schema and starter: [`templates/archcheck.yaml`](templates/archcheck.yaml).
-Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
+Exit codes: `0` clean, `1` config/load/analysis error, `2` usage/flag parse
+error, `3` findings in text mode (with `-json`, findings are reported with exit
+`0`; that is the mode `gek` parses).
 `gek explain --list` / `gek explain <RULE_ID>` prints the offline rationale,
 examples, fix, and verified config keys of each rule (see the
 [Rule Catalog](docs/rule-catalog.md)).

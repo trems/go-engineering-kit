@@ -6,8 +6,55 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Nothing is published yet: the entries below describe work **implemented and
+accepted locally on this repository's working tree — no release binaries have
+been published and no git tags exist**.
+
+### v0.3.0 (M6) — one CLI before the first pilot (local, not published)
+
+- **Unified `gek` CLI** (`kit/cmd/gek`, root `go.mod`, embedded `assets.go`)
+  replacing `kit-engine` and the shell wrappers (`scripts/*.sh`), retired
+  without compatibility aliases: `check`, `check-architecture`, `test`,
+  `test-race`, `verify`, `diff`, `audit`, `modules`, `gate-integrity`,
+  `init`, `doctor`, `template`. Consumer `Makefile.kit` targets delegate only
+  to `gek`.
+- Kept `archcheck` as the standalone analyzer module; CI examples, templates,
+  docs, fixtures and tests updated together (local integration passed; CI
+  examples remain unexecuted on live remote runners).
+
+### v0.4.0 — versioning, upgrades, rule explanations (local, not published)
+
+- **`gek version` / `archcheck -version`** with build metadata injected at
+  link time (`-ldflags -X`; never derived from git at runtime) and the
+  verified toolchain report (Go 1.27.4, golangci-lint 2.16.0).
+- **Reproducible local release artifacts** (`make release-artifacts`):
+  `darwin`/`linux` archives plus `SHA256SUMS`, byte-identical across repeated
+  builds and source directories; local only, nothing published.
+- **`gek upgrade`** — offline (embedded assets) config refresh reusing the
+  `gek init` planner; dry-run default, never overwrites local edits
+  (`*.kit-new` staging), `--dry-run --apply` fails closed (exit `2`).
+- **`gek explain`** — offline explanations for `ARCH001`–`ARCH005`
+  (`--list`, text/json/markdown); unknown rule exits `2`.
+
+### v0.5.0 (M7) — review feedback formats and comparison (local, not published)
+
+- **Report formats** — `diff`/`audit`/`check`/`verify`/`check-architecture`
+  accept `--format gitlab|sarif|summary`; gate exit codes unchanged across
+  formats.
+- **`gek compare`** — new/fixed/existing deltas between two complete audit
+  JSON reports, gated by comparability evidence; non-comparable reports
+  return exit `0` with `comparable: false` and concrete reasons (exit `2`
+  only on unreadable/unparseable JSON or invalid flags).
+- **Pilot replay** — offline synthetic procedure using production commands
+  only; it does not constitute real pilot evidence, and M8/M9/v1.0 remain
+  blocked on actual adopter input.
+
+## [M5–M5.5] - unreleased (historical; superseded by the unified `gek` CLI in v0.3.0)
+
 M5 (v0.3.0-dev) — Ousterhout Phase 2: opt-in design telemetry and an
-experimental pass-through audit analyzer.
+experimental pass-through audit analyzer. Implemented when `kit-engine` and
+the shell wrappers were still current; both were retired in v0.3.0 (M6), so
+the `kit-engine`/`scripts/` command names below are historical.
 
 ### Added
 

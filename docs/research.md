@@ -132,9 +132,12 @@ golangci-lint 2.16.0):
   error-path returns, aliases, generics, generated-file skipping, and YAML
   boundary globs.
 - `archcheck` fails closed (exit 1) on missing config, unknown YAML keys, or
-  invalid config; reports findings with exit 3 and `[ARCH00X]` prefix.
+  invalid config; usage/flag parse errors exit 2; findings are reported with
+  exit 3 in text mode (with `-json`, findings are reported with exit 0) and
+  the `[ARCH00X]` prefix.
 - `gek diff` fails closed (exit 2) when the base revision or merge-base
-  cannot be resolved (for example shallow clone); `gek gate-integrity`
+  cannot be resolved (for example shallow history without the base commit);
+  `gek gate-integrity`
   flags added suppressions and enforcement-file edits; `gek init`
   is non-destructive and preflights symlinked ancestor paths before writing.
 - Experiment 1/2 behaviors cited above as observations (Go named types catching

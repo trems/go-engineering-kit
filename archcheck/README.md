@@ -26,15 +26,17 @@ go build -o /tmp/archcheck ./cmd/archcheck
 # Standalone, auto-discovering archcheck.yaml from each package directory
 /tmp/archcheck ./...
 
-# Through go vet (verified)
-go vet -vettool=$(which archcheck) ./...
+# Through go vet (verified; auto-discovery finds archcheck.yaml per module)
+ARCHCHECK_CONFIG="$PWD/archcheck.yaml" go vet -vettool="$(which archcheck)" ./...
 ```
 
 Exit codes follow the `go/analysis` multichecker contract:
 
-- `0` — no findings
+- `0` — no findings (text mode); with `-json`, also reported when findings
+  exist (the multichecker `-json` mode exits `0`; that is what `gek` parses)
 - `1` — config error, package load error, or analyzer error
-- `3` — findings were reported
+- `2` — usage or flag parse error (unknown flag, bad flag value)
+- `3` — findings were reported (text mode)
 
 When invoked through `gek` (`check-architecture`, `verify`, `diff`, `audit`),
 `gek` resolves the binary via explicit `--archcheck-bin`,
@@ -63,6 +65,13 @@ message. It never silently passes with zero findings. Decoding is strict
 required. Omitted sections keep safe defaults (`exclude_generated: true`,
 analyzers enabled, `constructor_prefixes: ["New", "Parse"]`,
 `dto_marker: "archcheck:dto"`, `require_dto_reason: true`).
+
+Under `go vet -vettool=<archcheck>`, the vettool runs with the working
+directory set to each analyzed package's directory, so a **relative**
+`ARCHCHECK_CONFIG` path resolves per package and usually fails for
+multi-package modules. Pass an absolute path
+(`ARCHCHECK_CONFIG="$PWD/archcheck.yaml"`) or rely on auto-discovery, which
+walks upward from each package and stops at `go.mod`.
 
 ## Schema (`archcheck.yaml`)
 
@@ -133,8 +142,10 @@ Rules and boundaries have an independent severity tier:
 `blocking`, `advisory`, `audit`, or `off`. Enabled rules and boundaries default to
 `blocking` except for experimental ARCH005. Omit `passthrough` to leave it
 off, or add `passthrough: {enabled: true}` for audit severity. Disabled
-analyzers require `off` if severity is explicit. Standalone archcheck exits
-3 for reported findings, including audit findings. Use `-min-severity=blocking`
+analyzers require `off` if severity is explicit. Standalone archcheck exits 3
+for reported findings in text mode, including audit findings (with `-json` it
+exits `0` and the findings are in the JSON document). Use
+`-min-severity=blocking`
 to report only blockers.
 
 Diagnostics keep `[ARCH00X]` and mark non-blocking tiers:
@@ -259,8 +270,9 @@ matching `exclude_paths`.
 ## golangci-lint Compatibility
 
 - **Standalone binary** — verified (`archcheck [-config <path>] ./...`).
-- **`go vet -vettool`** — verified (`go vet -vettool=$(which archcheck) ./...`)
-  using `ARCHCHECK_CONFIG` or auto-discovered `archcheck.yaml`. Findings cause
+- **`go vet -vettool`** — verified (`ARCHCHECK_CONFIG="$PWD/archcheck.yaml"
+  go vet -vettool="$(which archcheck)" ./...`, or auto-discovered
+  `archcheck.yaml`; see [Configuration Resolution](#configuration-resolution-fail-closed)). Findings cause
   `go vet` to fail; config/load errors fail closed.
 - **golangci-lint linters** — these analyzers are **not built into**
   golangci-lint. Running `golangci-lint run` does not invoke `archcheck`. Use

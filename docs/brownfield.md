@@ -138,9 +138,12 @@ handle `archcheck` or gate integrity.
 - `gek diff` exit codes: `0` clean (advisory/audit findings allowed; gate
   findings also allowed unless `--fail-on-gate`), `1` blocking findings (or
   advisory with `--fail-on-advisory`, or gate findings with `--fail-on-gate`),
-  `2` fail-closed baseline/environment error (missing revision, shallow clone,
-  missing tool/config). It **fails closed** if the base revision or merge-base
+  `2` fail-closed baseline/environment error (missing revision, missing
+  tool/config). It **fails closed** if the base revision or merge-base
   cannot be resolved — it never exits `0` because Git data was unavailable.
+  A shallow clone whose base/merge-base commit is present can still compute a
+  complete diff; the fail-closed trigger is the unresolvable base or
+  merge-base (typical of shallow history), not shallowness itself.
 - With `--format json`, `gek diff` always emits a **single valid JSON document**
   including `gate_findings`, even on gate-only changes with no Go edits. Pass
   `--no-gate-integrity` to skip the integrated gate check when running it as a
@@ -213,6 +216,12 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
 - `--new-from-rev=<sha>` may fail or (worse, in wrappers that ignore errors)
   produce misleading results.
 
+A shallow clone is not rejected on its own: if the base ref and merge-base
+commit are present (for example a single-branch shallow clone whose base is
+`HEAD`), `gek diff` computes a complete diff normally. The fail-closed exit `2`
+happens when the base or merge-base commit is missing — the common shallow
+case.
+
 **Rules:**
 
 - Set `GIT_DEPTH: 0` for incremental MR jobs (full clone), **or** fetch
@@ -237,8 +246,9 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
   closed. `GIT_DEPTH: 0` is simpler and recommended for MR jobs; cache Go
   modules and lint caches separately so full history does not slow builds.
 - `gek diff` verifies `git rev-parse --verify "${BASE_REV}^{commit}"` and
-  `git merge-base HEAD "$BASE_REV"` before running any linter; missing object,
-  shallow-history error, or empty merge-base → exit code `2` with instructions.
+  `git merge-base HEAD "$BASE_REV"` before running any linter; a missing
+  object or commit (including shallow history without the base/merge-base
+  commit) or an empty merge-base → exit code `2` with instructions.
   CI must not use `|| true` or `allow_failure: true` on these jobs.
 
 ## 5. Multi-Module Repositories
