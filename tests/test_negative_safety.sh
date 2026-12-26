@@ -15,7 +15,15 @@ command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found" >&2
 STRICT="$KIT_ROOT/profiles/strict/.golangci.yml"
 [ -f "$STRICT" ] || { echo "missing $STRICT (profiles/ not built yet)" >&2; exit 1; }
 
-# Build archcheck if needed (fail closed: this suite cannot skip silently).
+WORK=$(tmpdir)
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+# Build gek + archcheck if needed (fail closed: cannot skip silently).
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || { echo "gek build failed" >&2; exit 1; }
+	GEK="$WORK/gek"
+fi
 ARCHCHECK="$KIT_ROOT/bin/archcheck"
 if [ ! -x "$ARCHCHECK" ]; then
 	if [ -f "$KIT_ROOT/archcheck/cmd/archcheck/main.go" ]; then
@@ -30,9 +38,6 @@ fi
 LAYERED="$KIT_ROOT/fixtures/layered-service"
 NONSTD="$KIT_ROOT/fixtures/nonstandard-layout"
 EXAMPLES="$KIT_ROOT/examples"
-WORK=$(tmpdir)
-trap 'rm -rf "$WORK"' EXIT INT TERM
-
 MODULE="example.com/fixtures/layered-service"
 
 fresh_layered() {
@@ -397,7 +402,7 @@ run_capture out rc git add -A
 run_capture out rc git -c user.email=t@t -c user.name=t commit -qm init
 printf 'exclude-dirs:\n  - internal\n' >.golangci.yml
 printf '# weakened\nversion: 1\n' >archcheck.yaml
-run_capture out rc sh "$KIT_ROOT/scripts/check-gate-integrity.sh" --repo "$WORK/gate" --fail-on-findings
+run_capture out rc "$GEK" gate-integrity --repo "$WORK/gate" --fail-on-findings
 assert_rc "gate integrity fails on touched gate files" 1 "$rc"
 assert_contains "gate integrity names the lint config" "GATE-CONFIG" "$out"
 cd "$KIT_ROOT"
@@ -409,7 +414,7 @@ run_capture out rc git init -q .
 run_capture out rc git add -A
 run_capture out rc git -c user.email=t@t -c user.name=t commit -qm init
 printf '\nfunc badDump(o Order) map[string]any { return map[string]any{"id": o.id} }\n' >>internal/domain/order.go
-run_capture out rc sh "$KIT_ROOT/scripts/check-gate-integrity.sh" --repo "$WORK/gatemap"
+run_capture out rc "$GEK" gate-integrity --repo "$WORK/gatemap"
 assert_contains "gate integrity: map[string]any in domain is flagged" "MAP-ANY-DOMAIN" "$out"
 cd "$KIT_ROOT"
 
@@ -420,7 +425,7 @@ run_capture out rc git init -q .
 run_capture out rc git add -A
 run_capture out rc git -c user.email=t@t -c user.name=t commit -qm init
 printf '\n// an ordinary comment\nfunc ordinary() int { return 1 }\n' >>internal/service/orders.go
-run_capture out rc sh "$KIT_ROOT/scripts/check-gate-integrity.sh" --repo "$WORK/gateclean"
+run_capture out rc "$GEK" gate-integrity --repo "$WORK/gateclean"
 assert_contains "gate integrity: clean change is not flagged" "No gate-weakening" "$out"
 cd "$KIT_ROOT"
 

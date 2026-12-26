@@ -1,12 +1,12 @@
 #!/bin/sh
 # test_m5_telemetry.sh - M5 (v0.3.0) Ousterhout Phase 2 suite:
-#   1. kit-engine audit --design-metrics (text/json/markdown), omitted when unset,
-#      never alters exit code, fail-closed exit 2 without kit-engine
+#   1. gek audit --design-metrics (text/json/markdown), omitted when unset,
+#      never alters exit code, fail-closed exit 2 without golangci-lint
 #   2. archcheck [ARCH005] passthrough: omitted=off, enabled:true defaults to
-#      audit (exit 0 in kit-engine audit/check-architecture), --rule-severity
+#      audit (exit 0 in gek audit/check-architecture), --rule-severity
 #      ARCH005=advisory + --fail-on-advisory -> exit 1, blocking -> exit 1
-#   3. Shell fallback ARCH005 audit summary + YAML/docs sanity
-#   4. Dogfood: --design-metrics on kit/ itself produces valid JSON/text
+#   3. ARCH005 audit summary + YAML/docs sanity
+#   4. Dogfood: --design-metrics on the root module produces valid JSON/text
 set -u
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -21,10 +21,10 @@ command -v ruby >/dev/null 2>&1 || { echo "ruby not found" >&2; exit 1; }
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-KIT_ENGINE="$KIT_ROOT/bin/kit-engine"
-if [ ! -x "$KIT_ENGINE" ]; then
-	(cd "$KIT_ROOT/kit" && go build -o "$WORK/kit-engine" ./cmd/kit-engine) || exit 1
-	KIT_ENGINE="$WORK/kit-engine"
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
+	GEK="$WORK/gek"
 fi
 ARCHCHECK="$KIT_ROOT/bin/archcheck"
 if [ ! -x "$ARCHCHECK" ]; then
@@ -32,18 +32,19 @@ if [ ! -x "$ARCHCHECK" ]; then
 	ARCHCHECK="$WORK/archcheck"
 fi
 
-# Isolated script copy without bin/ so we can test shell fallback cleanly.
-NOENG_KIT="$WORK/noeng-kit"
-mkdir -p "$NOENG_KIT/scripts" "$NOENG_KIT/profiles"
-cp "$KIT_ROOT/scripts/kit-check.sh" "$KIT_ROOT/scripts/check-changes.sh" "$NOENG_KIT/scripts/"
-cp -R "$KIT_ROOT/profiles/." "$NOENG_KIT/profiles/"
-
 ISOBIN="$WORK/isobin"
 mkdir -p "$ISOBIN"
 for _b in go gofmt golangci-lint git ruby; do
 	ln -s "$(command -v "$_b")" "$ISOBIN/$_b" || exit 1
 done
 ln -s "$ARCHCHECK" "$ISOBIN/archcheck"
+
+# Isolated PATH without golangci-lint for fail-closed tests.
+NOGOLINT="$WORK/nogolint"
+mkdir -p "$NOGOLINT"
+for _b in go gofmt git ruby; do
+	ln -s "$(command -v "$_b")" "$NOGOLINT/$_b" || exit 1
+done
 
 # --- Fixture repo -----------------------------------------------------------
 REPO="$WORK/repo"
@@ -104,19 +105,19 @@ EOF
 
 # --- 1. --design-metrics omitted by default, present when enabled -----------
 t "audit without --design-metrics omits design_metrics in JSON"
-OUT=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --format json 2>"$WORK/e1")
+OUT=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --format json 2>"$WORK/e1")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_not_contains "json" "design_metrics" "$OUT"
 
 t "audit without --design-metrics omits Design Metrics in text"
-OUT_TXT=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --format text 2>"$WORK/e1t")
+OUT_TXT=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --format text 2>"$WORK/e1t")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_not_contains "text" "Design Metrics" "$OUT_TXT"
 
 t "audit --design-metrics JSON structure and metrics"
-OUT_JSON=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format json 2>"$WORK/e2")
+OUT_JSON=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format json 2>"$WORK/e2")
 RC=$?
 assert_eq "rc" "0" "$RC"
 if ruby -rjson -e '
@@ -141,29 +142,31 @@ else
 fi
 
 t "audit --design-metrics text output"
-OUT_DM_TXT=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format text 2>"$WORK/e2t")
+OUT_DM_TXT=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format text 2>"$WORK/e2t")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "section" "Design Metrics" "$OUT_DM_TXT"
 assert_contains "pkg" "internal/core" "$OUT_DM_TXT"
 
 t "audit --design-metrics markdown output"
-OUT_DM_MD=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format markdown 2>"$WORK/e2m")
+OUT_DM_MD=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format markdown 2>"$WORK/e2m")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "heading" "## Design Metrics" "$OUT_DM_MD"
 
-t "kit-check.sh audit --design-metrics forwards to kit-engine"
-OUT_WRAP=$(sh "$KIT_ROOT/scripts/kit-check.sh" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format text 2>"$WORK/e2w")
+t "gek audit --design-metrics works from an unrelated CWD with embedded profile (no kit-root)"
+UCWD="$WORK/ucwd"
+mkdir -p "$UCWD"
+OUT_WRAP=$(cd "$UCWD" && "$GEK" audit --dir "$REPO" --profile minimal --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics --format text 2>"$WORK/e2w")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "section" "Design Metrics" "$OUT_WRAP"
 
-t "kit-check.sh audit --design-metrics without kit-engine fails closed (exit 2)"
-PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$REPO" --profile minimal --design-metrics >"$WORK/e3out" 2>"$WORK/e3err"
+t "gek audit --design-metrics fails closed (exit 2) when golangci-lint is missing from PATH"
+PATH="$NOGOLINT:/usr/bin:/bin" "$GEK" audit --dir "$REPO" --profile minimal --archcheck-bin "$ARCHCHECK" --archcheck-config "$REPO/archcheck-omitted.yaml" --design-metrics >"$WORK/e3out" 2>"$WORK/e3err"
 RC=$?
 assert_eq "rc" "2" "$RC"
-assert_contains "stderr" "kit-engine" "$(cat "$WORK/e3err")"
+assert_contains "stderr" "golangci-lint" "$(cat "$WORK/e3err")"
 
 t "audit --design-metrics never masks blocking finding"
 BADREPO="$WORK/badrepo"
@@ -182,7 +185,7 @@ func f() {
 	os.Remove("nonexistent")
 }
 EOF
-"$KIT_ENGINE" audit --dir "$BADREPO" --profile minimal --kit-root "$KIT_ROOT" --design-metrics --format json >"$WORK/badout" 2>"$WORK/baderr"
+"$GEK" audit --dir "$BADREPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --design-metrics --format json >"$WORK/badout" 2>"$WORK/baderr"
 RC=$?
 assert_eq "rc" "1" "$RC"
 assert_contains "json" "design_metrics" "$(cat "$WORK/badout")"
@@ -199,41 +202,42 @@ RC=$?
 assert_eq "rc" "3" "$RC"
 assert_contains "diag" '\[ARCH005\] \[audit\] passthrough:' "$(cat "$WORK/a1")"
 
-t "kit-engine audit with default ARCH005 audit exits 0"
-OUT_AUD=$("$KIT_ENGINE" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --format text 2>"$WORK/a2")
+t "gek audit with default ARCH005 audit exits 0"
+OUT_AUD=$("$GEK" audit --dir "$REPO" --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --format text 2>"$WORK/a2")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "section" "AUDIT (1):" "$OUT_AUD"
 assert_contains "rule" '\[ARCH005\]' "$OUT_AUD"
 
-t "kit-engine check-architecture with default ARCH005 audit exits 0"
-OUT_CA=$("$KIT_ENGINE" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --format text 2>"$WORK/a3")
+t "gek check-architecture with default ARCH005 audit exits 0"
+OUT_CA=$("$GEK" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --format text 2>"$WORK/a3")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "rule" '\[ARCH005\]' "$OUT_CA"
 
 t "ARCH005=advisory without --fail-on-advisory exits 0"
-OUT_ADV=$("$KIT_ENGINE" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=advisory --format text 2>"$WORK/a4")
+OUT_ADV=$("$GEK" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=advisory --format text 2>"$WORK/a4")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "section" "ADVISORY (1):" "$OUT_ADV"
 
 t "ARCH005=advisory with --fail-on-advisory exits 1"
-"$KIT_ENGINE" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=advisory --fail-on-advisory --format text >"$WORK/a5" 2>&1
+"$GEK" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=advisory --fail-on-advisory --format text >"$WORK/a5" 2>&1
 RC=$?
 assert_eq "rc" "1" "$RC"
 
 t "ARCH005=blocking exits 1"
-OUT_BLK=$("$KIT_ENGINE" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=blocking --format text 2>"$WORK/a6")
+OUT_BLK=$("$GEK" check-architecture --dir "$REPO" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --rule-severity ARCH005=blocking --format text 2>"$WORK/a6")
 RC=$?
 assert_eq "rc" "1" "$RC"
 assert_contains "section" "BLOCKING (1):" "$OUT_BLK"
 
-t "shell fallback audit treats ARCH005 [audit] as exit 0 and summarizes count"
-OUT_SH=$(PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$REPO" --profile minimal --archcheck-bin "$ARCHCHECK" 2>"$WORK/a7")
+t "gek audit treats ARCH005 [audit] as exit 0 and renders the AUDIT section"
+OUT_SH=$("$GEK" audit --dir "$REPO" --profile minimal --archcheck-bin "$ARCHCHECK" --format text 2>"$WORK/a7")
 RC=$?
 assert_eq "rc" "0" "$RC"
-assert_contains "summary" "ARCH005: 1" "$OUT_SH"
+assert_contains "summary" "AUDIT (1):" "$OUT_SH"
+assert_contains "rule" '\[ARCH005\]' "$OUT_SH"
 
 # --- 3. Templates & docs sanity ---------------------------------------------
 t "templates/archcheck.yaml is valid YAML and documents passthrough"
@@ -252,13 +256,13 @@ assert_contains "workflow checklist" "--design-metrics" "$(cat "$KIT_ROOT/docs/a
 EMPTY_DIR="$WORK/empty"
 mkdir -p "$EMPTY_DIR"
 t "--explain-metrics works in empty directory (text/json/markdown, invalid=2)"
-EXP_TXT=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics 2>"$WORK/exp1")
+EXP_TXT=$(cd "$EMPTY_DIR" && "$GEK" audit --explain-metrics 2>"$WORK/exp1")
 RC=$?
 assert_eq "text rc" "0" "$RC"
 assert_contains "depth_ratio" "depth_ratio" "$EXP_TXT"
 assert_contains "shallow-api" "shallow-api" "$EXP_TXT"
 
-EXP_JSON=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" check-changes --explain-metrics --format json 2>"$WORK/exp2")
+EXP_JSON=$(cd "$EMPTY_DIR" && "$GEK" diff --explain-metrics --format json 2>"$WORK/exp2")
 RC=$?
 assert_eq "json rc" "0" "$RC"
 if ruby -rjson -e 'd=JSON.parse(STDIN.read); raise "missing keys" unless d["metrics"] && d["signals"] && d["delta_cues"]' <<EOF
@@ -270,39 +274,46 @@ else
 	fail "explain json validation failed: $EXP_JSON"
 fi
 
-EXP_MD=$(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics --format markdown 2>"$WORK/exp3")
+EXP_MD=$(cd "$EMPTY_DIR" && "$GEK" audit --explain-metrics --format markdown 2>"$WORK/exp3")
 RC=$?
 assert_eq "md rc" "0" "$RC"
 assert_contains "md heading" "# " "$EXP_MD"
 
-(cd "$EMPTY_DIR" && "$KIT_ENGINE" audit --explain-metrics --format yaml) >"$WORK/exp4" 2>&1
+(cd "$EMPTY_DIR" && "$GEK" audit --explain-metrics --format yaml) >"$WORK/exp4" 2>&1
 RC=$?
 assert_eq "invalid format rc" "2" "$RC"
 
-t "wrappers forward --explain-metrics and fail closed (exit 2) without kit-engine"
-OUT_EW=$(sh "$KIT_ROOT/scripts/kit-check.sh" audit --dir "$EMPTY_DIR" --explain-metrics --kit-engine-bin "$KIT_ENGINE" 2>"$WORK/ew1")
+t "gek audit/diff --explain-metrics work from an unrelated CWD and need no external tools"
+OUT_EW=$(cd "$EMPTY_DIR" && "$GEK" audit --explain-metrics 2>"$WORK/ew1")
 RC=$?
-assert_eq "kit-check forward rc" "0" "$RC"
-assert_contains "kit-check explain" "depth_ratio" "$OUT_EW"
+assert_eq "audit explain rc" "0" "$RC"
+assert_contains "audit explain" "depth_ratio" "$OUT_EW"
 
-OUT_EW2=$(sh "$KIT_ROOT/scripts/check-changes.sh" --dir "$EMPTY_DIR" --explain-metrics --kit-engine-bin "$KIT_ENGINE" 2>"$WORK/ew2")
+OUT_EW2=$(cd "$EMPTY_DIR" && "$GEK" diff --explain-metrics 2>"$WORK/ew2")
 RC=$?
-assert_eq "check-changes forward rc" "0" "$RC"
-assert_contains "check-changes explain" "shallow-api" "$OUT_EW2"
+assert_eq "diff explain rc" "0" "$RC"
+assert_contains "diff explain" "shallow-api" "$OUT_EW2"
 
-PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew3" 2>&1
+PATH="$NOGOLINT:/usr/bin:/bin" "$GEK" audit --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew3" 2>&1
 RC=$?
-assert_eq "kit-check no-engine rc" "2" "$RC"
+assert_eq "audit explain works without golangci-lint rc" "0" "$RC"
 
-PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew4" 2>&1
+PATH="$NOGOLINT:/usr/bin:/bin" "$GEK" diff --dir "$EMPTY_DIR" --explain-metrics >"$WORK/ew4" 2>&1
 RC=$?
-assert_eq "check-changes no-engine rc" "2" "$RC"
+assert_eq "diff explain works without golangci-lint rc" "0" "$RC"
 
-PATH="$ISOBIN:/usr/bin:/bin" sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$REPO" --design-metrics >"$WORK/ew5" 2>&1
+# diff --design-metrics on a real change fails closed (exit 2) when the linter is missing.
+NOGIT="$WORK/nogit-diff"
+mkdir -p "$NOGIT"
+printf 'module example.com/m5nogit\n\ngo 1.26.0\n' >"$NOGIT/go.mod"
+printf 'package m5nogit\n\nfunc Ok() {}\n' >"$NOGIT/x.go"
+(cd "$NOGIT" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm init) || exit 1
+printf '\n// changed\n' >>"$NOGIT/x.go"
+PATH="$NOGOLINT:/usr/bin:/bin" "$GEK" diff --dir "$NOGIT" --base HEAD --profile minimal --design-metrics >"$WORK/ew5" 2>&1
 RC=$?
-assert_eq "check-changes --design-metrics no-engine rc" "2" "$RC"
+assert_eq "diff --design-metrics missing golangci-lint rc" "2" "$RC"
 
-# --- 3c. M5.5: check-changes --design-metrics PR delta + Trace2 read-only ---
+# --- 3c. M5.5: gek diff --design-metrics PR delta + Trace2 read-only ---
 DREPO="$WORK/drepo"
 mkdir -p "$DREPO/internal/dep" "$DREPO/internal/core" "$DREPO/internal/gone"
 cat >"$DREPO/go.mod" <<'EOF'
@@ -369,22 +380,22 @@ func New() int { return 1 }
 EOF
 rm -rf "$DREPO/internal/gone"
 
-t "check-changes without --design-metrics omits design_metrics_delta"
-CC_PLAIN=$("$KIT_ENGINE" check-changes --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --format json 2>"$WORK/cc0")
+t "gek diff without --design-metrics omits design_metrics_delta"
+CC_PLAIN=$("$GEK" diff --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --format json 2>"$WORK/cc0")
 RC=$?
 assert_eq "plain rc" "0" "$RC"
 assert_not_contains "omitted delta" "design_metrics_delta" "$CC_PLAIN"
 
-t "check-changes --design-metrics PR delta + Trace2 read-only .git/index"
+t "gek diff --design-metrics PR delta + Trace2 read-only .git/index"
 IDX_BEFORE=$(shasum -a 256 "$DREPO/.git/index" | awk '{print $1}')
 TRACE="$WORK/trace2.jsonl"
-CC_JSON=$(GIT_TRACE2_EVENT="$TRACE" "$KIT_ENGINE" check-changes --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --design-metrics --format json 2>"$WORK/cc1")
+CC_JSON=$(GIT_TRACE2_EVENT="$TRACE" "$GEK" diff --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --design-metrics --format json 2>"$WORK/cc1")
 RC=$?
 assert_eq "delta rc" "0" "$RC"
 IDX_AFTER=$(shasum -a 256 "$DREPO/.git/index" | awk '{print $1}')
 assert_eq "index sha256 unchanged" "$IDX_BEFORE" "$IDX_AFTER"
 if [ -f "$TRACE" ] && grep -q 'do_write_index.*true' "$TRACE"; then
-	fail "git wrote .git/index during check-changes --design-metrics"
+	fail "git wrote .git/index during gek diff --design-metrics"
 else
 	ok
 fi
@@ -411,15 +422,15 @@ else
 	fail "PR delta JSON validation failed: $CC_JSON"
 fi
 
-CC_TXT=$(sh "$KIT_ROOT/scripts/check-changes.sh" --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --kit-engine-bin "$KIT_ENGINE" --design-metrics --format text 2>"$WORK/cc2")
+CC_TXT=$("$GEK" diff --dir "$DREPO" --base HEAD --profile minimal --kit-root "$KIT_ROOT" --design-metrics --format text 2>"$WORK/cc2")
 RC=$?
 assert_eq "delta text rc" "0" "$RC"
 assert_contains "delta text heading" "Design Metrics Delta" "$CC_TXT"
 assert_contains "delta text hint" "--explain-metrics" "$CC_TXT"
 
 # --- 4. Dogfood: --design-metrics on kit/ itself ----------------------------
-t "dogfood audit --design-metrics on kit/ JSON"
-DOG_JSON=$("$KIT_ENGINE" audit --dir "$KIT_ROOT/kit" --profile strict --kit-root "$KIT_ROOT" --design-metrics --format json 2>"$WORK/dogerr")
+t "dogfood audit --design-metrics on root module JSON (kit/cmd + kit/internal)"
+DOG_JSON=$("$GEK" audit --dir "$KIT_ROOT" --profile strict --multi-module off --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --design-metrics --format json 2>"$WORK/dogerr")
 RC=$?
 assert_eq "rc" "0" "$RC"
 if ruby -rjson -e '
@@ -437,8 +448,8 @@ else
 	fail "dogfood kit/ JSON validation failed"
 fi
 
-t "dogfood audit --design-metrics on kit/ text"
-DOG_TXT=$("$KIT_ENGINE" audit --dir "$KIT_ROOT/kit" --profile strict --kit-root "$KIT_ROOT" --design-metrics --format text 2>"$WORK/dogerr2")
+t "dogfood audit --design-metrics on root module text"
+DOG_TXT=$("$GEK" audit --dir "$KIT_ROOT" --profile strict --multi-module off --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --design-metrics --format text 2>"$WORK/dogerr2")
 RC=$?
 assert_eq "rc" "0" "$RC"
 assert_contains "section" "Design Metrics" "$DOG_TXT"

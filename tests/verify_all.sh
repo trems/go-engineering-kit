@@ -44,12 +44,21 @@ HAVE_PROFILES=0
 [ -f "$KIT_ROOT/profiles/standard/.golangci.yml" ] && HAVE_PROFILES=1
 HAVE_ARCHCHECK=0
 [ -d "$KIT_ROOT/archcheck" ] && HAVE_ARCHCHECK=1
+# gek is a required M6 component: root go.mod + kit/cmd/gek. Missing either
+# must skip (and thus make the run INCOMPLETE), never silently pass.
+HAVE_GEK_SRC=0
+if [ -f "$KIT_ROOT/go.mod" ] && [ -f "$KIT_ROOT/kit/cmd/gek/main.go" ]; then
+	HAVE_GEK_SRC=1
+fi
 
 echo "go-engineering-kit verification"
-echo "golangci-lint: $HAVE_GOLANGCI  profiles: $HAVE_PROFILES  archcheck: $HAVE_ARCHCHECK"
+echo "golangci-lint: $HAVE_GOLANGCI  profiles: $HAVE_PROFILES  archcheck: $HAVE_ARCHCHECK  gek-src: $HAVE_GEK_SRC"
 
 if [ "$HAVE_GOLANGCI" = "0" ]; then
 	echo "WARNING: golangci-lint missing from PATH; lint-dependent suites will be skipped and verify-all will fail closed" >&2
+fi
+if [ "$HAVE_GEK_SRC" = "0" ]; then
+	echo "WARNING: go.mod or kit/cmd/gek missing; gek build/tests will be skipped and verify-all will fail closed" >&2
 fi
 
 step "examples: vet+test+antipattern" \
@@ -62,18 +71,21 @@ step "fixtures: vet+test (race)" \
 	 cd '$KIT_ROOT/fixtures/nonstandard-layout' && go vet ./... && go test -race -count=1 ./..."
 
 if [ "$HAVE_ARCHCHECK" = "1" ]; then
-	step "archcheck: build" "cd '$KIT_ROOT' && make build-archcheck"
+	step "archcheck: build" "cd '$KIT_ROOT/archcheck' && go build -o '$KIT_ROOT/bin/archcheck' ./cmd/archcheck"
 	step "archcheck: module tests" "cd '$KIT_ROOT/archcheck' && go vet ./... && go test -count=1 ./..."
 else
 	skip_step "archcheck build+tests" "archcheck/ missing"
 fi
 
-if [ -d "$KIT_ROOT/kit" ]; then
-	step "kit-engine: build" "cd '$KIT_ROOT' && make build-kit-engine"
-	step "kit-engine: module tests" "cd '$KIT_ROOT/kit' && go vet ./... && go test -race -count=1 ./..."
+if [ "$HAVE_GEK_SRC" = "1" ]; then
+	step "gek: build" "cd '$KIT_ROOT' && go build -o '$KIT_ROOT/bin/gek' ./kit/cmd/gek"
+	step "gek: offline build" \
+		"cd '$KIT_ROOT' && _d=\$(mktemp -d \"\${TMPDIR:-/tmp}/gek-offline.XXXXXX\") && \
+		 CGO_ENABLED=0 GOPROXY=off go build -o \"\$_d/gek\" ./kit/cmd/gek && rm -rf \"\$_d\""
+	step "gek: vet+test (race)" "cd '$KIT_ROOT' && go vet ./... && go test -race -count=1 ./..."
 else
-	# Fail-closed: kit-engine is a required v0.2.0 component, never silently absent.
-	skip_step "kit-engine build+tests" "kit/ missing"
+	# Fail-closed: gek is a required v0.3.0 component, never silently absent.
+	skip_step "gek build+vet+tests" "go.mod or kit/cmd/gek missing"
 fi
 
 if [ "$HAVE_PROFILES" = "1" ] && [ "$HAVE_GOLANGCI" = "1" ]; then
@@ -84,12 +96,12 @@ if [ "$HAVE_PROFILES" = "1" ] && [ "$HAVE_GOLANGCI" = "1" ]; then
 
 	step "suite: profiles" "sh '$TESTS_DIR/test_profiles.sh'"
 
-	if [ "$HAVE_ARCHCHECK" = "1" ] && [ -d "$KIT_ROOT/kit" ]; then
-		step "dogfood: strict lint (kit+archcheck)" \
-			"cd '$KIT_ROOT/archcheck' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./... && \
-			 cd '$KIT_ROOT/kit' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./..."
+	if [ "$HAVE_ARCHCHECK" = "1" ] && [ "$HAVE_GEK_SRC" = "1" ]; then
+		step "dogfood: strict lint (root+kit+archcheck)" \
+			"cd '$KIT_ROOT' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' . ./kit/... && \
+			 cd '$KIT_ROOT/archcheck' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./..."
 	else
-		skip_step "dogfood: strict lint" "archcheck/ or kit/ missing"
+		skip_step "dogfood: strict lint" "archcheck/ or go.mod/kit/cmd/gek missing"
 	fi
 else
 	skip_step "profiles/config verify" "profiles/ or golangci-lint missing"
@@ -101,6 +113,12 @@ step "suite: makefile & ci" "sh '$TESTS_DIR/test_makefile_and_ci.sh'"
 # Skip (never silently pass) if the suite script is absent — sandbox copies
 # of verify_all stub only a subset of suites, and a missing suite must keep
 # the run INCOMPLETE.
+if [ -f "$TESTS_DIR/test_m6_gek.sh" ]; then
+	step "suite: m6 gek" "sh '$TESTS_DIR/test_m6_gek.sh'"
+else
+	skip_step "suite: m6 gek" "test_m6_gek.sh missing"
+fi
+
 if [ -f "$TESTS_DIR/test_m0_reliability.sh" ]; then
 	step "suite: m0 reliability" "sh '$TESTS_DIR/test_m0_reliability.sh'"
 else
@@ -138,9 +156,9 @@ else
 fi
 
 if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
-	# The brownfield suite exits 2 when its kit-engine block is skipped
-	# (kit/ absent): count that as a skip, not a failure — the shell-fallback
-	# checks inside it still ran. No set -e here, so the rc capture is plain.
+	# The brownfield suite exits 2 only when it is partially skipped
+	# (e.g. a sandbox copy): count that as a skip, not a failure. No set -e
+	# here, so the rc capture is plain.
 	printf '\n==> suite: brownfield\n'
 	_bf_start=$(date +%s)
 	sh "$TESTS_DIR/test_brownfield.sh"
@@ -150,7 +168,7 @@ if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
 		printf '%-28s %-6s %3ds\n' "suite: brownfield" PASS "$((_bf_end - _bf_start))" >>"$RESULTS"
 	elif [ "$_bf_rc" = "2" ]; then
 		SKIPPED=$((SKIPPED + 1))
-		printf '%-28s SKIP (%s)\n' "suite: brownfield" "kit-engine block skipped, kit/ missing" >>"$RESULTS"
+		printf '%-28s SKIP (%s)\n' "suite: brownfield" "brownfield suite reported incomplete (exit 2)" >>"$RESULTS"
 	else
 		FAILED=$((FAILED + 1))
 		printf '%-28s %-6s %3ds\n' "suite: brownfield" FAIL "$((_bf_end - _bf_start))" >>"$RESULTS"

@@ -2,14 +2,14 @@
 # test_m3_policy_and_adoption.sh - M3 policy & adoption verification suite:
 #   1. ARCH004 order-independence (overlapping boundaries, soft-first vs
 #      hard-first, targeted ARCH004:<name> overrides)
-#   2. Unified severity policy & exit codes across check-changes, audit,
-#      check-architecture, verify (single & multi-module, engine & shell
-#      fallback), including ARCHCHECK_MIN_SEVERITY=blocking non-suppression
+#   2. Unified severity policy & exit codes across gek diff, audit,
+#      check-architecture, verify (single & multi-module, embedded profile,
+#      unrelated CWD), including ARCHCHECK_MIN_SEVERITY=blocking non-suppression
 #   3. Native golangci-lint Severity preserved as tool_severity in JSON
-#   4. Non-shadowing adoption in preview-adopt.sh (.golangci.yaml <->
+#   4. Non-shadowing adoption in `gek init` (.golangci.yaml <->
 #      .golangci.yml, .archcheck.yaml <-> archcheck.yaml, idempotency,
 #      .kit-new preservation, .gitignore preflight)
-#   5. gate-integrity parity (alternate configs, kit/, shell fail-closed on
+#   5. gate-integrity (alternate configs, kit/, fail-closed on
 #      git diff/ls-files/check-ignore errors) & CI YAML validity
 set -u
 
@@ -27,17 +27,17 @@ WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 ARCHCHECK="$KIT_ROOT/bin/archcheck"
-KIT_ENGINE="$KIT_ROOT/bin/kit-engine"
 if [ ! -x "$ARCHCHECK" ]; then
 	(cd "$KIT_ROOT/archcheck" && go build -o "$WORK/archcheck" ./cmd/archcheck) || exit 1
 	ARCHCHECK="$WORK/archcheck"
 fi
-if [ ! -x "$KIT_ENGINE" ]; then
-	(cd "$KIT_ROOT/kit" && go build -o "$WORK/kit-engine" ./cmd/kit-engine) || exit 1
-	KIT_ENGINE="$WORK/kit-engine"
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
+	GEK="$WORK/gek"
 fi
 
-# Isolated PATH without any developer kit-engine.
+# Isolated PATH without any developer-installed tools.
 ISOBIN="$WORK/isobin"
 mkdir -p "$ISOBIN"
 for _b in go gofmt golangci-lint git make ruby; do
@@ -45,12 +45,11 @@ for _b in go gofmt golangci-lint git make ruby; do
 done
 CLEAN_PATH="$ISOBIN:/usr/bin:/bin"
 
-# Temp kit copy WITHOUT bin/kit-engine for shell-fallback parity tests.
-NOENG_KIT="$WORK/noeng-kit"
-mkdir -p "$NOENG_KIT"
-cp -R "$KIT_ROOT/scripts" "$NOENG_KIT/scripts"
-cp -R "$KIT_ROOT/profiles" "$NOENG_KIT/profiles"
-cp -R "$KIT_ROOT/templates" "$NOENG_KIT/templates"
+# Standalone gek copy with no sibling archcheck binary (for missing-archcheck
+# fail-closed tests).
+ISOG="$WORK/isogek"
+mkdir -p "$ISOG"
+cp "$GEK" "$ISOG/gek"
 
 export GIT_AUTHOR_NAME=m3test GIT_AUTHOR_EMAIL=m3@example.invalid
 export GIT_COMMITTER_NAME=m3test GIT_COMMITTER_EMAIL=m3@example.invalid
@@ -107,18 +106,18 @@ make_boundary_repo "$R1"
 
 t "ARCH004: soft-first and hard-first yield identical blocking=1 and both diagnostics"
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
-run_capture sf_out sf_rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture sf_out sf_rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" --format text
-assert_rc "soft-first check-changes exits 1" 1 "$sf_rc"
+assert_rc "soft-first diff exits 1" 1 "$sf_rc"
 assert_contains "soft-first emits ARCH004:general" "ARCH004:general" "$sf_out"
 assert_contains "soft-first emits ARCH004:critical" "ARCH004:critical" "$sf_out"
 assert_contains "soft-first reports blocking=1" "blocking=1" "$sf_out"
 assert_contains "soft-first reports advisory=1" "advisory=1" "$sf_out"
 
 printf 'version: 1\nboundaries:\n%s%s' "$HARD_B" "$SOFT_B" >"$R1/archcheck.yaml"
-run_capture hf_out hf_rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture hf_out hf_rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" --format text
-assert_rc "hard-first check-changes exits 1" 1 "$hf_rc"
+assert_rc "hard-first diff exits 1" 1 "$hf_rc"
 assert_contains "hard-first emits ARCH004:general" "ARCH004:general" "$hf_out"
 assert_contains "hard-first emits ARCH004:critical" "ARCH004:critical" "$hf_out"
 assert_contains "hard-first reports blocking=1" "blocking=1" "$hf_out"
@@ -126,14 +125,14 @@ assert_contains "hard-first reports advisory=1" "advisory=1" "$hf_out"
 
 t "ARCH004: targeted --rule-severity touches only the named boundary"
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" \
 	--rule-severity ARCH004:general=off
 assert_rc "general=off keeps critical blocking (exit 1)" 1 "$rc"
 assert_not_contains "general=off drops ARCH004:general" "ARCH004:general" "$out"
 assert_contains "general=off preserves ARCH004:critical" "ARCH004:critical" "$out"
 
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" \
 	--rule-severity ARCH004:critical=advisory
 assert_rc "critical=advisory makes both advisory (exit 0)" 0 "$rc"
@@ -147,40 +146,42 @@ assert_contains "critical=advisory reports blocking=0 advisory=2" "blocking=0 ad
 
 printf 'version: 1\nboundaries:\n%s' "$SOFT_B" >"$R1/archcheck.yaml"
 
-t "Policy parity: advisory-only exits 0 in check-changes, audit, check-architecture, verify (kit-engine)"
-for _cmd in check-changes audit check-architecture verify; do
+t "Policy parity: advisory-only exits 0 in diff, audit, check-architecture, verify (gek)"
+for _cmd in diff audit check-architecture verify; do
 	_extra=""
-	[ "$_cmd" = "check-changes" ] && _extra="--base HEAD"
+	_gc="$_cmd"
+	if [ "$_cmd" = "diff" ]; then _extra="--base HEAD"; fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-		sh "$KIT_ROOT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
+		"$GEK" $_gc --dir "$R1" $_extra \
 		--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 	assert_rc "$_cmd advisory exits 0 (even with ARCHCHECK_MIN_SEVERITY=blocking)" 0 "$rc"
 	assert_contains "$_cmd shows ADVISORY section" "ADVISORY" "$out"
 	assert_contains "$_cmd shows ARCH004:general" "ARCH004:general" "$out"
 done
 
-t "Policy parity: --fail-on-advisory exits 1 in check-changes, audit, check-architecture, verify (kit-engine)"
-for _cmd in check-changes audit check-architecture verify; do
+t "Policy parity: --fail-on-advisory exits 1 in diff, audit, check-architecture, verify (gek)"
+for _cmd in diff audit check-architecture verify; do
 	_extra=""
-	[ "$_cmd" = "check-changes" ] && _extra="--base HEAD"
+	_gc="$_cmd"
+	if [ "$_cmd" = "diff" ]; then _extra="--base HEAD"; fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-		sh "$KIT_ROOT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
+		"$GEK" $_gc --dir "$R1" $_extra \
 		--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 	assert_rc "$_cmd --fail-on-advisory exits 1" 1 "$rc"
 done
 
 t "Policy: audit --report-only --fail-on-advisory exits 0"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$KIT_ROOT/scripts/kit-check.sh" audit --dir "$R1" \
+	"$GEK" audit --dir "$R1" \
 	--report-only --fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "audit --report-only --fail-on-advisory exits 0" 0 "$rc"
 assert_contains "audit report-only still prints ADVISORY" "ADVISORY" "$out"
 
 t "Policy: ARCHCHECK_MIN_SEVERITY=blocking does not prevent promotion to blocking"
 run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-	"$KIT_ENGINE" check-changes --dir "$R1" --base HEAD \
+	"$GEK" diff --dir "$R1" --base HEAD \
 	--rule-severity ARCH004:general=blocking --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "promoted advisory exits 1" 1 "$rc"
 assert_contains "promoted advisory appears in BLOCKING" "BLOCKING" "$out"
@@ -188,57 +189,59 @@ assert_contains "promoted advisory appears in BLOCKING" "BLOCKING" "$out"
 t "Policy: audit-tier only exits 0 even with --fail-on-advisory"
 printf 'version: 1\nboundaries:\n%s' "$AUDIT_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$KIT_ROOT/scripts/kit-check.sh" audit --dir "$R1" \
+	"$GEK" audit --dir "$R1" \
 	--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "audit-tier only exits 0 with --fail-on-advisory" 0 "$rc"
 assert_contains "audit-tier printed" "AUDIT" "$out"
 
-t "Policy parity (shell fallback without kit-engine): advisory exits 0, --fail-on-advisory exits 1"
+t "Policy parity (embedded profile, no --kit-root): advisory exits 0, --fail-on-advisory exits 1"
 printf 'version: 1\nboundaries:\n%s' "$SOFT_B" >"$R1/archcheck.yaml"
-for _cmd in check-changes audit check-architecture verify; do
+for _cmd in diff audit check-architecture verify; do
 	_extra=""
-	[ "$_cmd" = "check-changes" ] && _extra="--base HEAD"
+	_gc="$_cmd"
+	if [ "$_cmd" = "diff" ]; then _extra="--base HEAD"; fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-		sh "$NOENG_KIT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
+		"$GEK" $_gc --dir "$R1" $_extra \
 		--archcheck-bin "$ARCHCHECK"
-	assert_rc "shell $_cmd advisory exits 0" 0 "$rc"
-	assert_contains "shell $_cmd shows advisory finding" "[advisory]" "$out"
+	assert_rc "gek $_cmd advisory exits 0" 0 "$rc"
+	assert_contains "gek $_cmd shows ADVISORY section" "ADVISORY" "$out"
+	assert_contains "gek $_cmd shows ARCH004:general" "ARCH004:general" "$out"
 	if [ "$_cmd" = "verify" ]; then
-		assert_contains "shell verify advisory continues to verify: passed" "verify: passed" "$out"
+		assert_contains "gek verify advisory continues with summary" "summary: total=1 blocking=0 advisory=1" "$out"
 	fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-		sh "$NOENG_KIT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
+		"$GEK" $_gc --dir "$R1" $_extra \
 		--fail-on-advisory --archcheck-bin "$ARCHCHECK"
-	assert_rc "shell $_cmd --fail-on-advisory exits 1" 1 "$rc"
+	assert_rc "gek $_cmd --fail-on-advisory exits 1" 1 "$rc"
 done
 
-t "Policy (shell fallback): audit --report-only advisory exits 0; mixed advisory+blocking exits 1"
+t "Policy: audit --report-only advisory exits 0; mixed advisory+blocking exits 1"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$R1" \
+	"$GEK" audit --dir "$R1" \
 	--report-only --fail-on-advisory --archcheck-bin "$ARCHCHECK"
-assert_rc "shell audit --report-only --fail-on-advisory exits 0" 0 "$rc"
-assert_contains "shell audit report-only prints advisory" "[advisory]" "$out"
+assert_rc "gek audit --report-only --fail-on-advisory exits 0" 0 "$rc"
+assert_contains "gek audit report-only prints ADVISORY" "ADVISORY" "$out"
 
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture --dir "$R1" \
+	"$GEK" check-architecture --dir "$R1" \
 	--archcheck-bin "$ARCHCHECK"
-assert_rc "shell check-architecture mixed advisory+blocking exits 1" 1 "$rc"
-assert_contains "shell mixed preserves [advisory]" "[advisory]" "$out"
-assert_contains "shell mixed preserves blocking boundary" "critical" "$out"
+assert_rc "gek check-architecture mixed advisory+blocking exits 1" 1 "$rc"
+assert_contains "gek mixed preserves ADVISORY" "ADVISORY" "$out"
+assert_contains "gek mixed preserves blocking boundary" "critical" "$out"
 
-t "Policy (I4): shell fallback missing archcheck binary exits 2 (not 1)"
+t "Policy (I4): missing archcheck binary exits 2 (not 1)"
 printf 'version: 1\nboundaries:\n%s' "$SOFT_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$R1" --report-only
-assert_rc "shell audit missing archcheck exits 2" 2 "$rc"
+	"$ISOG/gek" audit --dir "$R1" --report-only
+assert_rc "gek audit missing archcheck exits 2" 2 "$rc"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture --dir "$R1"
-assert_rc "shell check-architecture missing archcheck exits 2" 2 "$rc"
+	"$ISOG/gek" check-architecture --dir "$R1"
+assert_rc "gek check-architecture missing archcheck exits 2" 2 "$rc"
 
-t "Policy (I1): verify --multi-module off with kit-engine skips nested module"
+t "Policy (I1): verify --multi-module off skips nested module"
 MMOFF="$WORK/mm-off"
 mkdir -p "$MMOFF/sub/domain"
 printf 'module example.org/mmoffroot\n\ngo 1.26.0\n' >"$MMOFF/go.mod"
@@ -254,12 +257,12 @@ import "net/http"
 func Code() int { return http.StatusOK }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$KIT_ROOT/scripts/kit-check.sh" verify --dir "$MMOFF" --multi-module off \
-	--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" --kit-engine-bin "$KIT_ENGINE"
+	"$GEK" verify --dir "$MMOFF" --multi-module off \
+	--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module off skips nested sub module (exit 0)" 0 "$rc"
 assert_not_contains "verify --multi-module off does not report sub/domain/d.go" "sub/domain/d.go" "$out"
 
-t "Policy (M1): shell run_archcheck fails closed (exit 2) when archcheck exits 0 with diagnostics"
+t "Policy (M1): archcheck exiting 0 with non-JSON diagnostics fails closed (exit 2)"
 FAKE_AC="$WORK/fake-archcheck-exit0"
 cat >"$FAKE_AC" <<'EOF'
 #!/bin/sh
@@ -268,43 +271,37 @@ exit 0
 EOF
 chmod +x "$FAKE_AC"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture --dir "$R1" \
+	"$GEK" check-architecture --dir "$R1" \
 	--archcheck-bin "$FAKE_AC"
-assert_rc "shell run_archcheck exit 0 with diagnostics fails closed (exit 2)" 2 "$rc"
+assert_rc "gek check-architecture exit-0 bad output fails closed (exit 2)" 2 "$rc"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/kit-check.sh" audit --dir "$R1" --report-only \
+	"$GEK" audit --dir "$R1" --report-only \
 	--archcheck-bin "$FAKE_AC"
-assert_rc "shell audit_report exit 0 with diagnostics fails closed (exit 2)" 2 "$rc"
+assert_rc "gek audit report-only exit-0 bad output fails closed (exit 2)" 2 "$rc"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$R1" --base HEAD \
+	"$GEK" diff --dir "$R1" --base HEAD \
 	--archcheck-bin "$FAKE_AC"
-assert_rc "shell check-changes exit 0 with diagnostics fails closed (exit 2)" 2 "$rc"
+assert_rc "gek diff exit-0 bad output fails closed (exit 2)" 2 "$rc"
 
-t "Policy (fail-closed): --rule-severity and --severity-config without kit-engine exit 2"
+t "Policy (fail-closed): invalid --rule-severity exits 2; valid --severity-config promotes to blocking"
 SEV_YAML="$WORK/sev.yaml"
 printf 'version: 1\nrules:\n  ARCH004:general: blocking\n' >"$SEV_YAML"
-for _cmd in audit check-architecture verify check-changes; do
+for _cmd in audit check-architecture verify diff; do
 	_extra=""
-	[ "$_cmd" = "check-changes" ] && _extra="--base HEAD"
+	_gc="$_cmd"
+	if [ "$_cmd" = "diff" ]; then _extra="--base HEAD"; fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" \
-		sh "$NOENG_KIT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
-		--archcheck-bin "$ARCHCHECK" --rule-severity ARCH004:general=blocking
-	assert_rc "shell kit-check $_cmd --rule-severity exits 2" 2 "$rc"
+		"$GEK" $_gc --dir "$R1" $_extra \
+		--archcheck-bin "$ARCHCHECK" --rule-severity ARCH004:general=bogus
+	assert_rc "gek $_cmd invalid --rule-severity exits 2" 2 "$rc"
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" \
-		sh "$NOENG_KIT/scripts/kit-check.sh" "$_cmd" --dir "$R1" $_extra \
+		"$GEK" $_gc --dir "$R1" $_extra \
 		--archcheck-bin "$ARCHCHECK" --severity-config "$SEV_YAML"
-	assert_rc "shell kit-check $_cmd --severity-config exits 2" 2 "$rc"
+	assert_rc "gek $_cmd --severity-config enforces blocking (exit 1)" 1 "$rc"
+	assert_contains "gek $_cmd --severity-config prints BLOCKING" "BLOCKING" "$out"
 done
-run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$R1" --base HEAD \
-	--archcheck-bin "$ARCHCHECK" --rule-severity ARCH004:general=blocking
-assert_rc "shell check-changes --rule-severity exits 2" 2 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/check-changes.sh" --dir "$R1" --base HEAD \
-	--archcheck-bin "$ARCHCHECK" --severity-config "$SEV_YAML"
-assert_rc "shell check-changes --severity-config exits 2" 2 "$rc"
 
 t "Policy (multi-module verify): advisory in nested module exits 0, --fail-on-advisory exits 1"
 MM="$WORK/mm-advisory"
@@ -322,13 +319,13 @@ import "net/http"
 func Code() int { return http.StatusOK }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$KIT_ROOT/scripts/kit-check.sh" verify --dir "$MM" --multi-module on \
+	"$GEK" verify --dir "$MM" --multi-module on \
 	--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "multi-module verify advisory exits 0" 0 "$rc"
 assert_contains "multi-module verify prints ADVISORY" "ADVISORY" "$out"
 
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$KIT_ROOT/scripts/kit-check.sh" verify --dir "$MM" --multi-module on \
+	"$GEK" verify --dir "$MM" --multi-module on \
 	--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
 assert_rc "multi-module verify --fail-on-advisory exits 1" 1 "$rc"
 
@@ -355,7 +352,7 @@ import "os"
 
 func Bad() { os.Remove("dummy") }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit --dir "$NS" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit --dir "$NS" \
 	--report-only --format json --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "native-sev audit exits 0" 0 "$rc"
 printf '%s\n' "$out" | ruby -rjson -e '
@@ -370,7 +367,7 @@ ok
 # Without a severity rule in .golangci.yml, golangci-lint emits empty Severity
 # and tool_severity must be omitted (not fabricated).
 printf '%s' "$MINCFG" >"$NS/.golangci.yml"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit --dir "$NS" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit --dir "$NS" \
 	--report-only --format json --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "empty native-sev audit exits 0" 0 "$rc"
 printf '%s\n' "$out" | ruby -rjson -e '
@@ -383,10 +380,10 @@ raise "expected tool_severity omitted when empty, got #{f.inspect}" if f.key?("t
 ok
 
 # =============================================================================
-# 4. Non-shadowing adoption (preview-adopt.sh)
+# 4. Non-shadowing adoption (gek init)
 # =============================================================================
 
-t "preview-adopt: .golangci.yaml conflicts with .golangci.yml (dry-run & apply, no shadowing)"
+t "gek init: .golangci.yaml conflicts with .golangci.yml (dry-run & apply, no shadowing)"
 AD="$WORK/adopt-alt"
 mkdir -p "$AD"
 printf 'module example.org/adoptalt\n\ngo 1.26.0\n' >"$AD/go.mod"
@@ -396,12 +393,12 @@ git -C "$AD" init -q .
 git -C "$AD" add -A
 git -C "$AD" -c commit.gpgsign=false commit -qm base
 
-run_capture before_out before_rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture before_out before_rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$AD" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "audit before adoption catches forbidigo (exit 1)" 1 "$before_rc"
 assert_contains "audit before adoption mentions forbidigo" "forbidigo" "$before_out"
 
-run_capture dry_out dry_rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture dry_out dry_rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD" --profile minimal
 assert_rc "dry-run exits 0" 0 "$dry_rc"
 assert_contains "dry-run flags .golangci.yaml conflict" "CONFLICT" "$dry_out"
@@ -413,7 +410,7 @@ else
 fi
 
 ORIG_SHA=$(cksum "$AD/.golangci.yaml")
-run_capture app_out app_rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture app_out app_rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD" --profile minimal --apply
 assert_rc "apply exits 0 on first conflict" 0 "$app_rc"
 assert_contains "apply reports CONFLICT" "CONFLICT" "$app_out"
@@ -430,13 +427,13 @@ else
 fi
 [ "$(cksum "$AD/.golangci.yaml")" = "$ORIG_SHA" ] && ok || fail ".golangci.yaml was modified"
 
-run_capture after_out after_rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture after_out after_rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$AD" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "audit after adoption still catches forbidigo (exit 1)" 1 "$after_rc"
 assert_contains "audit after adoption still mentions forbidigo" "forbidigo" "$after_out"
 
 # Repeated --apply is idempotent.
-run_capture rep_out rep_rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture rep_out rep_rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD" --profile minimal --apply
 assert_rc "repeated apply is idempotent (exit 0)" 0 "$rep_rc"
 assert_contains "repeated apply reports conflict preserved" "already matches kit" "$rep_out"
@@ -444,18 +441,18 @@ assert_contains "repeated apply reports conflict preserved" "already matches kit
 # User edits in .kit-new are never overwritten (exit 1).
 printf '\n# local merge note\n' >>"$AD/.golangci.yml.kit-new"
 EDITED_SHA=$(cksum "$AD/.golangci.yml.kit-new")
-run_capture pres_out pres_rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture pres_out pres_rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD" --profile minimal --apply
 assert_rc "apply preserves edited .kit-new (exit 1)" 1 "$pres_rc"
 assert_contains "apply prints PRESERVED" "PRESERVED" "$pres_out"
 [ "$(cksum "$AD/.golangci.yml.kit-new")" = "$EDITED_SHA" ] && ok || fail "edited .kit-new was overwritten"
 
-t "preview-adopt: strict .archcheck.yaml conflicts with archcheck.yaml (no shadowing)"
+t "gek init: strict .archcheck.yaml conflicts with archcheck.yaml (no shadowing)"
 AD2="$WORK/adopt-arch-alt"
 mkdir -p "$AD2"
 printf 'module example.org/adoptarch\n\ngo 1.26.0\n' >"$AD2/go.mod"
 printf 'version: 1\nboundaries: []\n' >"$AD2/.archcheck.yaml"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD2" --profile strict --apply
 assert_rc "strict apply exits 0 on .archcheck.yaml conflict" 0 "$rc"
 assert_contains "strict apply flags .archcheck.yaml conflict" ".archcheck.yaml" "$out"
@@ -466,13 +463,13 @@ else
 fi
 [ -f "$AD2/archcheck.yaml.kit-new" ] && ok || fail "strict apply did not create archcheck.yaml.kit-new"
 
-t "preview-adopt (I2): dangling alternate symlink conflicts; dangling dst symlink never writes outside target"
+t "gek init (I2): dangling alternate symlink conflicts; dangling dst symlink never writes outside target"
 AD3="$WORK/adopt-dangling"
 OUTSIDE="$WORK/outside-sentinel.txt"
 mkdir -p "$AD3"
 printf 'module example.org/adoptdang\n\ngo 1.26.0\n' >"$AD3/go.mod"
 ln -s "$WORK/does-not-exist.yaml" "$AD3/.golangci.yaml"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD3" --profile minimal --apply
 assert_rc "dangling .golangci.yaml apply exits 0" 0 "$rc"
 assert_contains "dangling .golangci.yaml flagged as CONFLICT" "CONFLICT" "$out"
@@ -486,7 +483,7 @@ AD4="$WORK/adopt-dangling-dst"
 mkdir -p "$AD4"
 printf 'module example.org/adoptdangdst\n\ngo 1.26.0\n' >"$AD4/go.mod"
 ln -s "$OUTSIDE" "$AD4/.golangci.yml"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$AD4" --profile minimal --apply
 if [ -e "$OUTSIDE" ]; then
 	fail "dangling .golangci.yml symlink allowed write-through outside target"
@@ -511,11 +508,11 @@ printf 'version: "2"\n' >"$GI/.golangci.yaml"
 printf 'version: 1\n' >"$GI/.archcheck.yaml"
 printf 'version: 1\nrules:\n  errcheck: off\n' >"$GI/kit-severity.yaml"
 printf 'package x\n' >"$GI/kit/internal/x/x.go"
-for _mode in engine shell; do
-	if [ "$_mode" = "engine" ]; then
-		run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" gate-integrity --repo "$GI" --strict
+for _mode in text json; do
+	if [ "$_mode" = "json" ]; then
+		run_capture out rc env PATH="$CLEAN_PATH" "$GEK" gate-integrity --repo "$GI" --strict --format json
 	else
-		run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/check-gate-integrity.sh" --repo "$GI" --strict
+		run_capture out rc env PATH="$CLEAN_PATH" "$GEK" gate-integrity --repo "$GI" --strict
 	fi
 	assert_rc "gate-integrity $_mode exits 1" 1 "$rc"
 	assert_contains "gate-integrity $_mode flags .golangci.yaml" ".golangci.yaml" "$out"
@@ -524,7 +521,7 @@ for _mode in engine shell; do
 	assert_contains "gate-integrity $_mode flags kit/" "kit/internal/x/x.go" "$out"
 done
 
-t "gate-integrity shell fallback: fails closed (exit 2) on git diff/ls-files/check-ignore errors"
+t "gate-integrity fails closed (exit 2) on git diff/ls-files/check-ignore errors"
 STUB="$WORK/git-stub"
 mkdir -p "$STUB"
 REAL_GIT=$(command -v git)
@@ -541,12 +538,12 @@ EOF
 chmod +x "$STUB/git"
 for _sub in diff ls-files check-ignore; do
 	run_capture out rc env PATH="$STUB:$CLEAN_PATH" FAIL_GIT="$_sub" \
-		sh "$NOENG_KIT/scripts/check-gate-integrity.sh" --repo "$GI" --strict
-	assert_rc "shell gate-integrity fails closed (exit 2) on git $_sub error" 2 "$rc"
-	assert_contains "shell gate-integrity preserves git $_sub stderr" "simulated git failure for $_sub" "$out"
+		"$GEK" gate-integrity --repo "$GI" --strict
+	assert_rc "gek gate-integrity fails closed (exit 2) on git $_sub error" 2 "$rc"
+	assert_contains "gek gate-integrity preserves git $_sub stderr" "simulated git failure for $_sub" "$out"
 done
 
-t "gate-integrity shell fallback: read-only .git/index (no write_index on stat-dirty file)"
+t "gate-integrity read-only .git/index (no write_index on stat-dirty file)"
 GI_RO="$WORK/gi-ro"
 mkdir -p "$GI_RO"
 printf 'module example.org/giro\n\ngo 1.26.0\n' >"$GI_RO/go.mod"
@@ -560,12 +557,12 @@ IDX_BEFORE=$(cksum "$GI_RO/.git/index")
 TRACE_FILE="$WORK/gi-trace2.log"
 : >"$TRACE_FILE"
 run_capture out rc env PATH="$CLEAN_PATH" GIT_TRACE2_EVENT="$TRACE_FILE" \
-	sh "$NOENG_KIT/scripts/check-gate-integrity.sh" --repo "$GI_RO" --strict
+	"$GEK" gate-integrity --repo "$GI_RO" --strict
 assert_rc "gate-integrity read-only run exits 0" 0 "$rc"
 IDX_AFTER=$(cksum "$GI_RO/.git/index")
-assert_eq "gate-integrity shell .git/index unchanged" "$IDX_BEFORE" "$IDX_AFTER"
+assert_eq "gate-integrity .git/index unchanged" "$IDX_BEFORE" "$IDX_AFTER"
 if grep -q '"key":"do_write_index","value":"true"' "$TRACE_FILE" 2>/dev/null || grep -q 'do_write_index.*true' "$TRACE_FILE" 2>/dev/null; then
-	fail "gate-integrity shell triggered do_write_index=true"
+	fail "gate-integrity triggered do_write_index=true"
 else
 	ok
 fi
@@ -585,18 +582,18 @@ git -C "$GI_H" config diff.mnemonicPrefix true
 git -C "$GI_H" config diff.relative true
 printf 'package sub\n\n//nolint\nfunc Ok() {}\n' >"$GI_H/sub/a.go"
 printf 'version: "2"\nissues:\n  max-issues-per-linter: 0\n' >"$GI_H/.golangci.yml"
-for _mode in engine shell; do
-	if [ "$_mode" = "engine" ]; then
-		run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" gate-integrity --repo "$GI_H" --strict
+for _mode in text json; do
+	if [ "$_mode" = "json" ]; then
+		run_capture out rc env PATH="$CLEAN_PATH" "$GEK" gate-integrity --repo "$GI_H" --strict --format json
 	else
-		run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/check-gate-integrity.sh" --repo "$GI_H" --strict
+		run_capture out rc env PATH="$CLEAN_PATH" "$GEK" gate-integrity --repo "$GI_H" --strict
 	fi
 	assert_rc "gate-integrity $_mode hostile config exits 1" 1 "$rc"
 	assert_contains "gate-integrity $_mode hostile config catches BARE-NOLINT" "BARE-NOLINT" "$out"
 	assert_contains "gate-integrity $_mode hostile config catches GATE-CONFIG" "GATE-CONFIG" "$out"
 done
 
-t "gate-integrity shell fallback: --base HEAD --include-working-tree catches untracked gate file"
+t "gate-integrity: --base HEAD --include-working-tree catches untracked gate file"
 GI_U="$WORK/gi-untracked"
 mkdir -p "$GI_U"
 printf 'module example.org/giu\n\ngo 1.26.0\n' >"$GI_U/go.mod"
@@ -606,12 +603,12 @@ git -C "$GI_U" add -A
 git -C "$GI_U" -c commit.gpgsign=false commit -qm base
 printf 'version: 1\nrules:\n  errcheck: off\n' >"$GI_U/kit-severity.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	sh "$NOENG_KIT/scripts/check-gate-integrity.sh" --repo "$GI_U" --base HEAD --include-working-tree --strict
-assert_rc "shell gate-integrity --base --include-working-tree exits 1" 1 "$rc"
-assert_contains "shell gate-integrity catches untracked kit-severity.yaml" "kit-severity.yaml" "$out"
-assert_contains "shell gate-integrity tags GATE-CONFIG" "GATE-CONFIG" "$out"
+	"$GEK" gate-integrity --repo "$GI_U" --base HEAD --include-working-tree --strict
+assert_rc "gek gate-integrity --base --include-working-tree exits 1" 1 "$rc"
+assert_contains "gek gate-integrity catches untracked kit-severity.yaml" "kit-severity.yaml" "$out"
+assert_contains "gek gate-integrity tags GATE-CONFIG" "GATE-CONFIG" "$out"
 
-t "CI YAML files are valid YAML and build kit-engine alongside archcheck"
+t "CI YAML files are valid YAML and use gek (no kit-engine / retired scripts)"
 ruby -ryaml -e '
 root = ARGV[0]
 %w[ci/gitlab/.gitlab-ci.yml ci/github/go-quality.yml templates/archcheck.yaml].each do |p|
@@ -621,8 +618,12 @@ root = ARGV[0]
 end
 gl = File.read(File.join(root, "ci/gitlab/.gitlab-ci.yml"))
 gh = File.read(File.join(root, "ci/github/go-quality.yml"))
-raise "gitlab missing kit-engine build" unless gl.include?("bin/kit-engine")
-raise "github missing kit-engine build" unless gh.include?("bin/kit-engine")
+raise "gitlab missing gek" unless gl.include?("gek")
+raise "github missing gek" unless gh.include?("gek")
+[["gitlab", gl], ["github", gh]].each do |name, text|
+  raise "#{name} still mentions kit-engine" if text.include?("kit-engine")
+  raise "#{name} still mentions scripts/*.sh" if text.include?("scripts/")
+end
 ' "$KIT_ROOT" || fail "CI YAML validation failed"
 ok
 
