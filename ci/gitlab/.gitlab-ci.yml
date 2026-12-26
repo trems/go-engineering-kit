@@ -318,3 +318,36 @@ weekly-audit:
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_AUDIT == "1"'
   script:
     - 'bin/gek audit --report-only'
+
+# -----------------------------------------------------------------------------
+# OPTIONAL: GitLab Code Quality integration (commented out by default).
+# Un-comment to surface `gek diff` findings in the MR Code Quality widget.
+# Gate exit codes are identical across formats; redirecting to JSON here only
+# changes rendering, so keep a separate blocking job (mr-incremental) intact.
+# Requires the `artifacts:reports:codequality` support of your GitLab version.
+# -----------------------------------------------------------------------------
+# mr-code-quality:
+#   stage: review
+#   image: $GO_IMAGE
+#   extends:
+#     - .go-cache
+#     - .kit-tools
+#   needs: ["prepare-tools"]
+#   rules:
+#     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+#   variables:
+#     GIT_DEPTH: "0"
+#   script:
+#     - |
+#       set -eu
+#       BASE_REV="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+#       if [ -z "$BASE_REV" ] && [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+#         git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+#         BASE_REV="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+#       fi
+#       MERGE_BASE="$(git merge-base HEAD "$BASE_REV")"
+#       bin/gek diff --base "$MERGE_BASE" --format gitlab > gl-code-quality.json
+#   artifacts:
+#     when: always
+#     reports:
+#       codequality: gl-code-quality.json

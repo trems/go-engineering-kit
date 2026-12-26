@@ -58,8 +58,12 @@ consumers:
 - Severity levels (`blocking`/`advisory`/`audit`/`off`) and the `gek` CLI
   subcommands/flags (`init`, `doctor`, `template`, `upgrade`, `explain`,
   `version`, `diff`, `check`, `verify`, `audit`, `check-architecture`,
-  `gate-integrity`, `modules`, `test`, `test-race`) as documented in
-  `docs/rule-catalog.md`. Build metadata (`version`/`commit`/`date`) is
+  `gate-integrity`, `modules`, `test`, `test-race`, `compare`) as documented
+  in `docs/rule-catalog.md`. Report-producing commands additionally accept
+  `--format gitlab|sarif|summary` (gate exit codes unchanged across
+  formats); `gek compare` accepts only complete audit reports and reports
+  concrete non-comparability reasons instead of fabricated counts. Build
+  metadata (`version`/`commit`/`date`) is
   injected at link time via `-ldflags -X` (defaults `unknown`); it is never
   derived from git at runtime. `gek upgrade` is offline (embedded assets, no
   network updater) and never overwrites existing local edits.

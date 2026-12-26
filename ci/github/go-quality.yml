@@ -235,3 +235,32 @@ jobs:
 
       - name: Audit (report-only)
         run: gek audit --report-only
+
+  # OPTIONAL: GitHub code scanning integration (commented out by default).
+  # Un-comment to upload `gek audit` findings as SARIF 2.1.0 to code scanning.
+  # Requires `permissions: security-events: write` and an `on: push`/schedule
+  # trigger (code scanning rejects pull_request HEAD uploads). Gate exit codes
+  # are identical across formats; `--report-only` keeps this non-blocking.
+  # sarif:
+  #   if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+  #   runs-on: ubuntu-latest
+  #   permissions:
+  #     contents: read
+  #     security-events: write
+  #   steps:
+  #     - uses: actions/checkout@v5
+  #     - uses: actions/setup-go@v5
+  #       with:
+  #         go-version: ${{ env.GO_VERSION }}
+  #         cache: true
+  #     - name: Build gek from out-of-tree source
+  #       run: |
+  #         set -eu
+  #         test -n "${GEK_SRC_DIR:-}" || { echo "set GEK_SRC_DIR" >&2; exit 1; }
+  #         (cd "$GEK_SRC_DIR" && go build -o "$RUNNER_TEMP/gek" ./kit/cmd/gek)
+  #         echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+  #     - name: Audit as SARIF
+  #       run: gek audit --report-only --format sarif > gek.sarif
+  #     - uses: github/codeql-action/upload-sarif@v3
+  #       with:
+  #         sarif_file: gek.sarif

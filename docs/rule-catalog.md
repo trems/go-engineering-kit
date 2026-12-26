@@ -215,6 +215,51 @@ and a built-in Review Radar:
 is not passed, and they **never** affect `DecideExit` or exit codes. Treat
 them as a human-review radar, not a pass/fail gate.
 
+## Report Formats (`--format`) and Cross-Revision Comparison (`gek compare`)
+
+### `--format gitlab|sarif|summary`
+
+`gek diff`, `audit`, `check`, `verify`, and `check-architecture` render their
+findings in all of:
+
+| Format | Output | Notes |
+|---|---|---|
+| `gitlab` | GitLab Code Quality JSON array | severity map `critical`/`minor`/`info`; SHA-256 fingerprints stable under line shifts; paths repo-relative even under `--dir`; locationless findings are omitted, not fabricated |
+| `sarif` | GitHub SARIF 2.1.0 log | severity map `error`/`warning`/`note`; deduplicated rules; URI-escaped relative paths; `locations` omitted for locationless findings; `region` omitted when line < 1; `partialFingerprints["gek/v1"]` stable under line shifts |
+| `summary` | concise Markdown review summary | counts, gate status/findings, top 10 findings, and a note when a comparison is unavailable |
+
+Identical duplicate findings get distinct fingerprints (multiset-safe), and
+fingerprint assignment does not depend on report ordering. **Gate exit codes
+are strictly identical across all formats** — the format only changes
+rendering, never `0`/`1`/`2`.
+
+### `gek compare`
+
+```sh
+gek compare --baseline before.json --current after.json [--rename old/path=new/path] [--format text|json|markdown|summary]
+```
+
+Compares two **complete `gek audit` JSON reports**; `diff`/`check`/`verify`
+output and incomplete or unparseable reports are rejected (exit `2`).
+Comparability is verified before any counts are produced:
+
+- `complete: true` on both reports;
+- `config_digests` — digests of the effective `.golangci.yml`/`archcheck.yaml`
+  bytes (including embedded defaults) must match;
+- `policy_digest` — profile, multi-module setting, tags, fail-on-advisory,
+  severity config bytes, and sorted rule overrides must match;
+- `versions` — `gek`, `go`, and `golangci-lint` (plus `archcheck` when
+  configured) must match;
+- `module_plan.discovered`/modules and `tool_stats` must match.
+
+Any missing evidence or mismatch → `comparable: false` with concrete reasons;
+`gek compare` never fabricates `0 new` / `0 fixed`.
+
+When comparable, findings are matched as multisets (duplicate counts are
+order-independent); line shifts stay `existing`; `--rename old=new` (repeatable)
+maps a baseline path to its new path so findings survive file renames —
+without it, a renamed file's findings show as `fixed` + `new`.
+
 ## Rule Lifecycle Audit: Retained, Modified, and Rejected
 
 Comparison against the Experiment 2 prototype configuration (kept for honest

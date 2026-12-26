@@ -19,7 +19,7 @@ published yet.
   Radar, metric definitions and merge-base comparisons. Metrics inform review
   and never decide the gate.
 
-## v0.3.0 — M6, one CLI before the first pilot (implemented in working tree, pending acceptance / not yet released)
+## v0.3.0 — M6, one CLI before the first pilot (implemented and accepted locally, not published)
 
 No published release or prebuilt binaries yet; build `gek` (and optional
 `archcheck`) from source with `go build -o bin/gek ./kit/cmd/gek` (offline
@@ -66,7 +66,7 @@ variant with a warm module cache after `go mod download`:
   templates, and test suites; both GitLab and GitHub CI examples are
   syntax-validated only and remain unexecuted on live remote runners.
 
-## v0.4.0 — versioning, upgrades, and rule explanations (implemented locally, pending acceptance / not yet released)
+## v0.4.0 — versioning, upgrades, and rule explanations (implemented and accepted locally, not published)
 
 Implemented on the v0.4.0 branch; no release binaries are published yet
 (planned destination `github.com/trems/go-engineering-kit`, `main`).
@@ -105,22 +105,39 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
 Still open: publishing checksummed binaries to GitHub Releases and a clean
 install test from the published artifact (blocked on acceptance/publishing).
 
-## v0.5.0 — M7, review feedback and pilots
+## v0.5.0 — M7, review feedback formats and comparison (implemented locally, pending acceptance / not yet released)
 
-- Render the same findings as GitLab Code Quality, GitHub SARIF and a short
-  Markdown review summary. Distinguish new, fixed and existing findings only
-  when comparable reports exist for both revisions.
-- Replay historical changes on representative services. Record false blocks,
-  confirmed problems, runtime, setup effort and reviewer feedback per rule.
-  Publish the sample size, versions and limitations alongside the results.
+1. **Report formats** — `gek diff`, `audit`, `check`, `verify`, and
+   `check-architecture` accept `--format gitlab` (GitLab Code Quality JSON
+   array with stable SHA-256 fingerprints), `--format sarif` (GitHub SARIF
+   2.1.0 with `partialFingerprints["gek/v1"]`), and `--format summary`
+   (concise Markdown review summary). Gate exit codes are unchanged across
+   all formats. See the
+   [Rule Catalog](docs/rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare).
+2. **`gek compare --baseline <before.json> --current <after.json>`** —
+   new/fixed/existing findings between two complete audit reports, gated by
+   comparability evidence (config/policy digests, tool versions, module plan);
+   not-comparable reports report concrete reasons instead of fabricated
+   counts. See
+   [Brownfield](docs/brownfield.md#7-pilot-replay-and-its-limitations).
+3. **Pilot replay (offline, synthetic)** — replaying historical commits with
+   `gek audit --format json` + `gek compare` is verified in the kit's M7 test
+   suite (`tests/test_m7_reports.sh`). This measures the tool's own delta
+   behavior only; it does **not** measure human reviewer feedback,
+   false-block rates, or setup effort. Real pilot evidence (sample size,
+   versions, limitations, per-rule false blocks and confirmed problems) is
+   still pending actual repository inputs — M8/M9 and v1.0 remain blocked on
+   that evidence, and no pilot claims are made here.
 
 ## Later experiments and v1.0
 
 - **M8** — evaluate audit-only signals for dependency cycles between logical
   layers, exported API growth, packages frequently changed together, new
   suppressions and dependency drift. Keep only signals that help reviewers
-  make a concrete decision.
+  make a concrete decision. **Pending real pilot evidence** — not started.
 - **M9** — repeat the pilot after changes and compare against the original
   sample. Require evidence before promoting any signal to blocking.
+  **Pending real pilot evidence** — not started.
 - **v1.0** — stabilize command names, config schemas, rule IDs, report formats
   and exit codes once upgrades and rollback have been exercised by adopters.
+  **Blocked on pilot evidence and adopter feedback.**

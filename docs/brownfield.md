@@ -311,7 +311,40 @@ exits `1` on the new unchecked `f.Close` call and prints the informational
 design delta for `internal/legacy` (`depth_ratio` 12.3 → 11.0). Step 4 exits
 `0` while a full `gek audit --report-only` still reports the original debt.
 
-## 7. Rollout Checklist
+## 7. Pilot Replay and Its Limitations
+
+To sanity-check new/fixed/existing deltas before any real pilot, replay
+historical commits offline with the production commands — there is no
+standalone replay CLI:
+
+```sh
+git checkout <baseline-commit>
+gek audit --format json > before.json
+git checkout <later-commit>
+gek audit --format json > after.json
+gek compare --baseline before.json --current after.json
+```
+
+`gek compare` only counts when the two reports carry matching comparability
+evidence (same effective configs, severity policy, tool versions, and module
+plan — see the
+[Rule Catalog](rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare));
+otherwise it prints `comparable: false` with reasons instead of fabricated
+counts. This replay path is exercised synthetically in the kit's M7 test
+suite (`tests/test_m7_reports.sh`).
+
+Known limitations — keep them in mind when presenting replay numbers:
+
+- Offline snapshot comparison measures the tool's own delta behavior only. It
+  does **not** measure human reviewer feedback, false-block rates, or setup
+  effort; those require a real pilot with reviewers.
+- Unmapped file renames appear as `fixed` + `new` pairs; use `--rename
+  old=new` to keep them `existing` when you know the mapping.
+- External pilot evidence (sample size, versions, per-rule false blocks and
+  confirmed problems) is still pending real repository inputs; M8/M9 and
+  v1.0 stay blocked on it. Do not present replay counts as pilot results.
+
+## 8. Rollout Checklist
 
 - [ ] Audit recorded (counts per linter/rule/package) and baseline commit noted
 - [ ] Chosen profile (`minimal` first) merged into existing `.golangci.yml`

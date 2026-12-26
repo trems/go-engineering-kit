@@ -23,10 +23,13 @@ golangci-lint 2.16.0 (v2 schema).
 design metrics) and **v0.3.0 (M6)** (unified `gek` CLI replacing `kit-engine`
 and the shell wrappers) are **unreleased**. **v0.4.0** (`gek version`,
 `gek upgrade`, `gek explain`, reproducible local release artifacts) is
-implemented locally, pending acceptance. No release binaries are published
-yet; the planned destination is `github.com/trems/go-engineering-kit`
-(`main`). Until then, build from source or produce reproducible local
-artifacts (see [Install, verify, and roll back](#install-verify-and-roll-back)).
+implemented and accepted locally, not published. **v0.5.0 (M7)** (GitLab
+Code Quality / GitHub SARIF / Markdown summary report formats and
+`gek compare`) is implemented locally, pending acceptance. No release
+binaries are published yet; the planned destination is
+`github.com/trems/go-engineering-kit` (`main`). Until then, build from source
+or produce reproducible local artifacts (see
+[Install, verify, and roll back](#install-verify-and-roll-back)).
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
 using only `gek` to see an existing lint issue pass and a newly introduced one
@@ -156,6 +159,7 @@ exposes:
 | `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` across active modules |
 | `verify` | `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) — pre-MR gate |
+| `compare` | compare two complete `audit` JSON reports (`--baseline`, `--current`): new/fixed/existing findings with comparability evidence; never fabricates counts when reports are not comparable |
 | `version` | print version, commit, build date, Go runtime, and supported toolchain versions (`--format text|json`) |
 | `upgrade` | preview or stage embedded config updates for one profile (offline, dry-run default, never overwrites local edits) |
 | `explain` | offline explanation of `ARCH001`–`ARCH005`: reason, bad/good example, fix, verified config keys (`--list` supported) |
@@ -180,6 +184,32 @@ merge-base, skips packages with zero selected files on both sides, and tracks
 both baseline and working-tree ownership when `go.mod` boundaries change.
 [Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
 are informational. Ordinary blocking findings still fail the incremental check.
+
+### Report formats and cross-revision comparison
+
+`gek diff`, `audit`, `check`, `verify`, and `check-architecture` accept
+`--format text|json|markdown|gitlab|sarif|summary` (gate exit codes are
+identical across all formats):
+
+```sh
+gek diff --base origin/main --format gitlab > gl-code-quality.json   # GitLab Code Quality
+gek audit --format sarif > gek.sarif                                 # GitHub SARIF 2.1.0
+gek verify --format summary > review-summary.md                      # concise Markdown review summary
+```
+
+`gek compare` diffs two complete audit JSON reports taken at different
+revisions (e.g. before and after a refactor branch):
+
+```sh
+gek audit --format json > before.json        # on the baseline revision
+# ... make changes ...
+gek audit --format json > after.json
+gek compare --baseline before.json --current after.json [--rename old/path=new/path]
+```
+
+Details on formats, comparability evidence, and the honest limitations of
+offline replay: [Rule Catalog](docs/rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare)
+and [Brownfield Adoption](docs/brownfield.md#7-pilot-replay-and-its-limitations).
 
 ## Version, Upgrades, and Release Artifacts
 
