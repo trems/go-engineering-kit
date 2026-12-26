@@ -1,48 +1,54 @@
 # GitLab CI Setup Notes
 
-`ci/gitlab/.gitlab-ci.yml` is an example pipeline wiring the kit's scripts into
-a merge-request-first GitLab workflow. Every visible job has a `script:` block
-with its real work (job-level `extend`ed `before_script` only sets up cached
-tools).
+`ci/gitlab/.gitlab-ci.yml` is an example pipeline wiring `gek` (and optional
+`archcheck`) into a merge-request-first GitLab workflow. Every visible job has a
+`script:` block with its real work (job-level `extend`ed `before_script` only
+sets up cached tools).
 
-> **Test status:** the shell logic in `scripts/kit-check.sh`,
-> `scripts/check-changes.sh`, and `scripts/check-gate-integrity.sh` is tested
-> locally by the kit's test suite. The GitLab YAML is YAML-validated and
-> schema-reviewed (every job has a `script:`, stages/needs/rules/artifacts use
-> standard GitLab keywords), but it has **not** been executed on a live GitLab
-> instance. Expect to adjust image names, runner tags, proxy settings, and
-> artifact policies.
+> **Test status:** `gek` subcommands and gate-integrity logic are tested
+> locally by the kit's Go and shell test suites. Both CI examples (GitLab
+> `ci/gitlab/.gitlab-ci.yml` and GitHub `ci/github/go-quality.yml`) are
+> syntax-validated and schema-reviewed, but have **not** been executed on live
+> remote runners. Expect to adjust image names, runner tags, proxy settings,
+> and artifact policies.
 
 > **Corporate CI adapter boundary:** this pipeline is a standalone example.
 > Keep organization-specific runner tags, registry images, proxy mirrors,
 > `include:` chains, and approval flows in a **separate adapter file** in your
-> infrastructure repo — do not fold them into this kit or edit its scripts to
+> infrastructure repo — do not fold them into this kit or edit `gek` to
 > accommodate one environment. The kit stays generic and removable; the
 > adapter carries the corporate specifics and can be upgraded independently.
 
-When `bin/kit-engine` (built from the kit's `kit/` module) is present on the
-runner, the wrapper scripts automatically delegate to it for hunk-level
+`gek` embeds all canonical profiles and templates and handles hunk-level
 `archcheck` diff filtering, multi-module discovery, build tags
 (`--tags` / `KIT_GO_TAGS`), severity tiers (`--rule-severity`,
-`--severity-config`, `--fail-on-advisory`), and JSON/Markdown reports.
-Building it in `prepare-tools` and passing `bin/kit-engine` as an artifact
-is an **optional adapter change** — the example pipeline in
-`.gitlab-ci.yml` does not do it; add it in your own adapter if you want the
-engine path in CI. Without the binary, jobs fall back to the POSIX-shell
-behavior (single module, text output).
+`--severity-config`, `--fail-on-advisory`), integrated gate-integrity checks,
+and JSON/Markdown reports — no copied shell scripts and no default kit source
+checkout inside the consuming repository root.
+
+The pipeline uses a **preinstalled-binary model**: jobs expect `gek` (and
+optional `archcheck`) to be preinstalled on the runner image or on `PATH`.
+Optional out-of-tree source directories (`GEK_SRC_DIR`, `ARCHCHECK_SRC_DIR`)
+may be set to build from source outside the consumer repo root when not
+preinstalled.
+
+Validate the pipeline with CI Lint on the target instance. Keep
+`cache:key:files` within your instance's entry limit (e.g. `go.sum` on
+instances with a two-entry limit). See
+[GitLab cache key limits](https://docs.gitlab.com/ci/yaml/#cachekeyfiles).
 
 ## What the Pipeline Runs
 
 | Job | Stage | When | What |
 |---|---|---|---|
-| `prepare-tools` | prepare | every pipeline | Installs pinned `golangci-lint` v2.16.0 and builds `archcheck` from `ARCHCHECK_DIR` into `bin/` artifacts; verifies `.golangci.yml` |
-| `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `scripts/check-changes.sh --base "$MERGE_BASE"` (changed code only — never full-repo lint) |
+| `prepare-tools` | prepare | every pipeline | Verifies preinstalled `golangci-lint` v2.16.0, `gek`, and optional `archcheck` (building from optional out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` only if configured) into `bin/` artifacts; verifies `.golangci.yml` |
+| `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `gek diff --base "$MERGE_BASE"` (changed code only + gate integrity — never full-repo lint) |
 | `mr-incremental-whole-files` | fast | MR with `KIT_WHOLE_FILES=1` | Same with `--whole-files` (strict "clean modified files" mode) |
-| `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `scripts/kit-check.sh test-race` — runs tests without blocking on historical lint debt in untouched files |
-| `mr-verify` | validate | MR with `KIT_MODE=greenfield` | Full-repo `check`, `check-architecture`, `test-race` |
-| `default-branch-verify` | validate | push to default branch | Full `verify` in `greenfield` mode, or `test-race` in `brownfield` mode, plus report-only `audit` |
-| `gate-integrity` | review | merge request | `scripts/check-gate-integrity.sh --base "$MERGE_BASE" --strict` — flags enforcement/config/suppression edits |
-| `weekly-audit` | review | schedule or manual | Report-only debt audit |
+| `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `gek test-race` — runs race tests (in a CGO-enabled job where platform/packages require it) without blocking on historical lint debt in untouched files |
+| `mr-verify` | validate | MR with `KIT_MODE=greenfield` | Full-repo `gek verify` (`check`, `check-architecture`, `test-race`; reports `go-test` and `go-test-race` separately) |
+| `default-branch-verify` | validate | push to default branch | Full `gek verify` in `greenfield` mode, or `gek test-race` in `brownfield` mode, plus report-only `gek audit` |
+| `gate-integrity` | review | merge request | `gek gate-integrity --base "$MERGE_BASE" --strict` — flags enforcement/config/suppression edits |
+| `weekly-audit` | review | schedule or manual | Report-only debt audit (`gek audit --report-only`) |
 
 ## Runner Image and Tool Install
 
@@ -50,14 +56,22 @@ behavior (single module, text output).
   toolchain. Override `GO_IMAGE` to an internal mirror or digest-pinned image.
 - `golangci-lint` is installed with `go install ...@v2.16.0` when not already
   present at the pinned version. If your runners are offline or use an internal
-  proxy, preinstall/ mirror both `golangci-lint` and `archcheck` in an internal
-  image and replace the install step (keep the version pinned).
-- `archcheck` is built from committed source in `ARCHCHECK_DIR` (default
-  `archcheck` in this kit; in consuming repos usually `tools/archcheck/`), so it
-  is reproducible and never enters your application module's dependencies.
-  Set `ARCHCHECK_DIR` if your path differs.
-- `prepare-tools` uses `needs` artifacts so downstream jobs do not reinstall
-  tools. If your runner image already has both tools, you can collapse
+  proxy, preinstall/mirror `golangci-lint`, `gek`, and `archcheck` in an
+  internal image (keep versions pinned).
+- **CGO and race tests:** `gek` builds with `go build -o bin/gek ./kit/cmd/gek`
+  (offline with `CGO_ENABLED=0 GOPROXY=off` given a warm module cache after
+  `go mod download` for `yaml.v3`).
+  For `gek test-race` and `gek verify`, `-race` may require `CGO_ENABLED=1` and
+  a C compiler depending on platform and packages (e.g. on Linux with
+  `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4 `darwin/arm64`
+  ran `-race` with `CGO_ENABLED=0`); when unavailable, `gek` fails closed with
+  exit `2`, never silent green. `gek check`/`gek diff` CGO needs likewise
+  depend on whether target packages import C. On platforms/packages requiring
+  CGO for `-race`, run `gek test-race` in a separate CGO-enabled job.
+- `gek` resolves `archcheck` via explicit `--archcheck-bin`,
+  `--kit-root/bin/archcheck`, a sibling next to `gek`, or `PATH` (never CWD).
+- `prepare-tools` uses `needs` artifacts so downstream jobs do not rebuild
+  tools. If your runner image already has all tools, you can collapse
   `prepare-tools` and the `bin/` artifact logic.
 - Jobs write caches inside `.cache/` in the project directory (`GOCACHE`,
   `GOMODCACHE`, `GOLANGCI_LINT_CACHE`) and cache them keyed on `go.sum` files.
@@ -77,14 +91,13 @@ The jobs resolve the base in this order:
 3. otherwise fail with an explicit error
 
 Every branch verifies the commit with `git cat-file -e` and computes a non-empty
-`git merge-base`; if either fails the job exits 1. **Never** add `|| true`,
-`allow_failure: true`, or a fallback to full-tree lint (would fail on legacy
-debt) or to skipping checks (would silently pass).
+`git merge-base`; if either fails the job exits non-zero. **Never** add
+`|| true`, `allow_failure: true`, or a fallback to full-tree lint (would fail
+on legacy debt) or to skipping checks (would silently pass).
 
 If your network policy forbids full clones, explicitly fetch the base and
-verify it before `scripts/check-changes.sh`; keep the fail-closed checks.
-`scripts/check-changes.sh` itself also refuses to run when the base revision is
-missing.
+verify it before `gek diff`; keep the fail-closed checks. `gek diff` itself
+also refuses to run (exit `2`) when the base revision is missing.
 
 ## Protecting Enforcement Files (CODEOWNERS + MR Approval)
 
@@ -98,12 +111,10 @@ replace team/user names with your own:
 archcheck.yaml                    @org/go-platform
 AGENTS.md                         @org/go-platform
 docs/project-specific-rules.md    @org/go-platform
-scripts/kit-check.sh              @org/go-platform
-scripts/check-changes.sh          @org/go-platform
-scripts/check-gate-integrity.sh   @org/go-platform
+Makefile.kit                      @org/go-platform
 ci/                               @org/go-platform
 .gitlab-ci.yml                    @org/go-platform
-tools/archcheck/                  @org/go-platform
+.go-kit-version                   @org/go-platform
 ```
 
 Enable in project settings:
@@ -116,7 +127,7 @@ Enable in project settings:
 - **Protected branches**: restrict pushes to the default branch.
 
 `gate-integrity` uses `--strict`, so warnings fail the job. If your team wants
-enforcement changes to be reviewed manually rather than blocking on the script,
+enforcement changes to be reviewed manually rather than blocking on the tool,
 change that job to omit `--strict` (warnings remain visible in the job log) and
 rely on CODEOWNERS approval; keep the job required in both cases. Do not make
 it `allow_failure: true`.
@@ -125,9 +136,9 @@ it `allow_failure: true`.
 
 1. Start existing services with `KIT_MODE: "brownfield"` (default). Open an MR → `mr-incremental`, `mr-test-race`, and `gate-integrity` run without failing on untouched legacy debt.
 2. Fix code or discuss/justify any gate-integrity warnings with a CODEOWNER.
-3. Squash merge to default branch → `default-branch-verify` runs `test-race` + report-only `audit`.
-4. Weekly schedule → `weekly-audit` tracks debt burn-down with `--report-only`.
-5. Once the repository is clean under the full profile, flip `KIT_MODE: "greenfield"` so MRs run full `mr-verify` and default-branch runs full `verify`.
+3. Squash merge to default branch → `default-branch-verify` runs `gek test-race` + report-only `gek audit`.
+4. Weekly schedule → `weekly-audit` tracks debt burn-down with `gek audit --report-only`.
+5. Once the repository is clean under the full profile, flip `KIT_MODE: "greenfield"` so MRs run full `mr-verify` and default-branch runs full `gek verify`.
 
 ## Optional Job: nilaway Audit
 
@@ -151,9 +162,11 @@ idiomatic Go contracts.
 
 ## Adapting to Your Repo
 
-- If you do not use `archcheck`, delete the `ARCHCHECK_DIR` build step and keep
-  the dependency test (`templates/arch_dep_test.go.tmpl`) in `check-architecture`.
-- If scripts live in a subdirectory, adjust `scripts/...` paths consistently.
+- If you do not use `archcheck`, skip building/installing it and keep the
+  dependency test (`gek template arch_dep_test.go.tmpl > arch_dep_test.go`) in
+  `gek check-architecture`.
+- For a Go module nested inside a non-Go repo, pass `--dir <subdir>` to `gek`
+  commands.
 - If your default branch is not `main`, rules compare against
   `$CI_DEFAULT_BRANCH`, so no change is needed.
 - Keep tool versions pinned and identical to local developer tooling; bumping

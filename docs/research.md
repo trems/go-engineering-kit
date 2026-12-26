@@ -133,10 +133,10 @@ golangci-lint 2.16.0):
   boundary globs.
 - `archcheck` fails closed (exit 1) on missing config, unknown YAML keys, or
   invalid config; reports findings with exit 3 and `[ARCH00X]` prefix.
-- `scripts/check-changes.sh` fails closed when the base revision or merge-base
-  cannot be resolved (for example shallow clone); `scripts/check-gate-integrity.sh`
-  flags added suppressions and enforcement-file edits; `scripts/preview-adopt.sh`
-  is non-destructive.
+- `gek diff` fails closed (exit 2) when the base revision or merge-base
+  cannot be resolved (for example shallow clone); `gek gate-integrity`
+  flags added suppressions and enforcement-file edits; `gek init`
+  is non-destructive and preflights symlinked ancestor paths before writing.
 - Experiment 1/2 behaviors cited above as observations (Go named types catching
   swapped IDs, prose-only drift, linter pitfalls, `.golangci.yml` semantics).
 

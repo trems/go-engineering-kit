@@ -1,6 +1,6 @@
 # archcheck
 
-`archcheck` is a standalone Go static-analysis tool (`go/analysis`) with four
+`archcheck` is a standalone Go static-analysis tool (`go/analysis`) with five
 architecture rules for disciplined Go codebases:
 
 | Rule | Analyzer | Checks |
@@ -9,6 +9,7 @@ architecture rules for disciplined Go codebases:
 | `[ARCH002]` | `crossconv` | direct conversions laundering protected named basic types |
 | `[ARCH003]` | `domainfields` | exported struct fields on constructor-backed protected structs |
 | `[ARCH004]` | `domainboundary` | config-driven package import boundaries |
+| `[ARCH005]` | `passthrough` (experimental) | simple forwarding functions and methods, [details and exceptions](../docs/rule-catalog.md) |
 
 It is its own Go module (`go-engineering-kit/archcheck`) and never enters an
 application's dependency graph.
@@ -34,6 +35,12 @@ Exit codes follow the `go/analysis` multichecker contract:
 - `0` — no findings
 - `1` — config error, package load error, or analyzer error
 - `3` — findings were reported
+
+When invoked through `gek` (`check-architecture`, `verify`, `diff`, `audit`),
+`gek` resolves the binary via explicit `--archcheck-bin`,
+`--kit-root/bin/archcheck`, a sibling next to the canonicalized `gek` binary,
+or `PATH` (never CWD), and always passes `-min-severity=audit` so severity
+policy applies consistently.
 
 ## Configuration Resolution (Fail Closed)
 
@@ -123,10 +130,12 @@ boundaries:
 ### Severity Tiers and `-min-severity`
 
 Rules and boundaries have an independent severity tier:
-`blocking`, `advisory`, `audit`, or `off`. Omitted `severity` defaults to
-`blocking` when enabled (`off` when an analyzer has `enabled: false`; enabling
-`enabled: false` with an explicit non-`off` severity is a config error).
-Boundaries default to `blocking`. `severity: off` skips the rule completely.
+`blocking`, `advisory`, `audit`, or `off`. Enabled rules and boundaries default to
+`blocking` except for experimental ARCH005. Omit `passthrough` to leave it
+off, or add `passthrough: {enabled: true}` for audit severity. Disabled
+analyzers require `off` if severity is explicit. Standalone archcheck exits
+3 for reported findings, including audit findings. Use `-min-severity=blocking`
+to report only blockers.
 
 Diagnostics keep `[ARCH00X]` and mark non-blocking tiers:
 
@@ -145,7 +154,7 @@ fail closed with exit code 1.
 ### Exclusions and Allowlists
 
 - `exclude_tests: true` skips `*_test.go` in all analyzers. Per-rule
-  `ignore_tests: true` on `ctorbypass`, `crossconv`, `domainfields`, or a
+  `ignore_tests: true` on `ctorbypass`, `crossconv`, `domainfields`, `passthrough`, or a
   `boundaries[i]` entry skips test files for that rule only.
 - `ctorbypass.allow_in_paths` skips reported constructor bypasses in files
   matching the slash-normalized file path, base name, or package import path
@@ -276,7 +285,7 @@ go vet ./...
 go build ./cmd/archcheck
 ```
 
-Tests cover all four analyzers (positive/negative fixtures, generated files,
+Tests cover all five analyzers (positive/negative fixtures, generated files,
 aliases, generics, pointer constructors, external dependencies, white-box vs
 external tests, build tags, non-standard layouts, `allow_to_basic`, DTO
 markers, missing/invalid configs) plus config resolution and `go vet -vettool`

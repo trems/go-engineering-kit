@@ -1,7 +1,7 @@
 // Package legacy is deliberately realistic historical code: it compiles
 // and its tests pass, but it carries the classic debt the kit's profiles
 // flag. tests/test_brownfield.sh proves this debt stays usable while any
-// NEW violation in a fresh diff fails check-changes.
+// NEW violation in a fresh diff fails gek diff.
 //
 // Known historical violations (do NOT "fix" while working on this repo:
 // tests depend on them being present):

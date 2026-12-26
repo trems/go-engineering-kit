@@ -21,11 +21,10 @@ dependency, no daemon, and no opinion about which model or editor you use.
    the same agents with machine enforcement held at zero new violations across
    consecutive changes. Instructions explain intent; checks enforce the floor.
 4. **The kit must be small and removable.** Prefer standard Go tooling and
-   existing linters. Custom code is limited to rules that no upstream tool
-   expresses: `archcheck` ships four analyzers plus config loading and CLI
-   wiring (~1,700 non-test lines, ~2,500 with tests; the Experiment 2 prototype
-   was about 350 lines). You can delete the kit from a repo and still build,
-   test, and ship.
+   existing linters. Use `archcheck` for project-specific architecture rules and
+   `gek` for setup, incremental checks, policy and reports. Keep both out
+   of application dependencies so projects can remove the kit and still
+   build, test and ship.
 5. **Anti-ceremony.** Do not force Clean Architecture, DDD, or hexagonal
    layering onto a 2,000-line CLI. Do not create an interface until there are
    two implementations or a real test seam. Do not wrap every `string`, `int`,
@@ -72,7 +71,7 @@ The kit counters this with a layered gate:
 | Compiler | distinct named types, unexported fields, `sealed`-by-marker interfaces | wrong ID passed, mutation via exported fields |
 | Standard analysis | `gofmt`, `go vet` | formatting, printf/tag errors, lost cancel, copylocks |
 | Linters | `golangci-lint` profiles | dropped errors, non-exhaustive switches, import bans, unclosed rows, dropped context, missing JSON tags |
-| Custom analyzer | `archcheck` `[ARCH001]`–`[ARCH004]` | constructor bypass, raw conversions, exported domain fields, explicit layer boundaries |
+| Custom analyzer | `archcheck` `[ARCH001]`–`[ARCH005]` | constructor bypass, raw conversions, exported domain fields, explicit layer boundaries, optional forwarding checks |
 | Architecture test | `go/parser` dependency test | layer imports even without `archcheck` |
 | Runtime tests | table tests, `-race`, fixture/corruption tests, transition matrices | validation correctness, races, idempotency, error semantics |
 | Review | gate-integrity script, CODEOWNERS, independent cross-family review | satisficing, weakened rules, semantic design regressions |
@@ -142,10 +141,10 @@ by changing the architecture.
 | **Small CLI** | `main.go`, one or two helper packages, stdlib only | `minimal` profile + `go vet` + `go test -race`; no `archcheck` unless IDs/state machines exist |
 | **Medium app** | `internal/domain`, `internal/service`, `internal/storage`, `cmd/<app>` | `standard` profile + `templates/archcheck.yaml` + dependency test |
 | **Layered service** | domain / usecases / adapters / transport, strict boundaries | `standard` or `strict` + `archcheck` with `domain-no-infra` and outer-layer boundaries |
-| **Enterprise brownfield microservice** | monorepo package or service with legacy code and existing `.golangci.yml` | `minimal` or `standard`, incremental `--new-from-rev` checks, `scripts/preview-adopt.sh`, debt burn-down plan ([Brownfield](brownfield.md)) |
+| **Enterprise brownfield microservice** | monorepo package or service with legacy code and existing `.golangci.yml` | `minimal` or `standard`, incremental `gek diff`, `gek init`, debt burn-down plan ([Brownfield](brownfield.md)) |
 | **Multi-module repo** | `go.work` with multiple `go.mod` modules or a service per directory | run checks per module; keep `archcheck` as its own module; per-module `archcheck.yaml` or one root config with explicit paths ([Troubleshooting](troubleshooting.md#multi-module-invocation)) |
 
 Non-standard package names (`pkg/core` instead of `internal/domain`) are
 supported: `protected_packages` and `boundaries` are glob-based
-([Rule Catalog](rule-catalog.md#archcheck-rules-arch001arch004),
+([Rule Catalog](rule-catalog.md#archcheck-rules-arch001arch005),
 [Adoption](adoption.md)).

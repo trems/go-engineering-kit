@@ -5,20 +5,31 @@
 # against a live GitLab instance. Adapt runner tags, image, tool install, and
 # rules to your platform.
 #
+# All checks run through the `gek` CLI. Tools come preinstalled (preferred)
+# or are built in prepare-tools from the optional out-of-tree source dirs
+# (no CGO flags hardcoded there). Race jobs (`mr-test-race`, `mr-verify`,
+# default-branch validation) run with CGO_ENABLED=1 and need a C compiler
+# on Linux; keep them separate from offline CGO_ENABLED=0 builds.
+#
 # Enforcement modes (set KIT_MODE below):
 #   - "brownfield" (default): MRs run incremental changed-code checks only
-#     (`mr-incremental`), unit+race tests (`mr-test-race`), and gate-integrity
-#     review (`gate-integrity`). Default branch runs tests + report-only audit.
-#     Existing legacy debt never blocks clean MRs.
-#   - "greenfield": MRs additionally run full-repo validation (`mr-verify`) and
-#     default branch runs full blocking `verify`.
+#     (`mr-incremental` via `gek diff`), unit+race tests (`mr-test-race`), and
+#     gate-integrity review (`gate-integrity`). Default branch runs tests +
+#     report-only audit. Existing legacy debt never blocks clean MRs.
+#   - "greenfield": MRs additionally run full-repo validation (`mr-verify`)
+#     and the default branch runs full blocking `gek verify`.
 #
 # Assumptions (adjust to your repo):
-#   - `scripts/kit-check.sh`, `scripts/check-changes.sh`, and
-#     `scripts/check-gate-integrity.sh` are committed at repo root.
-#   - `archcheck/` is vendored under `tools/archcheck/` (own go.mod) or the
-#     kit checkout itself (override ARCHCHECK_DIR).
+#   - `gek`, `archcheck`, and golangci-lint come from the runner image, an
+#     internal mirror, or are built from an OPTIONAL out-of-tree source dir
+#     (GEK_SRC_DIR / ARCHCHECK_SRC_DIR, empty by default — no kit checkout
+#     inside this repo). gek must exist or the pipeline fails closed;
+#     archcheck is optional (architecture checks then rely on dependency
+#     tests). No kit source under the repo root: vendored kit source would
+#     pollute module discovery.
 #   - The runner image has Go 1.27.x and Git. golangci-lint is pinned below.
+#   - Race jobs run on Linux runners: -race requires CGO_ENABLED=1 and a C
+#     compiler there (darwin/arm64 would run -race with CGO_ENABLED=0).
 #   - CODEOWNERS assigns enforcement files to maintainers (see README.md).
 
 stages:
@@ -33,8 +44,11 @@ variables:
   # Pin image digest/tag in real use. Match the kit's verified toolchain.
   GO_IMAGE: "golang:1.27.4-bookworm"
   GOLANGCI_LINT_VERSION: "v2.16.0"
-  ARCHCHECK_DIR: "archcheck"
-  KIT_DIR: "kit"
+  # OPTIONAL out-of-tree source dirs to build gek/archcheck from when they
+  # are not preinstalled. Empty by default: never vendor kit source under
+  # this repo root.
+  GEK_SRC_DIR: ""
+  ARCHCHECK_SRC_DIR: ""
   # Put caches inside the project dir so they can be cached by GitLab.
   GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
   GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
@@ -46,14 +60,12 @@ variables:
 .go-cache:
   cache:
     # At least one listed file must exist or GitLab falls back to the default
-    # cache key (shared across branches); adjust paths to your module layout.
+    # cache key (shared across branches). `go.sum` (root module) is the only
+    # default; add your own module go.sum paths here if you are multi-module
+    # or vendored archcheck (e.g. tools/archcheck/go.sum).
     key:
       files:
         - go.sum
-        - archcheck/go.sum
-        - tools/archcheck/go.sum
-        - kit/go.sum
-        - tools/kit/go.sum
     paths:
       - .cache/go-build/
       - .cache/go-mod/
@@ -67,10 +79,14 @@ variables:
     - 'test -x bin/golangci-lint || { echo "missing bin/golangci-lint from prepare-tools" >&2; exit 1; }'
     - 'export PATH="$CI_PROJECT_DIR/bin:$PATH"'
     - 'golangci-lint version'
+    - 'test -x bin/gek || { echo "missing bin/gek from prepare-tools" >&2; exit 1; }'
     - 'test -x bin/archcheck || echo "warning: bin/archcheck not built; architecture checks rely on dependency tests" >&2'
     - 'git config --global --add safe.directory "$CI_PROJECT_DIR"'
 
 # Build pinned tools once per pipeline; downstream jobs consume bin/ artifact.
+# golangci-lint install uses the module proxy; do NOT set GOPROXY=off here
+# (it breaks cold caches) — offline runners can opt into GOPROXY=off with a
+# warm module cache.
 prepare-tools:
   stage: prepare
   image: $GO_IMAGE
@@ -86,19 +102,38 @@ prepare-tools:
       else
         ln -sf "$(command -v golangci-lint)" bin/golangci-lint
       fi
+      bin/golangci-lint config verify -c .golangci.yml
     - |
-      if [ -d "${ARCHCHECK_DIR}" ]; then
-        (cd "${ARCHCHECK_DIR}" && go build -o "$CI_PROJECT_DIR/bin/archcheck" ./cmd/archcheck)
+      # gek is mandatory: preinstalled binary wins, then an optional
+      # out-of-tree source dir; otherwise fail closed.
+      if command -v gek >/dev/null 2>&1; then
+        ln -sf "$(command -v gek)" bin/gek
+      elif [ -n "${GEK_SRC_DIR:-}" ]; then
+        if [ ! -f "${GEK_SRC_DIR}/go.mod" ] || [ ! -f "${GEK_SRC_DIR}/kit/cmd/gek/main.go" ]; then
+          echo "ERROR: gek source not found under GEK_SRC_DIR='${GEK_SRC_DIR}' (need go.mod + kit/cmd/gek)" >&2
+          exit 1
+        fi
+        (cd "${GEK_SRC_DIR}" && go build -o "$CI_PROJECT_DIR/bin/gek" ./kit/cmd/gek)
       else
-        echo "archcheck directory '${ARCHCHECK_DIR}' not found; architecture checks will rely on dependency tests" >&2
+        echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty." >&2
+        echo "       Install gek via your runner image or internal mirror, or set GEK_SRC_DIR" >&2
+        echo "       to an out-of-tree go-engineering-kit checkout." >&2
+        exit 1
       fi
     - |
-      if [ -d "${KIT_DIR}" ]; then
-        (cd "${KIT_DIR}" && go build -o "$CI_PROJECT_DIR/bin/kit-engine" ./cmd/kit-engine)
+      # archcheck is optional: without it, architecture checks rely on
+      # dependency tests (gek reports this).
+      if command -v archcheck >/dev/null 2>&1; then
+        ln -sf "$(command -v archcheck)" bin/archcheck
+      elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
+        if [ ! -f "${ARCHCHECK_SRC_DIR}/go.mod" ]; then
+          echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='${ARCHCHECK_SRC_DIR}'" >&2
+          exit 1
+        fi
+        (cd "${ARCHCHECK_SRC_DIR}" && go build -o "$CI_PROJECT_DIR/bin/archcheck" ./cmd/archcheck)
       else
-        echo "kit directory '${KIT_DIR}' not found; scripts fall back to shell mode (no multi-module checks)" >&2
+        echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
       fi
-    - 'bin/golangci-lint config verify -c .golangci.yml'
   artifacts:
     expire_in: 1 day
     paths:
@@ -146,7 +181,7 @@ mr-incremental:
       echo "Incremental base: $BASE_REV -> merge-base $MERGE_BASE"
       # Incremental gate: hunk-filtered full lint + archcheck on changed files
       # and new packages; fails closed on missing base.
-      scripts/check-changes.sh --base "$MERGE_BASE"
+      bin/gek diff --base "$MERGE_BASE"
 
 # Optional stricter MR mode: whole modified files instead of changed lines.
 # Enable per-team or per-protected-path via repository variable KIT_WHOLE_FILES=1.
@@ -173,10 +208,12 @@ mr-incremental-whole-files:
       git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null || { echo "ERROR: base revision ${BASE_REV} missing" >&2; exit 1; }
       MERGE_BASE="$(git merge-base HEAD "$BASE_REV")" || { echo "ERROR: merge-base failed" >&2; exit 1; }
       test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
-      scripts/check-changes.sh --base "$MERGE_BASE" --whole-files
+      bin/gek diff --base "$MERGE_BASE" --whole-files
 
 # -----------------------------------------------------------------------------
-# MR TESTS (brownfield + greenfield): compile, vet, unit + race tests.
+# MR TESTS (brownfield): compile, vet, unit + race tests.
+# Linux runner: -race requires CGO_ENABLED=1 + a C compiler (darwin/arm64
+# would run -race with CGO_ENABLED=0).
 # Does not fail on historical linter findings in untouched files.
 # -----------------------------------------------------------------------------
 mr-test-race:
@@ -189,10 +226,11 @@ mr-test-race:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $KIT_MODE == "brownfield"'
   script:
-    - 'scripts/kit-check.sh test-race'
+    - 'CGO_ENABLED=1 bin/gek test-race'
 
 # -----------------------------------------------------------------------------
 # MR FULL VALIDATION (greenfield only): full lint profile, architecture, race.
+# Linux runner: -race requires CGO_ENABLED=1 + a C compiler.
 # Set KIT_MODE: "greenfield" once legacy debt is burned down.
 # -----------------------------------------------------------------------------
 mr-verify:
@@ -205,14 +243,13 @@ mr-verify:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $KIT_MODE == "greenfield"'
   script:
-    - 'scripts/kit-check.sh check'
-    - 'scripts/kit-check.sh check-architecture'
-    - 'scripts/kit-check.sh test-race'
+    - 'CGO_ENABLED=1 bin/gek verify'
 
 # -----------------------------------------------------------------------------
 # DEFAULT BRANCH VALIDATION:
 #   - greenfield: full blocking verify + report-only audit
 #   - brownfield: race tests + non-blocking debt audit report
+# Race jobs run with CGO_ENABLED=1 (Linux runner requirement).
 # -----------------------------------------------------------------------------
 default-branch-verify:
   stage: validate
@@ -227,17 +264,17 @@ default-branch-verify:
     - |
       set -eu
       if [ "${KIT_MODE:-brownfield}" = "greenfield" ]; then
-        scripts/kit-check.sh verify
+        CGO_ENABLED=1 bin/gek verify
       else
-        scripts/kit-check.sh test-race
+        CGO_ENABLED=1 bin/gek test-race
       fi
-    - 'scripts/kit-check.sh audit --report-only'
+    - 'bin/gek audit --report-only'
 
 # -----------------------------------------------------------------------------
 # ENFORCEMENT-RULE-CHANGE REVIEW GATE
 # Flags added suppressions, // archcheck:dto, t.Skip, exclusions, or edits to
-# .golangci.yml, archcheck.yaml, AGENTS.md, docs/project-specific-rules.md, ci/,
-# and enforcement scripts. --strict turns warnings into a failing exit code.
+# .golangci.yml, archcheck.yaml, AGENTS.md, docs/project-specific-rules.md,
+# Makefile.kit, and ci/. --strict turns warnings into a failing exit code.
 # Pair with CODEOWNERS + MR approval rules (see README.md).
 # -----------------------------------------------------------------------------
 gate-integrity:
@@ -263,10 +300,11 @@ gate-integrity:
       git cat-file -e "${BASE_REV}^{commit}" 2>/dev/null || { echo "ERROR: base revision ${BASE_REV} missing (shallow clone?)" >&2; exit 1; }
       MERGE_BASE="$(git merge-base HEAD "$BASE_REV")" || { echo "ERROR: merge-base failed" >&2; exit 1; }
       test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
-      scripts/check-gate-integrity.sh --base "$MERGE_BASE" --strict
+      bin/gek gate-integrity --base "$MERGE_BASE" --strict
 
 # -----------------------------------------------------------------------------
-# SCHEDULED / MANUAL HEALTH: debt trend, optional nilaway audit (non-blocking).
+# SCHEDULED / MANUAL HEALTH: debt trend, optional design-metrics audit
+# (non-blocking).
 # -----------------------------------------------------------------------------
 weekly-audit:
   stage: review
@@ -279,4 +317,4 @@ weekly-audit:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web" && $RUN_AUDIT == "1"'
   script:
-    - 'scripts/kit-check.sh audit --report-only'
+    - 'bin/gek audit --report-only'
