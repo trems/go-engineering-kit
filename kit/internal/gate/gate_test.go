@@ -195,7 +195,8 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	repo := initRepo(t)
 	write(t, filepath.Join(repo, ".gitignore"), strings.Join([]string{
 		".golangci.yml", ".go-kit-version", "Makefile.kit", "AGENTS.md",
-		"scripts/kit-check.sh", "scripts/check-changes.sh", "scripts/check-gate-integrity.sh",
+		".gitlab-ci.yml", "docs/project-specific-rules.md", ".github/", "ci/",
+		"scripts/kit-check.sh",
 	}, "\n")+"\n")
 	out, code, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil || code != 0 {
@@ -203,11 +204,14 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GITIGNORE-HIDDEN", ".golangci.yml", ".go-kit-version", "Makefile.kit", "AGENTS.md",
-		"scripts/kit-check.sh", "scripts/check-changes.sh", "scripts/check-gate-integrity.sh",
+		".gitlab-ci.yml", "docs/project-specific-rules.md", ".github/workflows", "ci/",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("gitignore findings missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "scripts/kit-check.sh") {
+		t.Errorf("retired script must not be a gate candidate:\n%s", out)
 	}
 	out, _, err = Run(t.Context(), Options{Repo: repo, Format: "json"})
 	if err != nil {
@@ -238,6 +242,55 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	}
 	if _, code, err := Run(t.Context(), Options{Repo: t.TempDir()}); code != 2 || err == nil {
 		t.Fatalf("non-git repo should fail code 2: code=%d err=%v", code, err)
+	}
+}
+
+func TestBaseRejectsOptionLikeAndMissingRefs(t *testing.T) {
+	repo := initRepo(t)
+	tmp := t.TempDir()
+	pwn := filepath.Join(tmp, "pwn")
+	for _, base := range []string{"--output=" + pwn, "--no-index", "-p", "does-not-exist"} {
+		out, code, err := Run(t.Context(), Options{Repo: repo, Base: base})
+		if code != 2 || err == nil {
+			t.Fatalf("base %q: code=%d err=%v out=%s", base, code, err, out)
+		}
+		if _, err := Collect(t.Context(), Options{Repo: repo, Base: base}); err == nil {
+			t.Fatalf("Collect with base %q should fail closed", base)
+		}
+	}
+	for _, p := range []string{pwn, pwn + "...HEAD"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("option-like --base created file %s (stat err=%v)", p, err)
+		}
+	}
+}
+
+func TestGoKitVersionIsGateFile(t *testing.T) {
+	repo := initRepo(t)
+	write(t, filepath.Join(repo, ".go-kit-version"), "v0.4.0\n")
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "add kit version")
+	write(t, filepath.Join(repo, ".go-kit-version"), "v0.3.0\n")
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 1 {
+		t.Fatalf("code=%d err=%v\n%s", code, err, out)
+	}
+	if !strings.Contains(out, "GATE-FILE") || !strings.Contains(out, ".go-kit-version") {
+		t.Fatalf(".go-kit-version edit must be GATE-FILE:\n%s", out)
+	}
+}
+
+func TestBaseAndStagedOnlyConflict(t *testing.T) {
+	repo := initRepo(t)
+	out, code, err := Run(t.Context(), Options{Repo: repo, Base: "HEAD", StagedOnly: true})
+	if code != 2 || err == nil {
+		t.Fatalf("code=%d err=%v out=%s", code, err, out)
+	}
+	if !strings.Contains(err.Error(), "--base") || !strings.Contains(err.Error(), "--staged-only") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := Collect(t.Context(), Options{Repo: repo, Base: "HEAD", StagedOnly: true}); err == nil {
+		t.Fatal("Collect should reject --base with --staged-only")
 	}
 }
 

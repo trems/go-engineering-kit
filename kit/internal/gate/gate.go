@@ -55,6 +55,12 @@ func validate(ctx context.Context, opts Options) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid --format %q (want text, json or markdown)", opts.Format)
 	}
+	if opts.Base != "" && opts.StagedOnly {
+		return "", errors.New("--base and --staged-only cannot be combined")
+	}
+	if strings.HasPrefix(opts.Base, "-") {
+		return "", fmt.Errorf("invalid --base %q: revision must not start with '-'", opts.Base)
+	}
 	repoOpt := opts.Repo
 	if repoOpt == "" {
 		repoOpt = "."
@@ -200,10 +206,12 @@ func appendReviewFindings(ctx context.Context, repo string, findings []Finding, 
 		}
 	}
 
+	// Paths need not exist yet so future hidden gate files are still reported.
 	for _, candidate := range []string{
 		".golangci.yml", ".golangci.yaml", ".archcheck.yaml", "archcheck.yaml",
 		"kit-severity.yaml", "kit-severity.yml", ".go-kit-version",
-		"Makefile.kit", "AGENTS.md", "scripts/kit-check.sh", "scripts/check-changes.sh", "scripts/check-gate-integrity.sh",
+		"Makefile.kit", "AGENTS.md", ".gitlab-ci.yml",
+		"docs/project-specific-rules.md", ".github/workflows", "ci/",
 	} {
 		ignored, err := isGitIgnored(ctx, repo, candidate)
 		if err != nil {
@@ -240,10 +248,31 @@ func collectChanges(ctx context.Context, repo string, opts Options) ([]string, [
 	}
 }
 
+// resolveCommit pins ref to a verified commit SHA so option-like or ambiguous
+// revisions never reach `git diff` as positional arguments.
+func resolveCommit(ctx context.Context, repo, ref string) (string, error) {
+	if strings.HasPrefix(ref, "-") {
+		return "", fmt.Errorf("invalid base revision %q: must not start with '-'", ref)
+	}
+	out, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("base revision does not resolve: %q: %w", ref, err)
+	}
+	sha := strings.TrimSpace(out)
+	if !commitSHARe.MatchString(sha) {
+		return "", fmt.Errorf("base revision %q did not resolve to a commit SHA", ref)
+	}
+	return sha, nil
+}
+
 // baseChanges diffs a base range, optionally layering the working tree and
 // untracked files on top.
 func baseChanges(ctx context.Context, repo string, base string, includeWT bool) ([]string, []string, error) {
-	baseTexts, err := runDiffs(ctx, repo, [][]string{{base + "...HEAD"}})
+	baseSHA, err := resolveCommit(ctx, repo, base)
+	if err != nil {
+		return nil, nil, err
+	}
+	baseTexts, err := runDiffs(ctx, repo, [][]string{{baseSHA + "...HEAD"}})
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot diff base %q: %w", base, err)
 	}
@@ -419,9 +448,19 @@ func listUntracked(ctx context.Context, repo string) ([]string, error) {
 	return files, nil
 }
 
-const riskyPatterns = "(^|/)AGENTS\\.md$\n(^|/)\\.gitlab-ci[^/]*\\.ya?ml$\n(^|/)\\.github/workflows/\n(^|/)ci/\n(^|/)docs/project-specific-rules\\.md$\n(^|/)templates/\n(^|/)Makefile\\.kit$\n(^|/)scripts/(kit-check|check-changes|check-gate-integrity)\\.sh$\n(^|/).*_dep_test\\.go$\n(^|/)archcheck/\n(^|/)kit/"
-
 var (
+	riskyRe = regexp.MustCompile(`(^|/)AGENTS\.md$` +
+		`|(^|/)\.gitlab-ci[^/]*\.ya?ml$` +
+		`|(^|/)\.github/workflows/` +
+		`|(^|/)ci/` +
+		`|(^|/)docs/project-specific-rules\.md$` +
+		`|(^|/)templates/` +
+		`|(^|/)Makefile\.kit$` +
+		`|(^|/)\.go-kit-version$` +
+		`|(^|/).*_dep_test\.go$` +
+		`|(^|/)archcheck/` +
+		`|(^|/)kit/`)
+	commitSHARe         = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	gateConfigRe        = regexp.MustCompile(`(^|/)(\.golangci\.ya?ml|\.archcheck\.ya?ml|archcheck\.yaml|kit-severity\.ya?ml)$`)
 	bareNolintRe        = regexp.MustCompile(`//nolint($|[ \t/])`)
 	exclusionRe         = regexp.MustCompile(`exclude-dirs\s*:|exclusions\s*:`)
@@ -436,15 +475,7 @@ func isGateConfig(p string) bool {
 }
 
 func isRisky(p string) bool {
-	if isGateConfig(p) {
-		return true
-	}
-	for _, pattern := range strings.Split(riskyPatterns, "\n") {
-		if regexp.MustCompile(pattern).MatchString(p) {
-			return true
-		}
-	}
-	return false
+	return isGateConfig(p) || riskyRe.MatchString(p)
 }
 
 // reviewTags classifies one added line into review tags; .go and YAML lines

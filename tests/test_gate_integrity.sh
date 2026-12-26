@@ -287,6 +287,31 @@ run_capture out rc "$GEK" gate-integrity --repo "$REPO"
 assert_contains ".go-kit-version hidden flagged" "GITIGNORE-HIDDEN" "$out"
 revert
 
+t "hidden CI config and project-specific rules are flagged as GITIGNORE-HIDDEN"
+cd "$REPO" || exit 1
+printf '.gitlab-ci.yml\ndocs/project-specific-rules.md\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc "$GEK" gate-integrity --repo "$REPO"
+assert_contains ".gitlab-ci.yml hidden flagged" "GITIGNORE-HIDDEN" "$out"
+assert_contains "project-specific-rules hidden flagged" "docs/project-specific-rules.md" "$out"
+revert
+
+t "editing .go-kit-version is a high-risk gate change"
+cd "$REPO" || exit 1
+printf 'v0.4.0\n' >.go-kit-version
+git add -A
+git commit -qm "add kit version"
+printf 'v0.3.0\n' >.go-kit-version
+cd "$WORK" || exit 1
+run_capture out rc "$GEK" gate-integrity --repo "$REPO"
+assert_contains ".go-kit-version flagged as GATE-FILE" "GATE-FILE" "$out"
+run_capture out rc "$GEK" gate-integrity --repo "$REPO" --strict
+assert_rc "--strict exits 1 on .go-kit-version edit" 1 "$rc"
+cd "$REPO" || exit 1
+git reset -q --hard HEAD~1
+git clean -qfd
+cd "$WORK" || exit 1
+
 # --- --base mode ----------------------------------------------------------------
 
 t "--base mode inspects committed history"
@@ -299,5 +324,21 @@ run_capture out rc "$GEK" gate-integrity --repo "$REPO" --base "HEAD~1"
 assert_contains "base mode finds suppression" "BARE-NOLINT" "$out"
 run_capture out rc "$GEK" gate-integrity --repo "$REPO" --base "HEAD"
 assert_contains "base mode at HEAD sees nothing" "No gate-weakening" "$out"
+
+t "option-like --base fails closed without creating files"
+PWN="$WORK/gek-pwn"
+run_capture out rc "$GEK" gate-integrity --repo "$REPO" "--base=--output=$PWN"
+assert_rc "option-like --base exits 2" 2 "$rc"
+if [ -e "$PWN" ] || [ -e "$PWN...HEAD" ]; then
+	fail "option-like --base created output file"
+else
+	ok
+fi
+run_capture out rc "$GEK" gate-integrity --repo "$REPO" "--base=--no-index"
+assert_rc "--base=--no-index exits 2" 2 "$rc"
+
+t "--base with --staged-only fails closed"
+run_capture out rc "$GEK" gate-integrity --repo "$REPO" --base HEAD --staged-only
+assert_rc "conflicting flags exit 2" 2 "$rc"
 
 summary "gate-integrity"

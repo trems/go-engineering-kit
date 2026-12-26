@@ -373,7 +373,7 @@ func gitignoreWarnings(ctx context.Context, target string, items []PlanItem) []s
 	}
 	var out []string
 	for _, it := range items {
-		if err := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "--no-index", "-q", it.Dest).Run(); err == nil {
+		if err := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "--no-index", "-q", "--", it.Dest).Run(); err == nil {
 			out = append(out, fmt.Sprintf(".gitignore ignores %s — adopted file will not be committed/reviewed; un-ignore it or the gate silently disappears", it.Dest))
 		}
 	}
