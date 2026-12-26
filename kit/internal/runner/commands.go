@@ -538,9 +538,10 @@ func Audit(opts Options) (string, int, error) {
 		return "", 2, err
 	}
 	stats := toolStats{golangci: report.ToolStat{Ran: true}}
+	ev := auditEvidence{configDigests: map[string]string{}}
 	var findings []report.Finding
 	for _, m := range p.mods {
-		moduleFindings, err := p.auditModule(m, &stats)
+		moduleFindings, err := p.auditModule(m, &stats, &ev)
 		if err != nil {
 			return "", 2, err
 		}
@@ -549,11 +550,19 @@ func Audit(opts Options) (string, int, error) {
 	if err := p.ctx.Err(); err != nil {
 		return "", 2, err
 	}
+	pDigest, err := policyDigest(p.opts, p.tags)
+	if err != nil {
+		return "", 2, err
+	}
 	findings = dedupeFindings(findings)
 	rep := report.NewReport("audit", p.moduleLabels(), p.tags, findings)
 	rep.ModulePlan = p.buildModulePlan(p.moduleLabels(), p.moduleLabels(), "no changes in module")
 	rep.Context = p.reportContext()
 	rep.Versions = reportVersions()
+	probeAuditVersions(p, rep.Versions, stats, ev.archBin)
+	rep.Complete = true
+	rep.ConfigDigests = ev.configDigests
+	rep.PolicyDigest = pDigest
 	rep.ToolStats = auditToolStats(rep, stats)
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
@@ -574,11 +583,16 @@ func Audit(opts Options) (string, int, error) {
 
 // auditModule runs lint and archcheck for one module in full-audit mode:
 // every finding is kept, none filtered by changed lines.
-func (p *prepared) auditModule(m modules.Module, stats *toolStats) ([]report.Finding, error) {
+func (p *prepared) auditModule(m modules.Module, stats *toolStats, ev *auditEvidence) ([]report.Finding, error) {
 	cfg, err := p.resolveGolangciConfig(m)
 	if err != nil {
 		return nil, err
 	}
+	glDigest, err := configDigest(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ev.configDigests[m.RelDir+":golangci-lint"] = glDigest
 	aconfig := p.resolveArchcheckConfig(m)
 	eng, err := p.newEngine(aconfig)
 	if err != nil {
@@ -595,9 +609,19 @@ func (p *prepared) auditModule(m modules.Module, stats *toolStats) ([]report.Fin
 	if aconfig == "" {
 		return findings, nil
 	}
+	acDigest, err := configDigest(aconfig)
+	if err != nil {
+		return nil, err
+	}
+	ev.configDigests[m.RelDir+":archcheck"] = acDigest
 	ar, err := p.runArchcheck(m, aconfig)
 	if err != nil {
 		return nil, err
+	}
+	if ev.archBin == "" {
+		if bin, binErr := p.resolveArchcheckBin(); binErr == nil {
+			ev.archBin = bin
+		}
 	}
 	stats.arch.Ran = true
 	stats.arch.ExitCode = ar.exitCode

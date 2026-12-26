@@ -155,20 +155,23 @@ type DesignMetrics struct {
 
 // Report is the JSON output schema shared by all commands.
 type Report struct {
-	Tool         string              `json:"tool"`
-	Command      string              `json:"command"`
-	Modules      []string            `json:"modules"`
-	Tags         []string            `json:"tags"`
-	Summary      Summary             `json:"summary"`
-	Findings     []Finding           `json:"findings"`
-	GateChecked  bool                `json:"gate_checked,omitempty"`
-	GateFindings []GateFinding       `json:"gate_findings"`
-	ModulePlan   ModulePlan          `json:"module_plan"`
-	Baseline     string              `json:"baseline,omitempty"`
-	Context      *ReportContext      `json:"context,omitempty"`
-	Versions     map[string]string   `json:"versions,omitempty"`
-	ToolStats    map[string]ToolStat `json:"tool_stats,omitempty"`
-	Notes        []string            `json:"notes,omitempty"`
+	Tool          string              `json:"tool"`
+	Command       string              `json:"command"`
+	Modules       []string            `json:"modules"`
+	Tags          []string            `json:"tags"`
+	Summary       Summary             `json:"summary"`
+	Findings      []Finding           `json:"findings"`
+	GateChecked   bool                `json:"gate_checked,omitempty"`
+	GateFindings  []GateFinding       `json:"gate_findings"`
+	ModulePlan    ModulePlan          `json:"module_plan"`
+	Baseline      string              `json:"baseline,omitempty"`
+	Context       *ReportContext      `json:"context,omitempty"`
+	Versions      map[string]string   `json:"versions,omitempty"`
+	Complete      bool                `json:"complete,omitempty"`
+	ConfigDigests map[string]string   `json:"config_digests,omitempty"`
+	PolicyDigest  string              `json:"policy_digest,omitempty"`
+	ToolStats     map[string]ToolStat `json:"tool_stats,omitempty"`
+	Notes         []string            `json:"notes,omitempty"`
 
 	DesignMetrics *DesignMetrics `json:"design_metrics,omitempty"`
 

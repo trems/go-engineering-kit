@@ -1,0 +1,448 @@
+package runner
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	kitassets "go-engineering-kit"
+	"go-engineering-kit/kit/internal/report"
+	"go-engineering-kit/kit/internal/version"
+)
+
+func evidenceFakeExec(glVersion, acVersion Result, glIssues string) (*fakeExec, *int, *int) {
+	var glProbes, acProbes int
+	fe := &fakeExec{run: func(c call) Result {
+		switch c.name {
+		case "golangci-lint":
+			if len(c.args) == 1 && (c.args[0] == "--version" || c.args[0] == "version") {
+				glProbes++
+				return glVersion
+			}
+			if glIssues == "" {
+				glIssues = `{"Issues":[]}`
+			}
+			return Result{ExitCode: 0, Stdout: []byte(glIssues)}
+		case "archcheck":
+			if len(c.args) == 1 && c.args[0] == "-version" {
+				acProbes++
+				return acVersion
+			}
+			return Result{ExitCode: 0, Stdout: []byte(`{}`)}
+		default:
+			return Result{ExitCode: 1, Err: os.ErrNotExist}
+		}
+	}}
+	return fe, &glProbes, &acProbes
+}
+
+func runAuditJSON(t *testing.T, opts Options) (*report.Report, int) {
+	t.Helper()
+	opts.Format = "json"
+	out, code, err := Audit(opts)
+	if err != nil {
+		t.Fatalf("audit err=%v\n%s", err, out)
+	}
+	var rep report.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("invalid audit json: %v\n%s", err, out)
+	}
+	return &rep, code
+}
+
+func assertSHA256Hex(t *testing.T, got, label string) {
+	t.Helper()
+	if len(got) != 64 {
+		t.Fatalf("%s len=%d, want 64 (%q)", label, len(got), got)
+	}
+	for i := 0; i < len(got); i++ {
+		c := got[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			t.Fatalf("%s not lowercase hex: %q", label, got)
+		}
+	}
+}
+
+func setupEvidenceRepo(t *testing.T, withArchcheck bool) (dir, glCfg, acCfg, acBin string) {
+	t.Helper()
+	dir = t.TempDir()
+	write(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26.0\n")
+	write(t, filepath.Join(dir, "x.go"), "package m\n")
+	glCfg = filepath.Join(dir, ".golangci.yml")
+	write(t, glCfg, "version: \"2\"\n")
+	if withArchcheck {
+		acCfg = filepath.Join(dir, "archcheck.yaml")
+		write(t, acCfg, "version: 1\n")
+		acBin = dummyBin(t)
+	}
+	return dir, glCfg, acCfg, acBin
+}
+
+func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
+	t.Run("disk configs and archcheck", func(t *testing.T) {
+		dir, glCfg, acCfg, acBin := setupEvidenceRepo(t, true)
+		glVer := Result{Stdout: []byte("\n  golangci-lint has version 2.16.0 built with go1.27.4  \nsecond line\n")}
+		acVer := Result{Stdout: []byte("archcheck 0.4.0-dev (commit abc, built now, go1.27.4)\n")}
+		fe, glProbes, acProbes := evidenceFakeExec(glVer, acVer, "")
+
+		rep, code := runAuditJSON(t, Options{
+			Dir:             dir,
+			Config:          glCfg,
+			ArchcheckConfig: acCfg,
+			ArchcheckBin:    acBin,
+			Env:             []string{"PATH=/bin", "HOME=/tmp"},
+			Exec:            fe,
+		})
+		if code != 0 {
+			t.Fatalf("code=%d, want 0", code)
+		}
+		if !rep.Complete {
+			t.Fatalf("complete=false, want true")
+		}
+		if *glProbes != 1 || *acProbes != 1 {
+			t.Fatalf("probe counts gl=%d ac=%d, want 1/1", *glProbes, *acProbes)
+		}
+		glWant, err := os.ReadFile(glCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acWant, err := os.ReadFile(acCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rep.ConfigDigests[".:golangci-lint"]; got != sha256Hex(glWant) {
+			t.Fatalf("golangci-lint digest=%q want=%q", got, sha256Hex(glWant))
+		}
+		if got := rep.ConfigDigests[".:archcheck"]; got != sha256Hex(acWant) {
+			t.Fatalf("archcheck digest=%q want=%q", got, sha256Hex(acWant))
+		}
+		assertSHA256Hex(t, rep.PolicyDigest, "policy_digest")
+		if rep.Versions["gek"] != version.Version {
+			t.Fatalf("versions[gek]=%q want=%q", rep.Versions["gek"], version.Version)
+		}
+		if rep.Versions["go"] != runtime.Version() {
+			t.Fatalf("versions[go]=%q want=%q", rep.Versions["go"], runtime.Version())
+		}
+		if got := rep.Versions["golangci-lint"]; got != "golangci-lint has version 2.16.0 built with go1.27.4" {
+			t.Fatalf("versions[golangci-lint]=%q", got)
+		}
+		if got := rep.Versions["archcheck"]; got != "archcheck 0.4.0-dev (commit abc, built now, go1.27.4)" {
+			t.Fatalf("versions[archcheck]=%q", got)
+		}
+	})
+
+	t.Run("embedded profile without archcheck", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26.0\n")
+		write(t, filepath.Join(dir, "x.go"), "package m\n")
+		fe, glProbes, acProbes := evidenceFakeExec(
+			Result{Stdout: []byte("golangci-lint 2.16.0\n")},
+			Result{Stdout: []byte("archcheck 0.4.0\n")},
+			"",
+		)
+		rep, code := runAuditJSON(t, Options{
+			Dir:     dir,
+			Profile: "strict",
+			Env:     []string{"PATH=/bin", "HOME=/tmp"},
+			Exec:    fe,
+		})
+		if code != 0 {
+			t.Fatalf("code=%d, want 0", code)
+		}
+		if !rep.Complete {
+			t.Fatalf("complete=false, want true")
+		}
+		if *glProbes != 1 || *acProbes != 0 {
+			t.Fatalf("probe counts gl=%d ac=%d, want 1/0", *glProbes, *acProbes)
+		}
+		embedded, err := kitassets.ProfileConfig("strict")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rep.ConfigDigests[".:golangci-lint"]; got != sha256Hex(embedded) {
+			t.Fatalf("embedded digest=%q want=%q", got, sha256Hex(embedded))
+		}
+		if _, ok := rep.ConfigDigests[".:archcheck"]; ok {
+			t.Fatalf("unexpected archcheck digest: %v", rep.ConfigDigests)
+		}
+		if _, ok := rep.Versions["archcheck"]; ok {
+			t.Fatalf("unexpected archcheck version: %v", rep.Versions)
+		}
+		if rep.Versions["golangci-lint"] != "golangci-lint 2.16.0" {
+			t.Fatalf("versions[golangci-lint]=%q", rep.Versions["golangci-lint"])
+		}
+	})
+}
+
+func TestAuditTextFormatSkipsVersionProbes(t *testing.T) {
+	dir, glCfg, acCfg, acBin := setupEvidenceRepo(t, true)
+	fe, glProbes, acProbes := evidenceFakeExec(
+		Result{Stdout: []byte("golangci-lint 2.16.0\n")},
+		Result{Stdout: []byte("archcheck 0.4.0\n")},
+		"",
+	)
+	out, code, err := Audit(Options{
+		Dir:             dir,
+		Config:          glCfg,
+		ArchcheckConfig: acCfg,
+		ArchcheckBin:    acBin,
+		Format:          "text",
+		Env:             []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:            fe,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("audit text code=%d err=%v\n%s", code, err, out)
+	}
+	if *glProbes != 0 || *acProbes != 0 {
+		t.Fatalf("text format should skip probes, got gl=%d ac=%d", *glProbes, *acProbes)
+	}
+	if len(fe.calls) != 2 {
+		t.Fatalf("text format calls=%d, want 2: %+v", len(fe.calls), fe.calls)
+	}
+}
+
+func TestAuditEvidenceDigestsSensitivityAndDeterminism(t *testing.T) {
+	dir, glCfg, acCfg, acBin := setupEvidenceRepo(t, true)
+	sevCfg := filepath.Join(dir, "severity.yaml")
+	write(t, sevCfg, "version: 1\nrules:\n  revive: advisory\n")
+
+	baseOpts := Options{
+		Dir:             dir,
+		Config:          glCfg,
+		ArchcheckConfig: acCfg,
+		ArchcheckBin:    acBin,
+		Profile:         "standard",
+		MultiModule:     "auto",
+		Tags:            "integration,e2e",
+		SeverityConfig:  sevCfg,
+		RuleSeverity:    []string{"revive=audit", "ARCH002=off"},
+		Env:             []string{"PATH=/bin", "HOME=/tmp"},
+	}
+
+	run := func(o Options) *report.Report {
+		t.Helper()
+		fe, _, _ := evidenceFakeExec(
+			Result{Stdout: []byte("golangci-lint 2.16.0\n")},
+			Result{Stdout: []byte("archcheck 0.4.0\n")},
+			"",
+		)
+		o.Exec = fe
+		rep, code := runAuditJSON(t, o)
+		if code != 0 {
+			t.Fatalf("code=%d, want 0", code)
+		}
+		return rep
+	}
+
+	base := run(baseOpts)
+
+	// Reordering rules/tags and duplicating tags yields identical digests.
+	reordered := baseOpts
+	reordered.RuleSeverity = []string{"ARCH002=off", "revive=audit"}
+	reordered.Tags = "e2e,integration,e2e"
+	repReordered := run(reordered)
+	if repReordered.PolicyDigest != base.PolicyDigest {
+		t.Fatalf("reordered policy_digest=%q want=%q", repReordered.PolicyDigest, base.PolicyDigest)
+	}
+	if repReordered.ConfigDigests[".:golangci-lint"] != base.ConfigDigests[".:golangci-lint"] {
+		t.Fatalf("golangci digest drifted on identical config")
+	}
+
+	// Single-byte change in .golangci.yml changes its digest.
+	write(t, glCfg, "version: \"2\" \n")
+	if got := run(baseOpts).ConfigDigests[".:golangci-lint"]; got == base.ConfigDigests[".:golangci-lint"] {
+		t.Fatalf("golangci digest unchanged after single-byte edit")
+	}
+
+	// Single-byte change in archcheck.yaml changes its digest.
+	write(t, acCfg, "version: 1 \n")
+	if got := run(baseOpts).ConfigDigests[".:archcheck"]; got == base.ConfigDigests[".:archcheck"] {
+		t.Fatalf("archcheck digest unchanged after single-byte edit")
+	}
+
+	// Single-byte change in severity config changes policy_digest.
+	write(t, sevCfg, "version: 1\nrules:\n  revive: advisory \n")
+	if got := run(baseOpts).PolicyDigest; got == base.PolicyDigest {
+		t.Fatalf("policy_digest unchanged after severity-config byte edit")
+	}
+	// Restore severity config for remaining policy comparisons.
+	write(t, sevCfg, "version: 1\nrules:\n  revive: advisory\n")
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Options)
+	}{
+		{"rule_severity", func(o *Options) { o.RuleSeverity = []string{"revive=blocking", "ARCH002=off"} }},
+		{"tags", func(o *Options) { o.Tags = "integration" }},
+		{"profile", func(o *Options) { o.Profile = "strict" }},
+		{"multi_module", func(o *Options) { o.MultiModule = "off" }},
+		{"fail_on_advisory", func(o *Options) { o.FailOnAdvisory = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := baseOpts
+			tc.mutate(&o)
+			if got := run(o).PolicyDigest; got == base.PolicyDigest {
+				t.Fatalf("policy_digest unchanged after changing %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestAuditEvidenceDefaultProfileMatchesExplicitStandard(t *testing.T) {
+	dir, glCfg, _, _ := setupEvidenceRepo(t, false)
+	fe, _, _ := evidenceFakeExec(Result{Stdout: []byte("gl 2.16\n")}, Result{}, "")
+	repDefault, code := runAuditJSON(t, Options{
+		Dir:    dir,
+		Config: glCfg,
+		Env:    []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:   fe,
+	})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	repExplicit, code := runAuditJSON(t, Options{
+		Dir:         dir,
+		Config:      glCfg,
+		Profile:     "standard",
+		MultiModule: "auto",
+		Env:         []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:        fe,
+	})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	if repDefault.PolicyDigest != repExplicit.PolicyDigest {
+		t.Fatalf("default policy_digest=%q != explicit=%q", repDefault.PolicyDigest, repExplicit.PolicyDigest)
+	}
+}
+
+func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
+	dir, glCfg, acCfg, acBin := setupEvidenceRepo(t, true)
+	fe, _, _ := evidenceFakeExec(
+		Result{ExitCode: 2, Err: os.ErrNotExist},
+		Result{ExitCode: 1, Stderr: []byte("boom")},
+		`{"Issues":[]}`,
+	)
+	rep, code := runAuditJSON(t, Options{
+		Dir:             dir,
+		Config:          glCfg,
+		ArchcheckConfig: acCfg,
+		ArchcheckBin:    acBin,
+		Env:             []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:            fe,
+	})
+	if code != 0 {
+		t.Fatalf("probe failure changed exit code: got %d, want 0", code)
+	}
+	if !rep.Complete {
+		t.Fatalf("complete=false, want true")
+	}
+	if _, ok := rep.Versions["golangci-lint"]; ok {
+		t.Fatalf("expected golangci-lint version omitted on probe failure, got %q", rep.Versions["golangci-lint"])
+	}
+	if _, ok := rep.Versions["archcheck"]; ok {
+		t.Fatalf("expected archcheck version omitted on probe failure, got %q", rep.Versions["archcheck"])
+	}
+	if rep.Versions["gek"] != version.Version || rep.Versions["go"] != runtime.Version() {
+		t.Fatalf("unexpected static versions: %v", rep.Versions)
+	}
+
+	// Blocking finding still exits 1 when probes fail.
+	feBlock := &fakeExec{run: func(c call) Result {
+		if c.name == "golangci-lint" {
+			if len(c.args) == 1 && c.args[0] == "--version" {
+				return Result{ExitCode: 1, Err: os.ErrNotExist}
+			}
+			return Result{ExitCode: 1, Stdout: []byte(`{"Issues":[{"FromLinter":"errcheck","Text":"unchecked","Pos":{"Filename":"x.go","Line":1,"Column":1}}]}`)}
+		}
+		return Result{ExitCode: 0, Stdout: []byte(`{}`)}
+	}}
+	repBlock, code := runAuditJSON(t, Options{
+		Dir:          dir,
+		Config:       glCfg,
+		ArchcheckBin: acBin,
+		Env:          []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:         feBlock,
+	})
+	if code != 1 {
+		t.Fatalf("code=%d, want 1", code)
+	}
+	if !repBlock.Complete {
+		t.Fatalf("complete=false, want true")
+	}
+	if _, ok := repBlock.Versions["golangci-lint"]; ok {
+		t.Fatalf("expected golangci-lint version omitted, got %q", repBlock.Versions["golangci-lint"])
+	}
+}
+
+func TestAuditEvidenceMultiModuleProbesOnce(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module example.com/root\n\ngo 1.26.0\n")
+	write(t, filepath.Join(root, "a.go"), "package root\n")
+	write(t, filepath.Join(root, "archcheck.yaml"), "version: 1\n")
+	write(t, filepath.Join(root, "sub", "go.mod"), "module example.com/sub\n\ngo 1.26.0\n")
+	write(t, filepath.Join(root, "sub", "b.go"), "package sub\n")
+	write(t, filepath.Join(root, "sub", ".golangci.yml"), "version: \"2\"\n# sub\n")
+	write(t, filepath.Join(root, "sub", "archcheck.yaml"), "version: 1\n# sub\n")
+	acBin := dummyBin(t)
+
+	fe, glProbes, acProbes := evidenceFakeExec(
+		Result{Stdout: []byte("golangci-lint 2.16.0\n")},
+		Result{Stdout: []byte("archcheck 0.4.0\n")},
+		"",
+	)
+	rep, code := runAuditJSON(t, Options{
+		Dir:          root,
+		Profile:      "standard",
+		ArchcheckBin: acBin,
+		Env:          []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:         fe,
+	})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	if *glProbes != 1 || *acProbes != 1 {
+		t.Fatalf("probe counts gl=%d ac=%d, want 1/1", *glProbes, *acProbes)
+	}
+	if len(rep.ConfigDigests) != 4 {
+		t.Fatalf("config_digests=%v, want 4 entries", rep.ConfigDigests)
+	}
+	if rep.ConfigDigests[".:golangci-lint"] == rep.ConfigDigests["sub:golangci-lint"] {
+		t.Fatalf("expected distinct golangci digests across modules")
+	}
+	if rep.ConfigDigests[".:archcheck"] == rep.ConfigDigests["sub:archcheck"] {
+		t.Fatalf("expected distinct archcheck digests across modules")
+	}
+}
+
+func TestEvidenceHelpers(t *testing.T) {
+	if _, err := configDigest(filepath.Join(t.TempDir(), "missing.yml")); err == nil {
+		t.Fatal("expected error for missing config file")
+	}
+	if _, err := configDigest(embeddedConfigPrefix + "nonexistent"); err == nil {
+		t.Fatal("expected error for missing embedded profile")
+	}
+	if _, err := policyDigest(Options{SeverityConfig: filepath.Join(t.TempDir(), "missing.yml")}, nil); err == nil {
+		t.Fatal("expected error for missing severity config file")
+	}
+	long := strings.Repeat("v", maxVersionLen+40)
+	if got := firstTrimmedLine("\n  \n  "+long+"\nignored", maxVersionLen); len(got) != maxVersionLen {
+		t.Fatalf("firstTrimmedLine len=%d, want %d", len(got), maxVersionLen)
+	}
+	if got := firstTrimmedLine("  \n\t\n", maxVersionLen); got != "" {
+		t.Fatalf("expected empty line, got %q", got)
+	}
+	for _, f := range []string{"json", "gitlab", "sarif", "summary"} {
+		if !shouldProbeVersions(f) {
+			t.Fatalf("shouldProbeVersions(%q)=false, want true", f)
+		}
+	}
+	for _, f := range []string{"text", "markdown", ""} {
+		if shouldProbeVersions(f) {
+			t.Fatalf("shouldProbeVersions(%q)=true, want false", f)
+		}
+	}
+}
