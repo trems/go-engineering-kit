@@ -127,7 +127,7 @@ golangci-lint 2.16.0):
 
 - The linter profiles parse under `golangci-lint config verify` and lint the
   example/fixture modules with the documented results.
-- `archcheck` implements `[ARCH001]`–`[ARCH004]` as specified, with an
+- `archcheck` implements `[ARCH001]`–`[ARCH004]` as specified (plus experimental `[ARCH005]`), with an
   `analysistest` suite covering positive and negative cases, including
   error-path returns, aliases, generics, generated-file skipping, and YAML
   boundary globs.

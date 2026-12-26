@@ -91,7 +91,6 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runTest(ctx, "test", false, args[1:], stdout, stderr)
 	case "test-race":
 		code = runTest(ctx, "test-race", true, args[1:], stdout, stderr)
-	// init and doctor are wired in by the integration branch.
 	default:
 		fmt.Fprintf(stderr, "gek: unknown subcommand %q (try --help)\n", sub)
 		return 2
