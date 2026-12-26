@@ -15,7 +15,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"golang.org/x/tools/go/analysis/multichecker"
@@ -24,7 +26,18 @@ import (
 	"go-engineering-kit/archcheck/internal/config"
 )
 
+// Build metadata injected via -ldflags "-X main.<var>=...".
+var (
+	version = "0.4.0-dev"
+	commit  = "unknown" //nolint:gochecknoglobals // injected at link time via -ldflags -X
+	date    = "unknown" //nolint:gochecknoglobals // injected at link time via -ldflags -X
+)
+
 func main() {
+	if isVersionRequest(os.Args[1:]) {
+		printVersion(os.Stdout)
+		os.Exit(0)
+	}
 	configPath, args, err := extractConfigFlag(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "archcheck: %v\n", err)
@@ -63,6 +76,20 @@ func main() {
 	}
 	os.Args = append([]string{os.Args[0]}, args...)
 	multichecker.Main(analyzers.All...)
+}
+
+// isVersionRequest matches ONLY a standalone single -version/--version
+// argument. Scanning all args would let "archcheck -config missing.yaml
+// --version ./..." bypass fail-closed config validation, so mixed usage must
+// fall through to the normal (failing) path. No flag is registered or parsed
+// here, so the multichecker/unitchecker flag parser stays untouched
+// (go vet -vettool passes its own arguments and never a bare -version).
+func isVersionRequest(args []string) bool {
+	return len(args) == 1 && (args[0] == "-version" || args[0] == "--version")
+}
+
+func printVersion(w io.Writer) {
+	fmt.Fprintf(w, "archcheck %s (commit %s, built %s, go %s)\n", version, commit, date, runtime.Version())
 }
 
 // extractConfigFlag removes -config/--config from args and returns its value.
