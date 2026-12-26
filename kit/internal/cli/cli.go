@@ -413,7 +413,7 @@ func runUpgrade(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	opts.DryRun = true
 	fs.StringVar(&opts.Target, "target", ".", "target repository directory (default \".\")")
 	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (required)")
-	fs.BoolVar(&opts.DryRun, "dry-run", true, "preview diffs without writing (default true)")
+	fs.BoolVar(&opts.DryRun, "dry-run", true, "preview diffs without writing")
 	fs.BoolVar(&opts.Apply, "apply", false, "stage updates as *.kit-new without overwriting local edits")
 	fs.StringVar(&opts.Format, "format", "text", "text | json")
 	if code, done := parse(fs, args); done {
