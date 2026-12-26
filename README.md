@@ -41,9 +41,12 @@ CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 ```
 
 Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
-`PATH`. Race tests (`gek test-race` and `gek verify`) require `CGO_ENABLED=1`
-and a C compiler; when unavailable, `gek` fails closed with exit `2` instead of
-passing silently.
+`PATH`. Race tests (`gek test-race` and `gek verify`) may require
+`CGO_ENABLED=1` and a C compiler depending on platform and packages (e.g. on
+Linux with `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4
+`darwin/arm64` ran `-race` even with `CGO_ENABLED=0`); when unavailable, `gek`
+fails closed with exit `2` instead of passing silently. `gek verify` reports
+`go-test` and `go-test-race` separately.
 
 ## Quick Start — Greenfield
 
@@ -127,7 +130,7 @@ exposes:
 | Command | Scope |
 |---|---|
 | `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`); dry-run default |
-| `doctor` | diagnose effective configs, tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
+| `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
 | `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
@@ -136,7 +139,7 @@ exposes:
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
 | `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` across active modules |
-| `verify` | `check` + `check-architecture` + `test-race` — pre-MR gate |
+| `verify` | `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) — pre-MR gate |
 
 Use `--tags` or `KIT_GO_TAGS` for build tags. Config resolution order:
 explicit `--config` → local `.golangci.yml`/`.yaml` → explicit

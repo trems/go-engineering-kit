@@ -258,15 +258,21 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
   [Agent Workflow §10](agent-workflow.md#10-anti-gaming-and-independent-review);
   `gek gate-integrity --strict` surfaces them.
 
-## `gek test-race` / `gek verify` Fails Closed Without CGO
+## `gek test-race` / `gek verify` Fails Closed When `-race` Is Unavailable
 
-`gek` itself builds cleanly with `CGO_ENABLED=0 GOPROXY=off`. However,
-`go test -race` requires `CGO_ENABLED=1` and a C compiler on most targets
-(such as Linux CI images). When `go test -race` reports that cgo or a C
-compiler is unavailable, `gek test-race` and `gek verify` fail closed with exit
-`2` and an actionable message instead of passing silently. Run `gek doctor` to
-see the current `CGO_ENABLED` race note, and schedule race tests in a separate
-CGO-enabled job when the primary build uses `CGO_ENABLED=0`.
+`gek` itself builds cleanly with `CGO_ENABLED=0 GOPROXY=off`. For
+`go test -race`, requirements depend on platform and packages: for example, on
+Linux with `CGO_ENABLED=0` it fails with `requires cgo`, whereas on Go 1.27.4
+`darwin/arm64` `CGO_ENABLED=0 go test -race` succeeded. (Whether `gek check` or
+`gek diff` need CGO likewise depends on whether the target packages import C.)
+
+When `go test -race` reports that cgo or a C compiler is unavailable,
+`gek test-race` and `gek verify` fail closed with exit `2` and an actionable
+message — never silent green. `gek verify` reports `go-test` and `go-test-race`
+separately. Run `gek doctor` to see the current `CGO_ENABLED` race note (note
+that `doctor` displays `--profile` as the fallback profile label when a local
+`.golangci.yml` overrides it), and schedule race tests in a separate CGO-enabled
+job on platforms or packages that require it.
 
 ## Multi-Module Invocation
 

@@ -33,8 +33,8 @@ All checks are exposed through one CLI, `gek`, and wrapped thinly by `make`
 | `gek diff --base <rev>` | Brownfield incremental check on changed/new code + integrated gate-integrity check ([Brownfield](brownfield.md)); fails closed if base missing | yes |
 | `gek audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
 | `gek test` | `go test ./...` across active modules | yes |
-| `gek test-race` | `go test -race ./...` across active modules (requires `CGO_ENABLED=1` and a C compiler) | yes |
-| `gek verify` | Full gate: `check` + `check-architecture` + `test-race` | yes |
+| `gek test-race` | `go test -race ./...` across active modules (`-race` may require `CGO_ENABLED=1` and a C compiler depending on platform and packages; fails closed exit `2` when unavailable) | yes |
+| `gek verify` | Full gate: `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) | yes |
 
 Enforcement-weakening review runs automatically inside `gek diff` (and
 standalone via `gek gate-integrity`); non-destructive setup lives in

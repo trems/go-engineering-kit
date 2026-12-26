@@ -38,8 +38,8 @@ instances with a two-entry limit). See
 | `prepare-tools` | prepare | every pipeline | Ensures pinned `golangci-lint` v2.16.0, `gek` (offline `CGO_ENABLED=0 GOPROXY=off` build), and optional `archcheck` are available in `bin/` artifacts; verifies `.golangci.yml` |
 | `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `gek diff --base "$MERGE_BASE"` (changed code only + gate integrity — never full-repo lint) |
 | `mr-incremental-whole-files` | fast | MR with `KIT_WHOLE_FILES=1` | Same with `--whole-files` (strict "clean modified files" mode) |
-| `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `gek test-race` — runs race tests in a CGO-enabled job without blocking on historical lint debt in untouched files |
-| `mr-verify` | validate | MR with `KIT_MODE=greenfield` | Full-repo `gek verify` (`check`, `check-architecture`, `test-race`) |
+| `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `gek test-race` — runs race tests (in a CGO-enabled job where platform/packages require it) without blocking on historical lint debt in untouched files |
+| `mr-verify` | validate | MR with `KIT_MODE=greenfield` | Full-repo `gek verify` (`check`, `check-architecture`, `test-race`; reports `go-test` and `go-test-race` separately) |
 | `default-branch-verify` | validate | push to default branch | Full `gek verify` in `greenfield` mode, or `gek test-race` in `brownfield` mode, plus report-only `gek audit` |
 | `gate-integrity` | review | merge request | `gek gate-integrity --base "$MERGE_BASE" --strict` — flags enforcement/config/suppression edits |
 | `weekly-audit` | review | schedule or manual | Report-only debt audit (`gek audit --report-only`) |
@@ -53,10 +53,13 @@ instances with a two-entry limit). See
   proxy, preinstall/mirror `golangci-lint`, `gek`, and `archcheck` in an
   internal image (keep versions pinned).
 - **CGO and race tests:** `gek` builds cleanly with `CGO_ENABLED=0 GOPROXY=off`.
-  However, `gek test-race` and `gek verify` require `CGO_ENABLED=1` and a C
-  compiler; when the race detector is unavailable, `gek` fails closed with exit
-  `2`. If your primary build image disables CGO, run `gek test-race` in a
-  separate CGO-enabled job.
+  For `gek test-race` and `gek verify`, `-race` may require `CGO_ENABLED=1` and
+  a C compiler depending on platform and packages (e.g. on Linux with
+  `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4 `darwin/arm64`
+  ran `-race` with `CGO_ENABLED=0`); when unavailable, `gek` fails closed with
+  exit `2`, never silent green. `gek check`/`gek diff` CGO needs likewise
+  depend on whether target packages import C. On platforms/packages requiring
+  CGO for `-race`, run `gek test-race` in a separate CGO-enabled job.
 - `gek` resolves `archcheck` via explicit `--archcheck-bin`,
   `--kit-root/bin/archcheck`, a sibling next to `gek`, or `PATH` (never CWD).
 - `prepare-tools` uses `needs` artifacts so downstream jobs do not rebuild

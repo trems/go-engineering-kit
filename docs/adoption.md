@@ -13,8 +13,11 @@ schema; another v2 release works after `config verify`), `git`, and the `gek`
 binary (built offline with `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
 Optional: `archcheck` (built from `archcheck/cmd/archcheck` and placed beside
 `gek` or on `PATH`) for architecture rules, including experimental ARCH005.
-Race tests (`gek test-race` and `gek verify`) require `CGO_ENABLED=1` and a C
-compiler.
+Race tests (`gek test-race` and `gek verify`) may require `CGO_ENABLED=1` and a
+C compiler depending on platform and packages (e.g. on Linux with
+`CGO_ENABLED=0` `go test -race` fails with `requires cgo`, whereas on Go 1.27.4
+`darwin/arm64` it ran cleanly). `gek` fails closed with exit `2` when the race
+detector is unavailable.
 
 1. **Create the module and choose a layout.** Minimum viable layout:
 
@@ -86,8 +89,10 @@ compiler.
    ```
 
    `gek doctor` reports effective config source (`flag`, `local`, `kit-root`,
-   or `embedded`), tool paths and versions, discovered/active modules,
-   `go.work`/orphan coverage, build tags, and a CGO race note. Config
+   or `embedded`; `--profile` is shown as the fallback profile label when a
+   local `.golangci.yml` overrides it), tool paths and versions,
+   discovered/active modules, `go.work`/orphan coverage, build tags, and a CGO
+   race note. Config
    resolution order: explicit `--config` → local `.golangci.yml`/`.yaml` →
    explicit `--kit-root/profiles/<profile>/.golangci.yml` → embedded default.
    `archcheck` resolution order: explicit `--archcheck-bin` → explicit
@@ -108,9 +113,10 @@ compiler.
 6. **Wire CI.** Copy or merge the pipeline example for your platform:
    [GitLab](../ci/gitlab/.gitlab-ci.yml), [GitHub](../ci/github/go-quality.yml).
    If your main build uses `CGO_ENABLED=0`, run `gek test-race` / `gek verify`
-   in a separate `CGO_ENABLED=1` job with a C compiler so race tests actually
-   execute (otherwise `gek` fails closed with exit `2` when the race detector is
-   unavailable).
+   in a separate `CGO_ENABLED=1` job with a C compiler when your platform or
+   packages require it (e.g. Linux with `CGO_ENABLED=0`). When the race detector
+   is unavailable, `gek` fails closed with exit `2` — never silent green.
+   `gek verify` reports `go-test` and `go-test-race` separately.
 
 7. **Enable continuous-agent workflow.** Point your agent at `AGENTS.md` and
    `docs/project-specific-rules.md`; agents run `make check-fast` (`gek check --fast`)
@@ -132,11 +138,13 @@ gek diff --dir services/billing --base origin/main
 gek verify --dir services/billing
 ```
 
-`gek init` writes only inside `--target`. If your primary build environment is
-offline with `CGO_ENABLED=0`, `gek` itself builds cleanly with
-`CGO_ENABLED=0 GOPROXY=off`, and `gek check` / `gek diff` run without CGO;
-schedule `gek test-race` / `gek verify` in a `CGO_ENABLED=1` job with a C
-compiler.
+`gek init` writes only embedded configs inside `--target`. `gek` itself builds
+cleanly offline with `CGO_ENABLED=0 GOPROXY=off`. For `gek check` / `gek diff`,
+CGO requirements depend on whether your packages import C. For `gek test-race`
+and `gek verify`, `-race` may require `CGO_ENABLED=1` and a C compiler depending
+on platform and packages (e.g. Linux with `CGO_ENABLED=0` fails with
+`requires cgo`, while Go 1.27.4 `darwin/arm64` ran `-race` with
+`CGO_ENABLED=0`); `gek` fails closed with exit `2` when unavailable.
 
 ## Distribution and Reuse Options
 

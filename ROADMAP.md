@@ -40,11 +40,11 @@ No published release or prebuilt binaries yet; build `gek` (and optional
 | Workflow | Command | Result |
 |---|---|---|
 | Set up | `gek init --profile standard` | Preview editable configs from embedded templates. Write only with `--apply`. Atomic symlink-ancestor preflight. |
-| Diagnose | `gek doctor` | Show effective configs, tools, modules, tags, missing coverage, and CGO race note. |
+| Diagnose | `gek doctor` | Show effective configs (`--profile` is the fallback label when a local `.golangci.yml` overrides it), tools, modules, tags, missing coverage, and CGO race note. |
 | Inspect templates | `gek template [--list \| <name>]` | Print verbatim embedded templates/profiles to stdout with no kit checkout. |
 | Review changes | `gek diff --base origin/main` | Check changed lines and integrated gate-integrity check. Include optional design deltas. |
 | Develop | `gek check [--fast]` | Run `gofmt`, `go vet`, lint, and unit tests (skip tests with `--fast`). |
-| Verify | `gek verify` | Add architecture checks and race tests (fails closed exit `2` when race detector is unavailable). |
+| Verify | `gek verify` | Add architecture checks and race tests (reports `go-test` and `go-test-race` separately; fails closed exit `2` when race detector is unavailable). |
 | Measure debt | `gek audit --report-only` | Report the full baseline. Tool failures still surface. |
 
 ### Release checks status
