@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/build"
 	"go/token"
@@ -33,11 +34,24 @@ type pkgTouch struct {
 // side. It returns a non-nil DesignMetricsDelta with an empty (non-nil)
 // Packages slice when nothing is touched.
 func CollectDelta(ctx context.Context, gitRoot, mergeBase string, mods []modules.Module, tags []string, changes *diff.Set) (*report.DesignMetricsDelta, error) {
+	return CollectDeltaScoped(ctx, gitRoot, mergeBase, inferScopeRoot(gitRoot, mods), mods, tags, changes)
+}
+
+// CollectDeltaScoped is CollectDelta with an explicit scope root (the --dir
+// root): baseline-only modules outside scopeRoot are ignored, while deleted
+// nested modules inside it are attributed to their baseline owner.
+func CollectDeltaScoped(ctx context.Context, gitRoot, mergeBase, scopeRoot string, mods []modules.Module, tags []string, changes *diff.Set) (*report.DesignMetricsDelta, error) {
 	out := &report.DesignMetricsDelta{Packages: []report.PackageMetricsDelta{}}
-	if changes == nil || len(changes.Files) == 0 {
+	if changes == nil || len(changes.Files) == 0 || len(mods) == 0 {
 		return out, nil
 	}
-	touches := touchedPackages(gitRoot, mods, changes)
+	gitRoot = modules.EvalSymlinks(gitRoot)
+	scopeRoot = modules.EvalSymlinks(scopeRoot)
+	baseline, err := BaselineModules(ctx, gitRoot, mergeBase, scopeRoot)
+	if err != nil {
+		return nil, err
+	}
+	touches := touchedPackages(gitRoot, newModuleResolver(gitRoot, mods, baseline), changes)
 	for _, group := range groupByModule(touches) {
 		pkgs, signals, err := collectModuleDelta(ctx, gitRoot, mergeBase, group.mod, group.touches, tags)
 		if err != nil {
@@ -51,22 +65,185 @@ func CollectDelta(ctx context.Context, gitRoot, mergeBase string, mods []modules
 	return out, nil
 }
 
+// BaselineModules discovers every module present at mergeBase under scopeRoot
+// from the baseline git tree, read-only, skipping skipped directories. AbsDir
+// may not exist on disk for a deleted nested module.
+func BaselineModules(ctx context.Context, gitRoot, mergeBase, scopeRoot string) ([]modules.Module, error) {
+	gitRoot = modules.EvalSymlinks(gitRoot)
+	scopeRoot = modules.EvalSymlinks(scopeRoot)
+	out, err := runGitRO(ctx, gitRoot, "ls-tree", "-r", "-z", "--name-only", mergeBase)
+	if err != nil {
+		return nil, err
+	}
+	scopeRel, err := filepath.Rel(gitRoot, scopeRoot)
+	if err != nil {
+		return nil, err
+	}
+	scopeRel = filepath.ToSlash(scopeRel)
+	seen := map[string]bool{}
+	var dirs []string
+	for _, raw := range strings.Split(out, "\x00") {
+		if raw == "" {
+			continue
+		}
+		p := filepath.ToSlash(raw)
+		if p != "go.mod" && !strings.HasSuffix(p, "/go.mod") {
+			continue
+		}
+		dir := path.Dir(p)
+		if hasSkipSegment(dir) || seen[dir] {
+			continue
+		}
+		if scopeRel != "." && dir != scopeRel && !strings.HasPrefix(dir, scopeRel+"/") {
+			continue
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	mods := make([]modules.Module, 0, len(dirs))
+	for _, dir := range dirs {
+		mp, mpErr := baselineModulePath(ctx, gitRoot, mergeBase, dir)
+		if mpErr != nil {
+			return nil, mpErr
+		}
+		abs := filepath.Join(gitRoot, filepath.FromSlash(dir))
+		rel, relErr := filepath.Rel(scopeRoot, abs)
+		if relErr != nil {
+			return nil, relErr
+		}
+		mods = append(mods, modules.Module{
+			AbsDir:     abs,
+			RelDir:     filepath.ToSlash(rel),
+			ModulePath: mp,
+			GoModPath:  filepath.Join(abs, "go.mod"),
+		})
+	}
+	return mods, nil
+}
+
+// hasSkipSegment reports whether any slash-separated path segment is skipped.
+func hasSkipSegment(rel string) bool {
+	if rel == "." || rel == "" {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if modules.IsSkipDir(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// inferScopeRoot derives the --dir root from modules whose RelDir is relative
+// to it.
+func inferScopeRoot(gitRoot string, mods []modules.Module) string {
+	if len(mods) == 0 {
+		return gitRoot
+	}
+	for _, m := range mods {
+		if m.RelDir == "." {
+			return m.AbsDir
+		}
+	}
+	m := mods[0]
+	root := m.AbsDir
+	if rel := filepath.ToSlash(m.RelDir); rel != "" && rel != "." {
+		for range strings.Split(rel, "/") {
+			root = filepath.Dir(root)
+		}
+	}
+	return root
+}
+
+// moduleResolver attributes changed paths to working-tree modules or, for
+// baseline paths and deleted files, to the modules present at mergeBase.
+type moduleResolver struct {
+	gitRoot  string
+	working  []modules.Module
+	baseline []modules.Module
+	byAbs    map[string]modules.Module
+	active   map[string]bool
+}
+
+func newModuleResolver(gitRoot string, working, baseline []modules.Module) moduleResolver {
+	r := moduleResolver{
+		gitRoot:  gitRoot,
+		working:  working,
+		baseline: baseline,
+		byAbs:    map[string]modules.Module{},
+		active:   map[string]bool{},
+	}
+	normalize := func(m modules.Module) modules.Module {
+		m.AbsDir = modules.EvalSymlinks(m.AbsDir)
+		return m
+	}
+	for _, m := range baseline {
+		m = normalize(m)
+		r.byAbs[m.AbsDir] = m
+	}
+	for _, m := range working {
+		m = normalize(m)
+		r.byAbs[m.AbsDir] = m
+		r.active[m.AbsDir] = true
+	}
+	return r
+}
+
+func (r moduleResolver) canonical(m *modules.Module) *modules.Module {
+	if m == nil {
+		return nil
+	}
+	if c, ok := r.byAbs[modules.EvalSymlinks(m.AbsDir)]; ok {
+		return &c
+	}
+	return m
+}
+
+// workingOwner resolves a working-tree path to its active module, rejecting
+// paths that sit under an inactive nested module still present on disk.
+func (r moduleResolver) workingOwner(rel string) *modules.Module {
+	abs := filepath.Join(r.gitRoot, filepath.FromSlash(rel))
+	m := modules.ForFile(r.working, r.gitRoot, abs)
+	if m == nil {
+		return nil
+	}
+	if b := modules.ForFile(r.baseline, r.gitRoot, abs); b != nil {
+		bKey := modules.EvalSymlinks(b.AbsDir)
+		mKey := modules.EvalSymlinks(m.AbsDir)
+		if len(bKey) > len(mKey) && !r.active[bKey] && hasGoMod(b.AbsDir) {
+			return nil
+		}
+	}
+	return r.canonical(m)
+}
+
+// baselineOwner resolves a baseline path (deleted file or rename source) to
+// its original module at mergeBase, falling back to the working tree.
+func (r moduleResolver) baselineOwner(rel string) *modules.Module {
+	abs := filepath.Join(r.gitRoot, filepath.FromSlash(rel))
+	if b := modules.ForFile(r.baseline, r.gitRoot, abs); b != nil {
+		return r.canonical(b)
+	}
+	return r.workingOwner(rel)
+}
+
+func hasGoMod(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
+}
+
 // touchedPackages maps every changed non-test .go path (including OldPath of
-// renames) to its active module's package dir, sorted by (module, package).
-func touchedPackages(gitRoot string, mods []modules.Module, changes *diff.Set) []pkgTouch {
+// renames) to its owning module's package dir, sorted by (module, package).
+// Rename sources and deletions use the baseline owner; destinations use the
+// working-tree owner.
+func touchedPackages(gitRoot string, r moduleResolver, changes *diff.Set) []pkgTouch {
 	seen := map[string]bool{}
 	var out []pkgTouch
-	add := func(p string) {
-		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+	add := func(p string, mod *modules.Module) {
+		if mod == nil || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return
 		}
-		mod := modules.ForFile(mods, gitRoot, filepath.Join(gitRoot, filepath.FromSlash(p)))
-		if mod == nil {
-			return
-		}
-		// p is git-root-relative while the accumulator keys are module-
-		// relative: derive the package dir from the path relative to the
-		// module dir ("." for module-root files).
 		rel, err := filepath.Rel(mod.AbsDir, filepath.Join(gitRoot, filepath.FromSlash(p)))
 		if err != nil {
 			return
@@ -80,10 +257,14 @@ func touchedPackages(gitRoot string, mods []modules.Module, changes *diff.Set) [
 		out = append(out, pkgTouch{mod: *mod, pkgDir: pkgDir})
 	}
 	for p, fc := range changes.Files {
-		add(p)
+		if fc != nil && fc.IsDeleted {
+			add(p, r.baselineOwner(p))
+		} else {
+			add(p, r.workingOwner(p))
+		}
 		// Rename sources are touched; copy sources are not.
 		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
-			add(fc.OldPath)
+			add(fc.OldPath, r.baselineOwner(fc.OldPath))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -177,6 +358,11 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 	var afterFns []report.FunctionMetric
 	for _, t := range touches {
 		b, a := accOr(beforeAcc, t.pkgDir), accOr(afterAcc, t.pkgDir)
+		// Packages with no selectable files on either side (all generated or
+		// build-tag excluded) are out of scope for regressions and Review Radar.
+		if b.files == 0 && a.files == 0 {
+			continue
+		}
 		bv, av := valuesOf(b), valuesOf(a)
 		status := "modified"
 		switch {
@@ -358,6 +544,11 @@ func baselineFiles(ctx context.Context, gitRoot, mergeBase, modGitRel string) (m
 			files = append(files, p)
 		}
 	}
+	// A module added after mergeBase owns no baseline files even if its
+	// directory existed inside the parent module's baseline tree.
+	if !hasOwnGomod {
+		return map[string]bool{}, false, nil
+	}
 	res := make(map[string]bool, len(files))
 	for _, p := range files {
 		rel := p
@@ -392,6 +583,14 @@ func skippedRel(rel string, nested map[string]bool) bool {
 // tree, module-relative, honoring skipped dirs and nested modules.
 func workingTreeFiles(m modules.Module) (map[string]bool, error) {
 	out := map[string]bool{}
+	// A baseline module whose go.mod was deleted no longer exists in the
+	// working tree; its remaining directory trees belong to the parent module.
+	if _, statErr := os.Stat(filepath.Join(m.AbsDir, "go.mod")); statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return out, nil
+		}
+		return nil, statErr
+	}
 	err := filepath.WalkDir(m.AbsDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
