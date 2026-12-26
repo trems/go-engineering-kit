@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -257,26 +258,52 @@ type toolStats struct {
 }
 
 // filterActiveChanges narrows a change set to files owned by an active
-// module: ownership resolves against DISCOVERED modules so edits under an
-// inactive nested module are dropped instead of reattributed to the parent
-// (mirrors attributeModuleChanges). Renames crossing the active/inactive
-// boundary are split: the inactive half is dropped, the active half is kept
-// (a rename-in loses its OldPath; a rename-out becomes a synthetic deletion).
-func (p *prepared) filterActiveChanges(changes *diff.Set) *diff.Set {
-	active := make(map[string]bool, len(p.mods))
-	for _, m := range p.mods {
-		active[m.AbsDir] = true
+// module: destinations resolve against DISCOVERED modules and baseline
+// modules (deleted nested modules keep their original owner), so edits under
+// an inactive nested module are dropped instead of reattributed to the parent.
+// Rename sources resolve against baseline modules. Renames crossing the
+// active/inactive boundary are split: the inactive half is dropped, the active
+// half is kept (a rename-in loses its OldPath; a rename-out becomes a synthetic
+// deletion).
+func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, changes *diff.Set) (*diff.Set, error) {
+	baseline, err := metrics.BaselineModules(ctx, p.gitRoot, mergeBase, p.root)
+	if err != nil {
+		return nil, err
 	}
-	owner := func(rel string) bool {
-		mod := modules.ForFile(p.discoveredMods, p.gitRoot, filepath.Join(p.gitRoot, filepath.FromSlash(rel)))
-		return mod != nil && active[mod.AbsDir]
+	active := make(map[string]bool, len(p.mods)+len(baseline))
+	for _, m := range p.mods {
+		active[modules.EvalSymlinks(m.AbsDir)] = true
+	}
+	if p.opts.MultiModule != "off" {
+		for _, m := range baseline {
+			active[modules.EvalSymlinks(m.AbsDir)] = true
+		}
+	}
+	absOf := func(rel string) string {
+		return filepath.Join(p.gitRoot, filepath.FromSlash(rel))
+	}
+	isActive := func(mod *modules.Module) bool {
+		return mod != nil && active[modules.EvalSymlinks(mod.AbsDir)]
+	}
+	workingOwner := func(rel string) *modules.Module {
+		return modules.ForFile(p.discoveredMods, p.gitRoot, absOf(rel))
+	}
+	baselineOwner := func(rel string) *modules.Module {
+		if mod := modules.ForFile(baseline, p.gitRoot, absOf(rel)); mod != nil {
+			return mod
+		}
+		return workingOwner(rel)
 	}
 	out := &diff.Set{Files: map[string]*diff.FileChange{}}
 	for rel, fc := range changes.Files {
-		dstActive := owner(rel)
+		dstOwner := workingOwner(rel)
+		if fc != nil && fc.IsDeleted {
+			dstOwner = baselineOwner(rel)
+		}
+		dstActive := isActive(dstOwner)
 		oldActive := false
 		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
-			oldActive = owner(fc.OldPath)
+			oldActive = isActive(baselineOwner(fc.OldPath))
 		}
 		switch {
 		case !dstActive && !oldActive:
@@ -297,7 +324,7 @@ func (p *prepared) filterActiveChanges(changes *diff.Set) *diff.Set {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // CheckChanges implements the incremental gate.
@@ -360,8 +387,10 @@ func CheckChanges(opts Options) (string, int, error) {
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
 	if opts.DesignMetrics {
-		dmd, dmErr := metrics.CollectDelta(p.ctx, p.gitRoot, baseline.MergeBase, p.mods, p.tags, p.filterActiveChanges(changes))
-		if dmErr != nil {
+		filtered, filterErr := p.filterActiveChanges(p.ctx, baseline.MergeBase, changes)
+		if filterErr != nil {
+			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+filterErr.Error())
+		} else if dmd, dmErr := metrics.CollectDeltaScoped(p.ctx, p.gitRoot, baseline.MergeBase, p.root, p.mods, p.tags, filtered); dmErr != nil {
 			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
 		} else {
 			rep.DesignMetricsDelta = dmd

@@ -10,11 +10,22 @@ import (
 
 func TestFilterActiveChangesCrossBoundaryRenames(t *testing.T) {
 	root := t.TempDir()
+	gitCmd(t, root, "init", "-q", ".")
 	nested := filepath.Join(root, "nested")
-	rootMod := modules.Module{AbsDir: root, RelDir: "."}
-	nestedMod := modules.Module{AbsDir: nested, RelDir: "nested"}
+	write(t, filepath.Join(root, "go.mod"), "module example.com/root\n\ngo 1.26.0\n")
+	write(t, filepath.Join(nested, "go.mod"), "module example.com/nested\n\ngo 1.26.0\n")
+	write(t, filepath.Join(nested, "a.go"), "package nested\n")
+	write(t, filepath.Join(root, "internal", "b.go"), "package internal\n")
+	gitCmd(t, root, "add", "-A")
+	gitCmd(t, root, "commit", "-qm", "base")
+	base := gitCmd(t, root, "rev-parse", "HEAD")
+
+	rootMod := modules.Module{AbsDir: root, RelDir: ".", ModulePath: "example.com/root"}
+	nestedMod := modules.Module{AbsDir: nested, RelDir: "nested", ModulePath: "example.com/nested"}
 	p := &prepared{
 		gitRoot:        root,
+		root:           root,
+		opts:           Options{MultiModule: "off"},
 		discoveredMods: []modules.Module{rootMod, nestedMod},
 		mods:           []modules.Module{rootMod}, // --multi-module off
 	}
@@ -37,7 +48,10 @@ func TestFilterActiveChangesCrossBoundaryRenames(t *testing.T) {
 		},
 	}}
 
-	got := p.filterActiveChanges(changes)
+	got, err := p.filterActiveChanges(t.Context(), base, changes)
+	if err != nil {
+		t.Fatalf("filterActiveChanges: %v", err)
+	}
 	inFC, ok := got.Files["internal/moved_in.go"]
 	if !ok {
 		t.Fatalf("missing internal/moved_in.go: %+v", got.Files)
