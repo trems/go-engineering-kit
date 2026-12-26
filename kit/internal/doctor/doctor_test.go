@@ -3,11 +3,13 @@ package doctor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // baseEnv returns the process env without tag sources, so tests are
@@ -281,6 +283,65 @@ func TestDoctorInvalidInput(t *testing.T) {
 		if err == nil || code != 2 {
 			t.Fatalf("case %d: want exit 2, got code=%d err=%v", i, code, err)
 		}
+	}
+}
+
+// TestDoctorEnvIsolatesTools: with a PATH that contains nothing, no tool is
+// found, no version probe runs (empty versions), and archcheck is missing —
+// even though this host's real PATH has go/golangci-lint.
+func TestDoctorEnvIsolatesTools(t *testing.T) {
+	dir := t.TempDir()
+	writeCleanModule(t, dir)
+	_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: []string{"PATH=/nonexistent-doctor-test"}})
+	if code != 1 {
+		t.Fatalf("code=%d problems=%v", code, rep.Problems)
+	}
+	for _, name := range []string{"go", "golangci-lint", "archcheck", "git"} {
+		tl := toolOf(t, rep, name)
+		if tl.Found || tl.Path != "" {
+			t.Fatalf("%s leaked from the process PATH: %+v", name, tl)
+		}
+		if name != "archcheck" && tl.Version != "" {
+			// archcheck's empty version is the "not required" note.
+			t.Fatalf("%s version probed despite missing from env PATH: %+v", name, tl)
+		}
+	}
+}
+
+// TestDoctorCgoRaceNote: CGO_ENABLED=0 surfaces a non-blocking race note;
+// CGO_ENABLED=1 stays silent and never affects the exit code.
+func TestDoctorCgoRaceNote(t *testing.T) {
+	requireLinters(t)
+	dir := t.TempDir()
+	writeCleanModule(t, dir)
+
+	env := append(baseEnv(t), "CGO_ENABLED=0")
+	out, code, rep := run(t, Options{Dir: dir, Format: "json", Env: env})
+	if code != 0 {
+		t.Fatalf("CGO_ENABLED=0 must not block: code=%d problems=%v", code, rep.Problems)
+	}
+	if rep.CgoEnabled != "0" || rep.RaceNote == "" || !strings.Contains(out, "CGO_ENABLED=0") {
+		t.Fatalf("race note not rendered: cgo=%q note=%q\n%s", rep.CgoEnabled, rep.RaceNote, out)
+	}
+	env = append(baseEnv(t), "CGO_ENABLED=1")
+	_, code, rep = run(t, Options{Dir: dir, Format: "json", Env: env})
+	if code != 0 || rep.CgoEnabled != "1" || rep.RaceNote != "" {
+		t.Fatalf("CGO_ENABLED=1: code=%d cgo=%q note=%q", code, rep.CgoEnabled, rep.RaceNote)
+	}
+}
+
+// TestDoctorMidRunCancel: cancellation during the version probes must exit 2
+// with a context error, not a (partial) healthy report. Relies on
+// golangci-lint startup being slower than the deadline.
+func TestDoctorMidRunCancel(t *testing.T) {
+	requireLinters(t)
+	dir := t.TempDir()
+	writeCleanModule(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	out, code, err := Run(ctx, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+	if code != 2 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want exit 2 + DeadlineExceeded, got code=%d err=%v\n%s", code, err, out)
 	}
 }
 

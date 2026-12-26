@@ -3,6 +3,7 @@ package adopt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -380,6 +381,21 @@ func TestRunsFromUnrelatedCwd(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(target, ".golangci.yml")); string(data) == "decoy\n" {
 		t.Fatal("adopted file came from the CWD, not the embedded assets")
+	}
+}
+
+// TestCancelledContextFailsClosed: cancellation at entry (and during the
+// git preflight warnings) exits 2 and writes nothing.
+func TestCancelledContextFailsClosed(t *testing.T) {
+	target := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out, code, err := Run(ctx, Options{Target: target, Profile: "standard", Apply: true})
+	if code != 2 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("want exit 2 + Canceled, got code=%d err=%v\n%s", code, err, out)
+	}
+	if files := listFiles(t, target); len(files) != 0 {
+		t.Fatalf("files written despite cancellation: %v", fileNames(files))
 	}
 }
 

@@ -134,6 +134,43 @@ func TestFindArchcheckBinSiblingCanonicalized(t *testing.T) {
 	}
 }
 
+// TestFindArchcheckBinEnvPATH pins env-scoped PATH resolution: last-wins
+// PATH=, relative/empty entries skipped, and no leakage from the process
+// PATH even when archcheck is installed there.
+func TestFindArchcheckBinEnvPATH(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "archcheck")
+	writeExecT(t, bin)
+
+	// Relative PATH entries (e.g. cwd/bin) are never consulted.
+	decoy := t.TempDir()
+	writeExecT(t, filepath.Join(decoy, "bin", "archcheck"))
+	t.Chdir(decoy)
+	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=bin"}); err == nil {
+		t.Fatal("relative PATH entry must be skipped")
+	}
+
+	// A single absolute entry resolves with source "path".
+	path, source, err := FindArchcheckBinEnv("", "", []string{"PATH=" + dir})
+	if err != nil || path != bin || source != "path" {
+		t.Fatalf("got %q %q %v", path, source, err)
+	}
+
+	// Last PATH= wins in both directions.
+	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=/nonexistent", "PATH=" + dir}); err != nil {
+		t.Fatalf("last-wins lookup failed: %v", err)
+	}
+	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=" + dir, "PATH=/nonexistent"}); err == nil {
+		t.Fatal("stale first PATH entry must not win")
+	}
+
+	// Isolation: a PATH without archcheck must fail even though the process
+	// PATH (this host's) may contain one.
+	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=/nonexistent"}); err == nil {
+		t.Fatal("process PATH leaked into the env-scoped lookup")
+	}
+}
+
 func TestResolveEffectiveGolangciConfigPrecedence(t *testing.T) {
 	root := t.TempDir()
 	mod := filepath.Join(root, "svc")
@@ -179,6 +216,10 @@ func TestResolveTagsSource(t *testing.T) {
 		{"flag", "a,b", []string{"KIT_GO_TAGS=c"}, []string{"a", "b"}, "flag"},
 		{"kit", "", []string{"KIT_GO_TAGS=e2e"}, []string{"e2e"}, "KIT_GO_TAGS"},
 		{"goflags", "", []string{"GOFLAGS=-mod=readonly -tags=slow"}, []string{"slow"}, "GOFLAGS"},
+		{"goflags-no-tags-yield", "", []string{"GOFLAGS=-ldflags=-tags=x"}, nil, "none"},
+		{"goflags-bare-tag-token", "", []string{"GOFLAGS=-tags"}, nil, "none"},
+		{"kit-empty-list", "", []string{"KIT_GO_TAGS= , "}, nil, "none"},
+		{"flag-empty-list", " , ", []string{"KIT_GO_TAGS=e2e"}, nil, "none"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

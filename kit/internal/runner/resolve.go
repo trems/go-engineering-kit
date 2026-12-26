@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -24,9 +23,16 @@ func isValidProfile(profile string) bool {
 
 // FindArchcheckBin resolves the archcheck binary in the documented order:
 // explicit flag, <kit-root>/bin/archcheck, sibling of the canonicalized gek
-// executable, then PATH. It never inspects the CWD, so an arbitrary repo's
-// bin/archcheck can never silently execute.
+// executable, then PATH (the process environment). It never inspects the
+// CWD, so an arbitrary repo's bin/archcheck can never silently execute.
 func FindArchcheckBin(explicitBin, explicitKitRoot string) (string, string, error) {
+	return FindArchcheckBinEnv(explicitBin, explicitKitRoot, os.Environ())
+}
+
+// FindArchcheckBinEnv is FindArchcheckBin with the PATH fallback resolved
+// strictly against env (last-wins PATH=, empty and relative entries skipped),
+// so callers that bind a custom env get a lookup consistent with it.
+func FindArchcheckBinEnv(explicitBin, explicitKitRoot string, env []string) (string, string, error) {
 	if explicitBin != "" {
 		if err := checkExecutable(explicitBin); err != nil {
 			return "", "", fmt.Errorf("--archcheck-bin: %w", err)
@@ -47,7 +53,7 @@ func FindArchcheckBin(explicitBin, explicitKitRoot string) (string, string, erro
 			return candidate, "sibling", nil
 		}
 	}
-	if bin, err := exec.LookPath("archcheck"); err == nil {
+	if bin := lookPathEnv(env, "archcheck"); bin != "" {
 		return bin, "path", nil
 	}
 	return "", "", errors.New("archcheck binary not found; run 'make build-archcheck' in the kit checkout or pass --archcheck-bin")
@@ -92,16 +98,37 @@ func ResolveEffectiveGolangciConfig(modAbsDir, scopeRoot, profile, explicitConfi
 }
 
 // ResolveTagsSource resolves build tags and reports where they came from
-// (flag, KIT_GO_TAGS, GOFLAGS or none).
+// (flag, KIT_GO_TAGS, GOFLAGS or none). The source is only reported when the
+// extraction actually yielded tags, so e.g. GOFLAGS="-ldflags=-tags=x" or
+// KIT_GO_TAGS=" , " resolve to (nil, "none").
 func ResolveTagsSource(flagValue string, env []string) ([]string, string) {
-	switch {
-	case strings.TrimSpace(flagValue) != "":
-		return ResolveTags(flagValue, env), "flag"
-	case strings.TrimSpace(envValue(env, "KIT_GO_TAGS")) != "":
-		return ResolveTags(flagValue, env), "KIT_GO_TAGS"
-	case strings.Contains(envValue(env, "GOFLAGS"), "-tags"):
-		return ResolveTags(flagValue, env), "GOFLAGS"
-	default:
+	if strings.TrimSpace(flagValue) != "" {
+		if tags := ParseTags(flagValue); len(tags) > 0 {
+			return tags, "flag"
+		}
 		return nil, "none"
 	}
+	if tags := ParseTags(envValue(env, "KIT_GO_TAGS")); len(tags) > 0 {
+		return tags, "KIT_GO_TAGS"
+	}
+	if tags := ParseTags(extractGOFLAGSTags(envValue(env, "GOFLAGS"))); len(tags) > 0 {
+		return tags, "GOFLAGS"
+	}
+	return nil, "none"
+}
+
+// lookPathEnv resolves name against env's PATH (last-wins PATH=, matching
+// child-process env dedup). Empty and non-absolute entries are skipped, so
+// tools are never discovered via the CWD.
+func lookPathEnv(env []string, name string) string {
+	for _, dir := range filepath.SplitList(envValue(env, "PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
 }

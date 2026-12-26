@@ -110,6 +110,9 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	}
 	classify(target, items)
 
+	if err := ctx.Err(); err != nil {
+		return "", 2, err
+	}
 	warnings := bothSpellings(target, items)
 	warnings = append(warnings, gitignoreWarnings(ctx, target, items)...)
 	if note, ok := nestedModuleNote(target); ok {
@@ -118,6 +121,9 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 
 	written := 0
 	if opts.Apply {
+		if err := ctx.Err(); err != nil {
+			return "", 2, err
+		}
 		if written, err = writePlan(target, items); err != nil {
 			return "", 2, err
 		}
@@ -129,6 +135,10 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	code := 0
 	if opts.Apply && c.Preserved > 0 {
 		code = 1
+	}
+	// A dry-run cancelled during the git warnings must not render either.
+	if err := ctx.Err(); err != nil {
+		return "", 2, err
 	}
 	out, err := render(opts, target, items, warnings, c)
 	if err != nil {
