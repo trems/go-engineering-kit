@@ -22,25 +22,24 @@ The full workflow assumes a clean baseline. For [brownfield](brownfield.md)
 projects, use incremental checks, race tests and gate integrity for the MR.
 Keep full lint and architecture debt visible in a report-only audit.
 
-All checks are exposed through one shell interface,
-[`scripts/kit-check.sh`](../scripts/kit-check.sh), and wrapped by `make` (via
-[`templates/Makefile.kit`](../templates/Makefile.kit)):
+All checks are exposed through one CLI, `gek`, and wrapped thinly by `make`
+(via [`templates/Makefile.kit`](../templates/Makefile.kit)):
 
 | Command | What it does | Blocks? |
 |---|---|---|
-| `check-fast` | `gofmt` + `go vet` + configured `golangci-lint` profile (quick local loop) | yes |
-| `check` | `gofmt` + `go vet` + configured `golangci-lint` profile + unit tests | yes |
-| `check-architecture` | configured `archcheck` rules + dependency/architecture tests | yes |
-| `check-changes` | Brownfield incremental check on changed/new code against base/merge-base ([Brownfield](brownfield.md)); fails closed if base missing | yes |
-| `audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
-| `test` | `go test ./...` | yes |
-| `test-race` | `go test -race ./...` | yes |
-| `verify` | Full gate: `check` + `check-architecture` + `test-race` | yes |
+| `gek check --fast` | `gofmt` + `go vet` + configured `golangci-lint` profile (quick local loop) | yes |
+| `gek check` | `gofmt` + `go vet` + configured `golangci-lint` profile + unit tests | yes |
+| `gek check-architecture` | configured `archcheck` rules + dependency/architecture tests | yes |
+| `gek diff --base <rev>` | Brownfield incremental check on changed/new code + integrated gate-integrity check ([Brownfield](brownfield.md)); fails closed if base missing | yes |
+| `gek audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
+| `gek test` | `go test ./...` across active modules | yes |
+| `gek test-race` | `go test -race ./...` across active modules (requires `CGO_ENABLED=1` and a C compiler) | yes |
+| `gek verify` | Full gate: `check` + `check-architecture` + `test-race` | yes |
 
-Enforcement-weakening review lives in
-[`scripts/check-gate-integrity.sh`](../scripts/check-gate-integrity.sh); adoption
-preview lives in [`scripts/preview-adopt.sh`](../scripts/preview-adopt.sh).
-Commands are plain shell and work the same locally and in CI.
+Enforcement-weakening review runs automatically inside `gek diff` (and
+standalone via `gek gate-integrity`); non-destructive setup lives in
+`gek init`; read-only diagnostics live in `gek doctor`; verbatim embedded
+templates print via `gek template`. Commands work the same locally and in CI.
 
 ## 2. Cadence Table
 
@@ -49,15 +48,15 @@ Full gates are for shared state, not every edit.
 
 | Moment | Who | Run | Purpose |
 |---|---|---|---|
-| **During every edit iteration** | Implementer agent | `scripts/kit-check.sh check-fast` (or `make check-fast`) | Formatting, vet, lint feedback (configured profile, no tests) while context is fresh |
-| **After completing a logical unit** | Implementer agent | `scripts/kit-check.sh check` and targeted `go test` for touched packages | Lint profile + unit tests on the affected area |
-| **Before declaring done** | Implementer agent | `make verify` (`check` + `check-architecture` + `test-race`) | Full local gate; paste real output in the final message |
-| **Before opening/updating an MR** | Author | `make verify` + `scripts/kit-check.sh check-changes --base <merge-base>` + `scripts/check-gate-integrity.sh --base <base>` | Confirm full repo green and incremental gate passes on changed code; flag enforcement edits for review |
-| **MR pipeline (fast)** | CI | `check-fast` / incremental `check-changes` job | Fast feedback on changed code; fail closed if base rev unavailable |
-| **MR pipeline (full)** | CI | `check`, `check-architecture`, `test-race` (or full `verify`) + gate-integrity strict job | Block merges with architectural or test regressions |
-| **Default branch / release** | CI | `verify` with no diff filtering; `audit --report-only` artifact | Full-repo correctness and debt trend |
-| **During independent review** | Reviewer (other model family or human) | Inspect diff + enforcement diff; run `check-gate-integrity.sh --strict`; targeted tests/negative probes in a scratch copy | Catch satisficing, semantic gaps, weakened rules ([§10](#10-anti-gaming-and-independent-review)) |
-| **Scheduled health check** | CI schedule / maintainer | `audit --report-only`, `test-race`, `nilaway` one-shot audit (optional), dependency/toolchain update check | Track debt burn-down, observation of new linter false positives, version drift |
+| **During every edit iteration** | Implementer agent | `gek check --fast` (or `make check-fast`) | Formatting, vet, lint feedback (configured profile, no tests) while context is fresh |
+| **After completing a logical unit** | Implementer agent | `gek check` and targeted `go test` for touched packages | Lint profile + unit tests on the affected area |
+| **Before declaring done** | Implementer agent | `make verify` (`gek verify`: `check` + `check-architecture` + `test-race`) | Full local gate; paste real output in the final message |
+| **Before opening/updating an MR** | Author | `make verify` + `gek diff --base <merge-base>` (or standalone `gek gate-integrity --base <base>`) | Confirm full repo green and incremental gate passes on changed code; flag enforcement edits for review |
+| **MR pipeline (fast)** | CI | `gek check --fast` / incremental `gek diff` job | Fast feedback on changed code; fail closed if base rev unavailable |
+| **MR pipeline (full)** | CI | `gek check`, `gek check-architecture`, `gek test-race` (or full `gek verify`) + `gek gate-integrity --strict` job | Block merges with architectural or test regressions |
+| **Default branch / release** | CI | `gek verify` with no diff filtering; `gek audit --report-only` artifact | Full-repo correctness and debt trend |
+| **During independent review** | Reviewer (other model family or human) | Inspect diff + enforcement diff; run `gek gate-integrity --strict`; targeted tests/negative probes in a scratch copy | Catch satisficing, semantic gaps, weakened rules ([§10](#10-anti-gaming-and-independent-review)) |
+| **Scheduled health check** | CI schedule / maintainer | `gek audit --report-only`, `gek test-race`, `nilaway` one-shot audit (optional), dependency/toolchain update check | Track debt burn-down, observation of new linter false positives, version drift |
 
 Notes:
 
@@ -92,7 +91,7 @@ Notes:
 4. Run `make check-fast`; fix failures before continuing.
 5. Run `make check` (or targeted package tests + lint).
 6. Run `make verify`; if it fails, fix root cause (never weaken checks).
-7. For enforcement-file edits, run `scripts/check-gate-integrity.sh` and
+7. For enforcement-file edits, run `gek gate-integrity` and
    summarize each warning for review.
 8. Report: files changed, commands run + exact outcomes, unverified risks.
 ```
@@ -101,7 +100,7 @@ Notes:
 
 Local fast checks keep the agent loop short (sub-second to a few seconds);
 CI runs the full profile, architecture checks, and race tests with clean caches
-and pinned tool versions. Both run the same `scripts/kit-check.sh` and the same
+and pinned tool versions. Both run the same `gek` CLI and the same
 config files, so an agent cannot get a different verdict locally by invoking a
 subset manually. Config is committed and versioned; CI does not download
 floating profiles.
@@ -131,7 +130,7 @@ and CI can catch from what requires review.
 | 6 | **Exported-field / DTO-marker escape** | exporting all fields to build tests directly, marking a real entity `// archcheck:dto` with vague reason | **Partial** — `[ARCH003]` catches missing/empty marker reason; justification of a DTO marker is review-only | `archcheck`, review of `archcheck:dto` additions, domain tests in `_test` package |
 | 7 | **Import-boundary evasion** | new package not listed in layer table, aliasing an adapter path, moving domain logic into `internal/service` outer package | **Partial** — `[ARCH004]`/dependency test fail closed on **unlisted** packages; deciding package role is review-only | Dependency test fails on unknown internal package; `archcheck` boundaries; review architecture map |
 | 8 | **Exhaustiveness shortcuts** | adding `default:` so a new variant compiles, `if/else` fallback absorbing a new variant, ignoring nil interface | **Partial** — `exhaustive`/`gochecksumtype` flag missing cases even with default in switches; non-switch fallbacks and cross-package switches review-only | `exhaustive`, `gochecksumtype`, trailing defensive error, transition tests |
-| 9 | **Suppression / config weakening** | adding `//nolint`, `archcheck:dto`, `exclude-rules`, disabling a linter, enabling `std-error-handling` preset, dropping checks from CI/Makefile | **Yes for diffs** — `check-gate-integrity.sh` flags added suppressions/markers/exclusions and edits to enforcement files; **No for legitimacy** of the reason | Gate-integrity job + CODEOWNERS + review checklist |
+| 9 | **Suppression / config weakening** | adding `//nolint`, `archcheck:dto`, `exclude-rules`, disabling a linter, enabling `std-error-handling` preset, dropping checks from CI/Makefile | **Yes for diffs** — `gek gate-integrity` (and `gek diff`) flags added suppressions/markers/exclusions and edits to enforcement files; **No for legitimacy** of the reason | Gate-integrity job + CODEOWNERS + review checklist |
 | 10 | **Test weakening** | `t.Skip`, deleting assertions/cases, changing expected error to `nil`, broadening tolerance, deleting regression tests | **Partial** — gate-integrity flags new `t.Skip` and test/config edits in diff; assertion quality is review-only | Gate-integrity script, coverage of behavior diff, mutation/negative probes in review |
 | 11 | **Privacy / projection drift** | redacting one output path but not another, embedding domain struct in response, adding a field to DTO that leaks private data | **Partial** — `musttag` catches missing tags; projection completeness and field sensitivity are review-only + tests | Explicit projection per audience; serialization tests for every path; review |
 | 12 | **Satisficing / abstraction theater** | deleting a domain type to avoid `[ARCH001]`; raw `map[string]any` instead of a typed response; dead aggregate wrapper; marker sprawl (`// arch-boundary:` on many files) | **No** — compliance passes; design regressed | Cross-family/human review of the **diff and workaround shape**; track suppression/marker density |
@@ -143,12 +142,13 @@ independent-model judgment. Do not treat a green pipeline as clearance for them.
 
 ### How the Gate Protects Itself
 
-- **`scripts/check-gate-integrity.sh`** inspects the git diff (staged/working
-  tree by default, or `--base <ref>` in CI) for changes to `.golangci.yml`,
-  `archcheck.yaml`, `AGENTS.md`, `docs/project-specific-rules.md`, CI configs,
-  and enforcement scripts; added `//nolint`, `archcheck:dto`, `t.Skip`, added
-  exclusion rules, disabled linters, or removed checks. It prints structured
-  review warnings; `--strict` makes warnings exit non-zero.
+- **`gek gate-integrity`** (also integrated into `gek diff`) inspects the git
+  diff (staged/working tree by default, or `--base <ref>` in CI) for changes to
+  `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, `Makefile.kit`,
+  `docs/project-specific-rules.md`, `.go-kit-version`, and CI configs; added
+  `//nolint`, `archcheck:dto`, `t.Skip`, added exclusion rules, disabled
+  linters, or removed checks. It prints structured review warnings; `--strict`
+  (or `--fail-on-gate` on `gek diff`) makes warnings exit non-zero.
 - **CI runs it on every MR** (see [`ci/gitlab/.gitlab-ci.yml`](../ci/gitlab/.gitlab-ci.yml)):
   a required job that fails on enforcement changes lacking review attention.
 - **CODEOWNERS** assigns enforcement files to maintainers so MR approval rules
@@ -214,7 +214,7 @@ be a human or a different model family from the author, with fresh context.
       has a specific reason and names the narrowest scope.
 - [ ] No bare `//nolint`; no suppression of a whole file/package for a
       single-line issue; no added suppression count above zero without review.
-- [ ] `scripts/check-gate-integrity.sh --strict --base <base>` output was
+- [ ] `gek gate-integrity --strict --base <base>` output was
       reviewed and addressed (fixed, or explicitly accepted with justification).
 
 **Ousterhout Design Red Flags (module shape)**
@@ -231,8 +231,8 @@ be a human or a different model family from the author, with fresh context.
 - [ ] Interfaces are narrow and consumer-side; no bloated producer
       interfaces, no boolean flag parameters emulating two behaviors?
 - [ ] Comments explain why and invariants, rather than repeating the code?
-- [ ] Optional telemetry reviewed? Run `kit-engine check-changes
-      --design-metrics` (or `audit --design-metrics`) to spot depth drops,
+- [ ] Optional telemetry reviewed? Run `gek diff --base <base>
+      --design-metrics` (or `gek audit --design-metrics`) to spot depth drops,
       fan-out spikes, wide interfaces, or long functions; run
       `--explain-metrics` for SSOT definitions and legitimate exceptions.
 

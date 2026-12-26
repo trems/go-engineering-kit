@@ -1,20 +1,21 @@
-# Brownfield Adoption for Use a Git merge-base to keep new violations out of a service while existing
+# Brownfield Adoption
+
+Use a Git merge-base to keep new violations out of a service while existing
 findings remain visible in a full audit. Missing history or a failed analysis
 must stop the check.
 
 Walkthrough fixture: [`fixtures/brownfield-legacy/`](../fixtures/brownfield-legacy/).
-Incremental command implementation: [`scripts/check-changes.sh`](../scripts/check-changes.sh).
+Incremental command: `gek diff` (built from `kit/cmd/gek`).
 
 ## 1. Incremental Strategy (Step by Step)
 
 ### Step 0 — Read-only audit
 
-Measure before changing anything. Use the kit's `audit` command or run the
-configured checks without mutating files:
+Measure before changing anything. Run `gek audit` without mutating files:
 
 ```sh
-scripts/kit-check.sh audit --report-only   # findings do not fail the audit
-scripts/kit-check.sh audit                 # blocking findings fail the audit
+gek audit --report-only   # findings do not fail the audit
+gek audit                 # blocking findings fail the audit
 ```
 
 Record per-category counts (linter, rule, package) in the MR or an issue. Do
@@ -34,17 +35,16 @@ baseline file, because moves and edits make those records stale.
 Start blocking on a profile (usually `minimal`, then `standard` once new code is
 stable) in **incremental mode**:
 
-- CI MR jobs run incremental checks against the merge-base (below).
+- CI MR jobs run `gek diff --base <merge-base>` against the merge-base (below).
 - New files and new packages are checked in full.
-- Unchanged legacy code is not gated yet; old findings appear in the audit and
-  burn-down list only.
+- Unchanged legacy code is not gated yet; old findings appear in `gek audit`
+  and the burn-down list only.
 
 ### Step 3 — Detect regressions in modified code
 
-By default the engine matches lint and archcheck diagnostics to changed
+By default `gek diff` matches lint and `archcheck` diagnostics to changed
 lines. Use `--whole-files` to include existing issues anywhere in touched
-files. This applies to the entire invocation. Without the engine, archcheck
-already checks touched files in full. See [execution modes](adoption.md#execution-modes).
+files. This applies to the entire invocation.
 
 ### Step 4 — Gradual debt burn-down
 
@@ -53,10 +53,10 @@ Schedule debt reduction outside feature MRs or as opportunistic cleanup:
 1. Pick one package or one linter category per iteration (start with `errcheck`
    and `errorlint`, then `exhaustive`, then `archcheck`).
 2. Fix, run full checks on that package, and commit.
-3. Track remaining counts by running `scripts/kit-check.sh audit --report-only`
-   in a scheduled job or appended to the PR description.
+3. Track remaining counts by running `gek audit --report-only` in a scheduled
+   job or appended to the PR description.
 4. Move the package from incremental to full enforcement by running the profile
-   with no `--new` flags for that path (or enabling a `--whole-files` clean
+   without diff filtering for that path (or enabling `--whole-files` on a clean
    package allowlist).
 
 Never mix a large mechanical cleanup with a behavioral refactor in the same
@@ -68,9 +68,9 @@ Once a package is clean under a profile, protect it:
 
 - Add a full-mode (`golangci-lint run ./internal/clean/...`) CI job or rule for
   that package; failures block.
-- Keep `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, CI configs, and
-  `scripts/` under CODEOWNERS and gate-integrity review
-  (`scripts/check-gate-integrity.sh`).
+- Keep `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, `Makefile.kit`, and CI
+  configs under CODEOWNERS and gate-integrity review (`gek diff` runs it
+  automatically; standalone: `gek gate-integrity`).
 - Reject MRs that edit lint config, add exclusions, or add bare suppressions
   without a reason and reviewer approval.
 
@@ -87,8 +87,8 @@ visible:
 - `// archcheck:dto <reason>` for explicit read models that genuinely are DTOs
   (not an escape hatch for invariant-bearing structs).
 - `exclude_paths` for generated/vendored code only; keep it short and commented.
-- Every exception is visible in the MR diff; `check-gate-integrity.sh` warns on
-  added suppressions, markers, and config exclusions.
+- Every exception is visible in the MR diff; `gek gate-integrity` (and `gek diff`)
+  warns on added suppressions, markers, and config exclusions.
 
 ### Step 7 — Generated code handling
 
@@ -104,9 +104,9 @@ path to `exclude_paths`/exclude rules with a comment naming the generator.
 ### Step 8 — Compatibility with existing `.golangci.yml` and CI
 
 - **Do not overwrite the existing config.** Preview first
-  (`scripts/preview-adopt.sh --target . --profile minimal`) and merge the kit
-  linters into your config; keep existing linter settings, custom exclusions,
-  and local plugin paths.
+  (`gek init --target . --profile minimal`) and merge the kit linters into your
+  config; keep existing linter settings, custom exclusions, and local plugin
+  paths.
 - Keep the existing `version: "2"` schema; if your repo still uses v1 config,
   migrate with `golangci-lint migrate` before merging.
 - Check for conflicts: existing `std-error-handling` preset (neuters `errcheck`),
@@ -119,48 +119,54 @@ path to `exclude_paths`/exclude rules with a comment naming the generator.
 - Pin `golangci-lint` to the same v2 version locally and in CI; config drift
   between versions changes findings.
 
-## 2. How the kit filters findings
+## 2. How `gek diff` filters findings
 
-`scripts/check-changes.sh` resolves the merge-base and includes staged,
-unstaged and untracked Go changes. It runs lint over the affected module
-and filters diagnostics itself. The native golangci-lint flags
-`--new-from-rev` and `--new-from-patch` are alternatives for standalone
-lint runs. They do not handle archcheck.
+`gek diff` resolves the merge-base and includes staged, unstaged, and untracked
+Go changes. It runs lint and `archcheck` (when configured) over the affected
+modules, filters diagnostics to changed lines, and runs the integrated
+gate-integrity check. The native golangci-lint flags `--new-from-rev` and
+`--new-from-patch` are alternatives for standalone lint runs; they do not
+handle `archcheck` or gate integrity.
 
-- With the engine, an old ARCH001 on an untouched line in an edited file
-  stays out of the default gate. The same violation on a new line blocks
-  when configured as blocking. Without the engine the old finding can block.
-- For incremental checks, pass `--tags integration` (or set
-  `KIT_GO_TAGS`) so violations inside `//go:build integration` files are
-  caught; without the tag those files are not compiled and are silently
-  out of scope — the same is true for `golangci-lint` and `go test`.
-- `scripts/check-changes.sh` exit codes: `0` clean (advisory/audit findings
-  allowed), `1` blocking findings (or advisory with `--fail-on-advisory`),
-  `2` fail-closed baseline/environment error (missing revision, shallow
-  clone, missing tool/config). It **fails closed** if the base revision or
-  merge-base cannot be resolved — it never exits 0 because Git data was
-  unavailable.
+- An old `ARCH001` on an untouched line in an edited file stays out of the
+  default gate. The same violation on a new line blocks when configured as
+  blocking.
+- For incremental checks, pass `--tags integration` (or set `KIT_GO_TAGS`) so
+  violations inside `//go:build integration` files are caught; without the tag
+  those files are not compiled and are silently out of scope — the same is true
+  for `golangci-lint` and `go test`.
+- `gek diff` exit codes: `0` clean (advisory/audit findings allowed; gate
+  findings also allowed unless `--fail-on-gate`), `1` blocking findings (or
+  advisory with `--fail-on-advisory`, or gate findings with `--fail-on-gate`),
+  `2` fail-closed baseline/environment error (missing revision, shallow clone,
+  missing tool/config). It **fails closed** if the base revision or merge-base
+  cannot be resolved — it never exits `0` because Git data was unavailable.
+- With `--format json`, `gek diff` always emits a **single valid JSON document**
+  including `gate_findings`, even on gate-only changes with no Go edits. Pass
+  `--no-gate-integrity` to skip the integrated gate check when running it as a
+  separate job.
 - Uncommitted changes in the working tree also count as changed (useful for
-  local runs); CI typically compares committed HEAD to the merge-base.
+  local runs); CI typically compares committed `HEAD` to the merge-base.
 
 ### Severity tiers in incremental mode
 
-Most rules default to blocking. ARCH005 defaults to audit when enabled.
-The engine supports `--rule-severity` and `--severity-config`. Without it,
-these overrides exit 2. For a noisy rule, try
-`--rule-severity errcheck=advisory` (exit 0 + warning, exit 1 with
-`--fail-on-advisory`) or `--rule-severity errcheck=audit` (summarized, never
-blocks). See the [Rule Catalog](rule-catalog.md#three-tier-severity-model).
+Most rules default to `blocking`. `ARCH005` defaults to `audit` when enabled.
+Use `--rule-severity` and `--severity-config` to override per run or repo. For
+a noisy rule, try `--rule-severity errcheck=advisory` (exit `0` + warning,
+exit `1` with `--fail-on-advisory`) or `--rule-severity errcheck=audit`
+(summarized, never blocks). See the
+[Rule Catalog](rule-catalog.md#three-tier-severity-model).
 
 ## 3. Git Edge Cases (Renames, Moves, Line Shifts, Deletions, New Packages)
 
 | Case | Effect on diff-based filtering | Mitigation |
 |---|---|---|
-| **Same-directory rename** | A pure rename has no changed lines. With edits, the engine matches changed lines. | Use `--whole-files` to review the entire destination. |
-| **Move between directories** | The engine checks the entire destination, even for an unchanged file. | Review package boundaries at the new location. |
+| **Same-directory rename** | A pure rename has no changed lines. With edits, `gek diff` matches changed lines. | Use `--whole-files` to review the entire destination. |
+| **Move between directories** | `gek diff` checks the entire destination, even for an unchanged file. | Review package boundaries at the new location. |
 | **Deletion** | The deleted path has no current lines. Removing a declaration can break its callers. | Keep type checking enabled and run tests. |
-| **New packages / directories** | All lines are added, so all issues are "new" | Desired. Also run the dependency test and `archcheck` on the whole new package; confirm it is listed in the layer table (`templates/arch_dep_test.go.tmpl`) and `protected_packages`/`boundaries` as appropriate. |
-| **Shallow clone / missing base** | `git merge-base` or `git cat-file -e <rev>` fails; tools may report zero findings or error | Fail closed. Fetch the base explicitly and verify the commit exists before running checks (see below). |
+| **New packages / directories** | All lines are added, so all issues are "new" | Desired. Also run the dependency test and `archcheck` on the whole new package; confirm it is listed in the layer table (`gek template arch_dep_test.go.tmpl`) and `protected_packages`/`boundaries` as appropriate. |
+| **Module boundary change (`go.mod` added/deleted)** | With `--design-metrics`, `gek diff` tracks both baseline and working-tree ownership (dissolution and inverse split) without double-counting, and skips packages with zero selected files on both sides. | Review design delta output alongside moved packages. |
+| **Shallow clone / missing base** | `git merge-base` or `git cat-file -e <rev>` fails; tools may report zero findings or error | Fail closed (exit `2`). Fetch the base explicitly and verify the commit exists before running checks (see below). |
 | **Multi-module repo** | Root `./...` does not cross module boundaries; changed files may belong to several modules | See [Multi-module repositories](#5-multi-module-repositories). |
 
 ## 4. GitLab MR Merge-Base Selection and Shallow Clones
@@ -181,19 +187,18 @@ GitLab provides these predefined variables in merge request pipelines:
   mode without diff filtering.
 
 Resolution order (the CI example fetches the target branch and verifies the
-base before calling the script; `scripts/check-changes.sh` itself uses
-`origin/$target` as-is without fetching):
+base before calling `gek diff`; `gek diff` itself uses `origin/$target` as-is
+without fetching):
 
 1. If an explicit base (`--base` / env) is supplied, use it.
 2. Else if `CI_MERGE_REQUEST_DIFF_BASE_SHA` is set, use it.
 3. Else if `CI_MERGE_REQUEST_TARGET_BRANCH_NAME` is set, use
    `origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME` as the base ref. The CI
    example runs `git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"`
-   first; running `scripts/check-changes.sh` locally requires that ref to
-   already exist locally.
+   first; running `gek diff` locally requires that ref to already exist.
 4. Else fall back to the first resolvable ref among `origin/HEAD`,
    `origin/main`, `origin/master`, `main`, `master`.
-5. Otherwise **fail with exit code 2 and an actionable message** (same for a
+5. Otherwise **fail with exit code `2` and an actionable message** (same for a
    base ref that does not resolve or a missing merge-base). Never fall back to
    "no filter" (would fail on all legacy code) and never to "skip checks"
    (would silently pass).
@@ -231,44 +236,44 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
   ancestor is beyond fetched history; if `merge-base` fails, deepen or fail
   closed. `GIT_DEPTH: 0` is simpler and recommended for MR jobs; cache Go
   modules and lint caches separately so full history does not slow builds.
-- `scripts/check-changes.sh` verifies `git rev-parse --verify "${BASE_REV}^{commit}"`
-  and `git merge-base HEAD "$BASE_REV"` before running any linter; missing
-  object, shallow-history error, or empty merge-base → exit code `2` with
-  instructions. CI must not use `|| true` or `allow_failure: true` on these jobs.
+- `gek diff` verifies `git rev-parse --verify "${BASE_REV}^{commit}"` and
+  `git merge-base HEAD "$BASE_REV"` before running any linter; missing object,
+  shallow-history error, or empty merge-base → exit code `2` with instructions.
+  CI must not use `|| true` or `allow_failure: true` on these jobs.
 
 ## 5. Multi-Module Repositories
 
-- With `bin/kit-engine` present, `scripts/check-changes.sh` discovers Go
-  modules automatically (`--multi-module auto`, the default: every module
-  containing changed files is checked, skipping `.git`, `vendor`, and
-  `testdata`). `--multi-module on` forces discovery, `off` checks only the
-  module at `--dir` (v0.1.0 behavior).
-- Without the engine (shell fallback), exactly **one** module is checked (the
-  current directory or `--dir <module>`). Run the script once per module
-  containing changed files and fail the job if any invocation fails; see the
-  per-module loop in [Troubleshooting](troubleshooting.md#multi-module-invocation).
+- `gek` discovers Go modules automatically (`--multi-module auto`, the default:
+  every module containing changed files is checked, skipping `.git`, `vendor`,
+  and `testdata`). `--multi-module on` forces discovery; `off` checks only the
+  module at `--dir`.
+- `gek modules --check-coverage` (and `gek doctor`) fail/flag partial `go.work`
+  coverage or orphan `.go` files outside any module.
 - Root `golangci-lint run ./...` operates per Go module (golangci-lint skips
   nested modules unless run inside them); `archcheck` and the dependency test
-  are also per-module (`templates/arch_dep_test.go.tmpl` walks up to the
-  nearest `go.mod`).
+  are also per-module (`arch_dep_test.go.tmpl` walks up to the nearest
+  `go.mod`).
 - In a `go.work` workspace, `go test ./...` from root may include all modules;
-  linters and `archcheck` still need per-module invocation.
-- Keep one `archcheck` module per repo (for example `tools/archcheck/`) rather
-  than copying it into every service module; reference it with `-config` paths
-  and build it once in CI.
+  linters and `archcheck` still need per-module invocation (`gek` handles this).
+- Keep one `archcheck` binary on `PATH` (or beside `gek`) rather than copying
+  its source into every service module.
 
 ## 6. Walkthrough: brownfield legacy
 
 The [fixture](../fixtures/brownfield-legacy/) contains legacy code with
 unchecked errors and a raw type assertion. Its tests pass.
 
-Run this from the kit checkout on master with Git, Go and golangci-lint
-installed. The example uses a temporary copy and the standard lint profile.
-The fixture has no archcheck config.
+Run this with Git, Go, and `golangci-lint` installed. Build `gek` once (offline,
+no CGO needed), put it on `PATH`, then copy the fixture to a temporary directory
+and run **with no kit checkout in scope**. The fixture has no `archcheck` config
+and uses the embedded `standard` profile.
 
 ```sh
-make build-kit-engine
-kit=$PWD
+# From the kit checkout once:
+CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek-walk/gek ./kit/cmd/gek
+export PATH="/tmp/gek-walk:$PATH"
+
+# Copy fixture to an unrelated temp dir (no kit checkout needed after this):
 demo=$(mktemp -d)
 cp -R fixtures/brownfield-legacy/. "$demo/"
 cd "$demo" || exit 1
@@ -276,24 +281,29 @@ git init -q
 git add .
 git -c user.name=Demo -c user.email=demo@example.org commit -qm baseline
 
-# Full audit shows existing debt. A comment-only change passes.
-"$kit/scripts/kit-check.sh" audit --report-only
+# 1. Full audit shows existing debt (exit 0 with --report-only).
+gek audit --report-only
+
+# 2. Comment-only change passes (exit 0).
 printf '\n// Review example.\n' >> internal/legacy/legacy.go
-"$kit/scripts/check-changes.sh" --base HEAD
+gek diff --base HEAD
 
-# Introduce a new unchecked error. Expect exit 1 and errcheck.
+# 3. Introduce a new unchecked error (exit 1, errcheck + design delta).
 printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) { f.Close() }\n' > internal/legacy/close.go
-"$kit/scripts/check-changes.sh" --base HEAD --design-metrics
+gek diff --base HEAD --design-metrics
 
-# Return the error to the caller. Expect exit 0.
+# 4. Return the error to the caller (exit 0).
 printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) error { return f.Close() }\n' > internal/legacy/close.go
-"$kit/scripts/check-changes.sh" --base HEAD
-cd "$kit"
+gek diff --base HEAD
+
+rm -rf "$demo" /tmp/gek-walk
 ```
 
-The second check fails on the new unchecked call. The design report shows
-the touched package for review and has no effect on the exit code. The final
-check passes while a full audit still reports the original debt.
+Step 1 reports the 3 pre-existing `standard` findings (`errcheck` ×2,
+`forcetypeassert` ×1) and exits `0`. Step 2 exits `0` with `total=0`. Step 3
+exits `1` on the new unchecked `f.Close` call and prints the informational
+design delta for `internal/legacy` (`depth_ratio` 12.3 → 11.0). Step 4 exits
+`0` while a full `gek audit --report-only` still reports the original debt.
 
 ## 7. Rollout Checklist
 
@@ -301,10 +311,10 @@ check passes while a full audit still reports the original debt.
 - [ ] Chosen profile (`minimal` first) merged into existing `.golangci.yml`
       without deleting existing exclusions
 - [ ] `archcheck.yaml` created; `crossconv.allow_to_basic` decided explicitly
-- [ ] MR job runs `scripts/check-changes.sh` with explicit base/merge-base
+- [ ] MR job runs `gek diff` with explicit base/merge-base
 - [ ] Full clone (`GIT_DEPTH: 0`) or verified base fetch; no `|| true`
 - [ ] Default branch runs full checks (report-only during transition if needed)
 - [ ] Generated files excluded by header/path, never hand-edited
-- [ ] Gate files protected by CODEOWNERS + `check-gate-integrity.sh`
+- [ ] Gate files protected by CODEOWNERS + `gek gate-integrity`
 - [ ] Burn-down plan with one package/category per iteration
-- [ ] Multi-module coverage verified for changed modules
+- [ ] Multi-module coverage verified via `gek doctor` / `gek modules --check-coverage`

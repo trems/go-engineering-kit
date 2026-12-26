@@ -90,7 +90,7 @@ exclusions instead (for example `fmt.Print*` output calls in `cmd/`/`cli/`).
   The kit profiles set `check-blank: false` on purpose (explicit `_ = err`
   with a comment is the accepted suppression form), but adding it to a config
   that did not have it widens exemptions — that is why
-  `scripts/check-gate-integrity.sh` reports newly added `check-blank: false`
+  `gek gate-integrity` (and `gek diff`) reports newly added `check-blank: false`
   lines as `EXEMPTION-WIDEN` for review.
 - `nolintlint` settings are **config-relative**: they apply only in the
   config golangci-lint actually loads. If your repo's own `.golangci.yml`
@@ -107,26 +107,25 @@ exclusions instead (for example `fmt.Print*` output calls in `cmd/`/`cli/`).
 ### Parallel `golangci-lint` runs and the lint lock
 
 `golangci-lint` takes a lock file per module; two simultaneous runs (for
-example `check-changes` and `check-fast` in parallel CI jobs) serialize or
-fail waiting for the lock. The kit scripts pass `--allow-parallel-runners`
-unless `KIT_ALLOW_PARALLEL_RUNNERS=0`; set that variable if your
-golangci-lint build predates the flag.
+example `gek diff` and `gek check --fast` in parallel CI jobs) serialize or
+fail waiting for the lock. `gek` passes `--allow-parallel-runners` by default;
+pass `--allow-parallel-runners=false` if your golangci-lint build predates the
+flag.
 
 ### Gate files hidden by `.gitignore`
 
 If a gate file matches `.gitignore`, it exists locally but is never
 committed, so CI and reviewers run without it — the gate silently
-disappears. `scripts/check-gate-integrity.sh` reports
-`GITIGNORE-HIDDEN <file>` for the full gate-file set (`.golangci.yml`,
+disappears. `gek gate-integrity` (and `gek diff`) reports
+`GITIGNORE-HIDDEN <file>` for the gate-file set (`.golangci.yml`,
 `archcheck.yaml`, `kit-severity.yml`, `Makefile.kit`, `AGENTS.md`,
-`scripts/*.sh`, `.go-kit-version`), in both the kit-engine core and the
-POSIX-shell fallback. `scripts/preview-adopt.sh` warns before adoption.
+`.go-kit-version`, CI configs). `gek init` warns before adoption.
 Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
 `git add` the file.
 
 ## Shallow Clone and Missing Revision Failures
 
-Symptom: `check-changes` or the MR job exits non-zero with a message about a
+Symptom: `gek diff` or the MR job exits non-zero (exit `2`) with a message about a
 missing base revision, unknown object, or unable to compute merge-base; or
 `--new-from-rev` reports "bad object".
 
@@ -257,28 +256,34 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
 - Any diff that adds suppressions, markers, exclusions, or edits enforcement
   files should be reviewed via the Independent Review Checklist in
   [Agent Workflow §10](agent-workflow.md#10-anti-gaming-and-independent-review);
-  `scripts/check-gate-integrity.sh --strict` surfaces them.
+  `gek gate-integrity --strict` surfaces them.
+
+## `gek test-race` / `gek verify` Fails Closed Without CGO
+
+`gek` itself builds cleanly with `CGO_ENABLED=0 GOPROXY=off`. However,
+`go test -race` requires `CGO_ENABLED=1` and a C compiler on most targets
+(such as Linux CI images). When `go test -race` reports that cgo or a C
+compiler is unavailable, `gek test-race` and `gek verify` fail closed with exit
+`2` and an actionable message instead of passing silently. Run `gek doctor` to
+see the current `CGO_ENABLED` race note, and schedule race tests in a separate
+CGO-enabled job when the primary build uses `CGO_ENABLED=0`.
 
 ## Multi-Module Invocation
 
 - Run `golangci-lint run ./...` **inside each module directory**; from a `go.work`
   root it does not aggregate nested modules. `archcheck` and `go vet` similarly
   run per module (each has its own `go.mod`, optional `archcheck.yaml`).
-- Build `archcheck` once (from `tools/archcheck/` or a pinned release); run it
-  per module with `-config` pointing to the applicable config.
-- With the engine, run `scripts/check-changes.sh --base "$MERGE_BASE" --multi-module on`
-  from the repository root. Without it, list every module explicitly.
-  Changes to Go source often leave `go.mod` untouched.
-
-  ```sh
-  # Replace the example directories with your complete module list.
-  for mod in services/api services/worker; do
-    scripts/check-changes.sh --dir "$mod" --base "$MERGE_BASE" || exit "$?"
-  done
-  ```
-
-- `templates/arch_dep_test.go.tmpl` finds the nearest `go.mod` by walking upward
-  and checking `internalRoot` relative to it; for non-standard layouts edit
-  `internalRoot`/`modulePath`.
+- Build `archcheck` once and put it beside `gek` or on `PATH`; `gek` runs it
+  per module (resolution order: `--archcheck-bin`, `--kit-root/bin/archcheck`,
+  sibling of `gek`, `PATH` — never CWD).
+- Run `gek diff --base "$MERGE_BASE" --multi-module on` from the repository
+  root (or `--multi-module auto`, the default, to check modules containing
+  changed files). Run `gek modules --check-coverage` (or `gek doctor`) to
+  catch partial `go.work` coverage or orphan `.go` files.
+- For a Go module nested inside a non-Go (e.g. Python/JS) repository, pass
+  `--dir <subdir>` to `gek doctor`/`check`/`verify`/`diff`.
+- `templates/arch_dep_test.go.tmpl` (`gek template arch_dep_test.go.tmpl`)
+  finds the nearest `go.mod` by walking upward and checking `internalRoot`
+  relative to it; for non-standard layouts edit `internalRoot`/`modulePath`.
 - Avoid duplicating `archcheck/` per module; keep it in one module (own
   `go.mod`) so its dependencies never enter application modules.

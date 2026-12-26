@@ -36,6 +36,12 @@ Exit codes follow the `go/analysis` multichecker contract:
 - `1` — config error, package load error, or analyzer error
 - `3` — findings were reported
 
+When invoked through `gek` (`check-architecture`, `verify`, `diff`, `audit`),
+`gek` resolves the binary via explicit `--archcheck-bin`,
+`--kit-root/bin/archcheck`, a sibling next to the canonicalized `gek` binary,
+or `PATH` (never CWD), and always passes `-min-severity=audit` so severity
+policy applies consistently.
+
 ## Configuration Resolution (Fail Closed)
 
 Resolution order for each analyzed package:

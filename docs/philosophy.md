@@ -22,7 +22,7 @@ dependency, no daemon, and no opinion about which model or editor you use.
    consecutive changes. Instructions explain intent; checks enforce the floor.
 4. **The kit must be small and removable.** Prefer standard Go tooling and
    existing linters. Use `archcheck` for project-specific architecture rules and
-   `kit-engine` for incremental checks, policy and reports. Keep both out
+   `gek` for setup, incremental checks, policy and reports. Keep both out
    of application dependencies so projects can remove the kit and still
    build, test and ship.
 5. **Anti-ceremony.** Do not force Clean Architecture, DDD, or hexagonal
@@ -141,7 +141,7 @@ by changing the architecture.
 | **Small CLI** | `main.go`, one or two helper packages, stdlib only | `minimal` profile + `go vet` + `go test -race`; no `archcheck` unless IDs/state machines exist |
 | **Medium app** | `internal/domain`, `internal/service`, `internal/storage`, `cmd/<app>` | `standard` profile + `templates/archcheck.yaml` + dependency test |
 | **Layered service** | domain / usecases / adapters / transport, strict boundaries | `standard` or `strict` + `archcheck` with `domain-no-infra` and outer-layer boundaries |
-| **Enterprise brownfield microservice** | monorepo package or service with legacy code and existing `.golangci.yml` | `minimal` or `standard`, incremental `check-changes`, `scripts/preview-adopt.sh`, debt burn-down plan ([Brownfield](brownfield.md)) |
+| **Enterprise brownfield microservice** | monorepo package or service with legacy code and existing `.golangci.yml` | `minimal` or `standard`, incremental `gek diff`, `gek init`, debt burn-down plan ([Brownfield](brownfield.md)) |
 | **Multi-module repo** | `go.work` with multiple `go.mod` modules or a service per directory | run checks per module; keep `archcheck` as its own module; per-module `archcheck.yaml` or one root config with explicit paths ([Troubleshooting](troubleshooting.md#multi-module-invocation)) |
 
 Non-standard package names (`pkg/core` instead of `internal/domain`) are

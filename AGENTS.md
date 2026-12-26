@@ -7,8 +7,8 @@ Do not copy this file into a consuming repository.
 
 ## What This Repo Is
 
-A standalone toolkit: linter profiles, the `archcheck` analyzer, the
-`kit-engine` Go core, thin shell wrappers, templates, CI examples, docs,
+A standalone toolkit: linter profiles, the `archcheck` analyzer, the unified
+`gek` CLI (with embedded profiles and templates), templates, CI examples, docs,
 examples, fixtures, and tests. It must remain independent of any personal
 machine path, corporate service, agent runtime, or specific LLM. No file or
 script may hardcode absolute home-directory paths, internal hostnames, or
@@ -16,23 +16,22 @@ tool-specific state.
 
 ## Layout and Ownership Boundaries
 
+- `go.mod`, `go.sum`, `assets.go` — root Go module (`go-engineering-kit`,
+  `gopkg.in/yaml.v3` only). `assets.go` uses `//go:embed all:profiles all:templates`
+  as the single source of truth for embedded assets (stdlib only, no cycle).
 - `archcheck/` — standalone Go module (`go-engineering-kit/archcheck`, own
   `go.mod`); `go/analysis` passes `ctorbypass`, `crossconv`, `domainfields`,
-  `domainboundary`; entry point `cmd/archcheck/main.go`.
-- `kit/` — the `kit-engine` Go core (own `go.mod`, stdlib + `yaml.v3` only):
-  hunk-level diff filtering, multi-module discovery, build-tag propagation,
-  severity tiers, JSON/Markdown reporting; entry point `cmd/kit-engine`,
-  built to `bin/kit-engine`. Shell scripts delegate to it when present and
-  fall back to plain POSIX shell when absent.
+  `domainboundary`, `passthrough`; entry point `cmd/archcheck/main.go`.
+- `kit/` — `gek` implementation under the root module (no separate
+  `kit/go.mod`): entry point `kit/cmd/gek/main.go` built to `bin/gek`, and
+  internal packages `adopt`, `cli`, `diff`, `doctor`, `gate`, `metrics`,
+  `modules`, `report`, `runner`, `severity`.
 - `profiles/` — `minimal`, `standard`, `strict` golangci-lint v2 configs
   (`version: "2"`), each verified with `golangci-lint config verify`;
   `profiles/strict/archcheck.yaml`.
-- `scripts/` — `kit-check.sh` (subcommands `check-fast`, `check`,
-  `check-architecture`, `check-changes`, `audit`, `test`, `test-race`,
-  `verify`), `check-changes.sh`, `check-gate-integrity.sh`, `preview-adopt.sh`.
-- `templates/` — files copied into consuming repos (`AGENTS.md`,
-  `project-specific-rules.md`, `archcheck.yaml`, `Makefile.kit`,
-  `arch_dep_test.go.tmpl`).
+- `templates/` — canonical files embedded into `gek` and written by `gek init`
+  or printed by `gek template` (`AGENTS.md`, `project-specific-rules.md`,
+  `archcheck.yaml`, `Makefile.kit`, `arch_dep_test.go.tmpl`).
 - `ci/` — GitLab pipeline example + notes, optional GitHub Actions workflow.
 - `docs/` — user-facing documentation; keep it concise and accurate to the
   actual tools/configs.
@@ -40,33 +39,42 @@ tool-specific state.
   antipattern examples.
 - `fixtures/` — `small-cli`, `layered-service`, `brownfield-legacy`,
   `nonstandard-layout` modules.
-- `tests/` — verification shell suites.
+- `tests/` — verification suites.
 - `Makefile` — kit development/test entry points.
+
+Note: the v0.2.0 shell wrappers (`scripts/*.sh`) and `kit-engine` are retired
+in v0.3.0 (M6); do not reintroduce duplicate shell implementations or legacy
+compatibility aliases.
 
 Keep public contracts stable unless the change explicitly updates docs and
 consumers:
 
-- Rule IDs and diagnostic prefix `[ARCH001]`–`[ARCH004]`.
+- Rule IDs and diagnostic prefix `[ARCH001]`–`[ARCH005]`.
 - `archcheck` exit codes: `0` clean, `1` config/load/analysis error, `3`
   findings; fail closed when no config is found or YAML is invalid/unknown-key.
 - `archcheck.yaml` schema keys exactly as documented in
   `templates/archcheck.yaml` and `docs/rule-catalog.md`.
-- Script subcommand names and fail-closed behavior for `check-changes`.
-- Severity levels (`blocking`/`advisory`/`audit`/`off`) and the `kit-engine`
-  CLI subcommands/flags (`check-changes`, `audit`, `check-architecture`,
-  `gate-integrity`, `modules`) as documented in `docs/rule-catalog.md`.
+- Severity levels (`blocking`/`advisory`/`audit`/`off`) and the `gek` CLI
+  subcommands/flags (`init`, `doctor`, `template`, `diff`, `check`, `verify`,
+  `audit`, `check-architecture`, `gate-integrity`, `modules`, `test`,
+  `test-race`) as documented in `docs/rule-catalog.md`.
+- Fail-closed behavior: never trust implicit CWD `profiles/` or
+  `bin/archcheck`; fail closed (exit `2`) on missing base revision, shallow
+  clone, missing config, symlinked adoption ancestors, or unavailable race
+  detector.
 
 ## Editing Rules
 
 - Keep the kit small and removable. Prefer standard Go tooling and existing
   linters over new custom code or dependencies. Do not add a dependency without
   a concrete need; `archcheck` may depend only on `golang.org/x/tools` and
-  `gopkg.in/yaml.v3` (already declared).
+  `gopkg.in/yaml.v3` (already declared), and the root module only on
+  `gopkg.in/yaml.v3`.
 - No shell-injection-prone paths: quote variables, avoid eval, keep
-  `set -euo pipefail` semantics in new scripts.
-- New non-trivial logic (an analyzer branch, parser, script behavior) gets a
-  test or self-check. Analyzer changes need positive and negative
-  `analysistest` cases. Config changes need `golangci-lint config verify`.
+  `set -euo pipefail` semantics in test scripts.
+- New non-trivial logic (an analyzer branch, parser, CLI behavior) gets a test
+  or self-check. Analyzer changes need positive and negative `analysistest`
+  cases. Config changes need `golangci-lint config verify`.
 - Preserve error handling and validation when moving/merging code.
 - Comment only the why the code cannot show, in one line.
 - Docs: high signal, idiomatic Go examples, no fluff, no unverified claims.
@@ -82,7 +90,8 @@ consumers:
 ## Verification
 
 Use the locally installed pinned toolchain where available: Go 1.27.4,
-golangci-lint 2.16.0 (v2 schema), `archcheck` built from `archcheck/`.
+golangci-lint 2.16.0 (v2 schema), `archcheck` built from `archcheck/`, `gek`
+built from `./kit/cmd/gek`.
 
 ```sh
 # Config parse checks
@@ -90,8 +99,16 @@ golangci-lint config verify -c profiles/minimal/.golangci.yml
 golangci-lint config verify -c profiles/standard/.golangci.yml
 golangci-lint config verify -c profiles/strict/.golangci.yml
 
+# Root module (gek + embedded assets)
+go vet ./... && go test -race -count=1 ./...
+CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek ./kit/cmd/gek
+
 # archcheck module
-(cd archcheck && go test ./... && go vet ./... && go build -o /tmp/archcheck ./cmd/archcheck)
+(cd archcheck && go test -race -count=1 ./... && go vet ./... && go build -o /tmp/archcheck ./cmd/archcheck)
+
+# Strict dogfood
+golangci-lint run -c profiles/strict/.golangci.yml ./...
+(cd archcheck && golangci-lint run -c ../profiles/strict/.golangci.yml ./...)
 
 # Kit verification suites (if present)
 make verify-all
@@ -106,8 +123,9 @@ Before finishing any change:
   `templates/AGENTS.md` line count, and YAML validity of
   `ci/gitlab/.gitlab-ci.yml`, `ci/github/go-quality.yml`, and
   `templates/archcheck.yaml`.
-- For script edits: exercise both success and fail-closed paths (missing base
-  rev, shallow clone, missing config).
+- For CLI/test edits: exercise both success and fail-closed paths (missing base
+  rev, shallow clone, missing config, symlinked target, unavailable race
+  detector where applicable).
 - Do not commit or push unless the task explicitly asks; leave the worktree
   ready for review.
 - Do not edit files outside the task's stated scope or touch external repos.

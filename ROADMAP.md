@@ -1,71 +1,74 @@
 # Go Engineering Kit roadmap
 
 Keep **go-engineering-kit** as the repository and project name. Use **gek**
-for the planned command-line tool. The full name explains what the
-project does. The short name fits everyday commands like `gek diff`.
+for the command-line tool. The full name explains what the project does. The
+short name fits everyday commands like `gek diff`.
 
-No consuming repositories have adopted the kit yet. Use this window to
-simplify the interface before the first pilot. Breaking changes are welcome
-when they remove duplicate work or make the checks easier to understand.
+No consuming repositories have adopted the kit yet. Breaking changes remain
+welcome when they remove duplicate work or make the checks easier to
+understand. Future distribution is targeted at
+`github.com/trems/go-engineering-kit` (`main`); no release binaries are
+published yet.
 
-## Available today
+## Released baseline
 
 - **v0.2.0 (M0–M4)** — three lint profiles, ARCH001–004, incremental checks,
   module discovery, build tags, severity policy, adoption scripts, CI examples
   and design guidance. See the [changelog](CHANGELOG.md).
-- **On master, unreleased (M5–M5.5)** — experimental ARCH005, package metrics,
-  Review Radar, metric definitions and merge-base comparisons. Try the
-  [walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy).
-  Metrics inform review and never decide the gate.
+- **M5–M5.5** — experimental ARCH005, package metrics, Review Radar, metric
+  definitions and merge-base comparisons. Metrics inform review and never
+  decide the gate.
 
-Use the [current commands](README.md#command-interface) today. The following
-release targets are proposals. There is no published `gek` binary yet.
+## v0.3.0 — M6, one CLI before the first pilot (implemented in working tree, pending acceptance)
 
-## v0.3.0 — M6, one CLI before the first pilot
+No published release or prebuilt binaries yet; build `gek` (and optional
+`archcheck`) from source with `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`.
 
-1. Replace `kit-engine` with `gek`. Reuse the Go packages for diff handling,
-   module discovery, policy and reports. Keep `archcheck` as the analyzer.
-2. Move the remaining checks and adoption logic into Go. Remove duplicate
-   shell implementations and the standalone Makefile fallback. Keep the
-   kit's development Makefile. Any consumer Make targets should simply
-   call `gek`.
-3. Switch both CI examples, templates, docs, fixtures and tests together.
-   Retire the old binaries and scripts they replace without compatibility
-   aliases. Verify the behavior users need on the new entry point.
+1. Replaced `kit-engine` with `gek` (`kit/cmd/gek`, root `go.mod`, single-source
+   embedded `assets.go`). Reused the Go packages for diff handling, module
+   discovery, policy and reports. Kept `archcheck` as the standalone analyzer.
+2. Moved remaining checks (`check`, `verify`, `test`, `test-race`),
+   non-destructive adoption (`init`), diagnostics (`doctor`), and verbatim asset
+   output (`template`) into Go. Retired the shell wrappers and standalone
+   Makefile fallback without compatibility aliases. Consumer `Makefile.kit`
+   targets delegate only to `gek`.
+3. Updated CI examples, templates, docs, fixtures and tests together in M6
+   (pending final integration and acceptance).
 
-### Proposed commands
+### Implemented commands
 
-| Workflow | Command | Expected result |
+| Workflow | Command | Result |
 |---|---|---|
-| Set up | `gek init --profile standard` | Preview editable configs from embedded templates. Write only with explicit approval. |
-| Diagnose | `gek doctor` | Show effective configs, tools, modules, tags and missing coverage. |
-| Review changes | `gek diff --base origin/main` | Check changed lines and flag enforcement edits. Include optional design deltas. |
-| Develop | `gek check` | Run formatting checks, vet, lint and unit tests. |
-| Verify | `gek verify` | Add architecture checks and race tests. |
+| Set up | `gek init --profile standard` | Preview editable configs from embedded templates. Write only with `--apply`. Atomic symlink-ancestor preflight. |
+| Diagnose | `gek doctor` | Show effective configs, tools, modules, tags, missing coverage, and CGO race note. |
+| Inspect templates | `gek template [--list \| <name>]` | Print verbatim embedded templates/profiles to stdout with no kit checkout. |
+| Review changes | `gek diff --base origin/main` | Check changed lines and integrated gate-integrity check. Include optional design deltas. |
+| Develop | `gek check [--fast]` | Run `gofmt`, `go vet`, lint, and unit tests (skip tests with `--fast`). |
+| Verify | `gek verify` | Add architecture checks and race tests (fails closed exit `2` when race detector is unavailable). |
 | Measure debt | `gek audit --report-only` | Report the full baseline. Tool failures still surface. |
 
-### Release checks
+### Release checks status
 
-- **Adoption** — fail before writing through a linked parent directory.
-  Preserve local edits and test a second run on the same repo.
-- **Coverage** — a tagged ARCH002 violation blocks with the tag selected.
-  Preserve unrelated Go flags. Missing base or incomplete module coverage
-  must fail explicitly.
-- **CI** — a clean change over legacy debt passes both brownfield examples.
-  A new violation fails. Keep full verification in greenfield mode.
-  Validate GitLab cache keys and run both examples on real runners.
-- **Design delta** — skip packages with zero selected files on both sides.
-  Test generated files, excluded tags, deleted nested modules and moves
-  between modules against their original owners.
-
-Run regression tests and the documented scratch-repo walkthrough using
-only the new CLI and its stated dependencies. A fresh consumer must need
-no copied kit scripts, Makefile or kit source checkout.
+- **Adoption** — symlink-ancestor preflight fails closed (exit `2`) before any
+  write; local edits preserved via `.kit-new`; `init` writes no placeholder Go
+  code and no shell scripts.
+- **Coverage & security** — no implicit CWD discovery for `profiles/` or
+  `bin/archcheck`; race detector unavailability fails closed (exit `2`).
+- **Design delta** — skips packages with zero selected files on both sides;
+  tracks both baseline and working-tree ownership across `go.mod` dissolution
+  and split.
+- **Walkthrough** — scratch-repo brownfield walkthrough verified with standalone
+  `gek` and sibling `archcheck` from an unrelated temp directory (zero kit
+  checkout).
+- **Pending acceptance** — full integration run across migrated CI examples,
+  templates, and test suites; GitLab CI YAML remains unexecuted on a live
+  runner.
 
 ## v0.4.0 — distribution and upgrades
 
-- Publish versioned macOS and Linux binaries with checksums. Document
-  supported Go, golangci-lint and archcheck versions and test a clean install.
+- Publish versioned macOS and Linux binaries with checksums at
+  `github.com/trems/go-engineering-kit`. Document supported Go, golangci-lint
+  and archcheck versions and test a clean install.
 - Add `gek upgrade --dry-run` to preview template changes and flag conflicts.
   Verify that local edits survive upgrades and rollback.
 - Add `gek explain ARCH002` with the reason, an example and a suggested fix.

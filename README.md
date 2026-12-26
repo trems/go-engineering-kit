@@ -6,56 +6,82 @@ and coding agents edit them together. It gives a repository three things:
 1. **A machine-enforced floor** — golangci-lint v2 profiles plus a small
    `go/analysis` binary (`archcheck`) for domain-modeling and layer rules that
    standard linters cannot express.
-2. **A cross-agent workflow** — a short `AGENTS.md` template and one shell
-   command interface (`check-fast` → `verify`) usable by any coding agent or CI.
-3. **A brownfield path** — incremental changed-code enforcement that fails
-   closed, without a cleanup sprint or a custom baseline format.
+2. **A single CLI (`gek`)** — embedded profiles and templates, non-destructive
+   setup (`init`), diagnostics (`doctor`), template printing (`template`), and
+   one command interface (`check --fast` → `verify`) usable by any coding agent
+   or CI without a kit checkout or shell wrappers.
+3. **A brownfield path** — incremental changed-code enforcement (`gek diff`)
+   with integrated gate-integrity checks that fails closed, without a cleanup
+   sprint or a custom baseline format.
 
 No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.2.0](CHANGELOG.md) includes the Go engine and
-ARCH001–004. Current master also includes experimental ARCH005 and design
-metrics. Before the first pilot, the [roadmap](ROADMAP.md) proposes replacing
-`kit-engine` and the shell entry points with `gek`. The commands below apply
-to the current checkout and may change before adoption.
+**Release status.** [v0.2.0](CHANGELOG.md) shipped the earlier engine,
+profiles, and ARCH001–004. **v0.3.0 (M6)** replaces `kit-engine` and the shell
+wrappers with the unified `gek` CLI (implemented in this working tree, pending
+acceptance; see [roadmap](ROADMAP.md)). Versioned release binaries are planned
+for v0.4.0 at `github.com/trems/go-engineering-kit` (`main`); until then build
+`gek` and `archcheck` from source.
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
-to see an existing lint issue pass and a newly introduced one fail.
+using only `gek` to see an existing lint issue pass and a newly introduced one
+fail.
+
+## Build `gek` (and optional `archcheck`)
+
+`gek` builds offline with zero CGO dependency and embeds all canonical profiles
+and templates:
+
+```sh
+CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
+# Optional: needed for archcheck rules / strict profile
+(cd archcheck && go build -o ../bin/archcheck ./cmd/archcheck)
+```
+
+Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
+`PATH`. Race tests (`gek test-race` and `gek verify`) require `CGO_ENABLED=1`
+and a C compiler; when unavailable, `gek` fails closed with exit `2` instead of
+passing silently.
 
 ## Quick Start — Greenfield
 
+Run from anywhere once `gek` is on `PATH` (no kit source checkout needed):
+
 ```sh
 # Preview (dry run; never overwrites existing files)
-scripts/preview-adopt.sh --target /path/to/your-repo --profile standard
+gek init --target /path/to/your-repo --profile standard
 
-# Apply after reviewing the plan and checking that scripts/ is not a symlink
-scripts/preview-adopt.sh --target /path/to/your-repo --profile standard --apply
+# Apply after reviewing the plan (preflights symlink ancestors atomically)
+gek init --target /path/to/your-repo --profile standard --apply
 ```
 
-With `--apply`, the script copies `.golangci.yml`, `Makefile.kit`, `AGENTS.md`
-and three gate scripts. Only `strict` adds `archcheck.yaml` and requires an
-[archcheck build](docs/adoption.md). Then in
-your repo, copy and fill
-[`project-specific-rules.md`](templates/project-specific-rules.md) to
-`docs/project-specific-rules.md`, copy
-[`arch_dep_test.go.tmpl`](templates/arch_dep_test.go.tmpl) to
-`arch_dep_test.go` (update module path/layers), and add `include Makefile.kit`
-to your `Makefile`:
+With `--apply`, `gek init` writes `.golangci.yml`, `Makefile.kit`, and
+`AGENTS.md` from embedded assets (only `strict` adds `archcheck.yaml`). It
+never writes shell scripts or placeholder Go code, and it never overwrites
+existing files (conflicts are staged as `*.kit-new`). For optional starter
+files, print them verbatim from the binary:
 
 ```sh
-make check-fast
-make verify
+gek template --list
+gek template project-specific-rules.md > docs/project-specific-rules.md
+gek template arch_dep_test.go.tmpl > arch_dep_test.go
 ```
 
-Or copy manually:
-[`templates/AGENTS.md`](templates/AGENTS.md),
-[`templates/project-specific-rules.md`](templates/project-specific-rules.md),
-[`templates/archcheck.yaml`](templates/archcheck.yaml),
-[`templates/Makefile.kit`](templates/Makefile.kit),
-[`templates/arch_dep_test.go.tmpl`](templates/arch_dep_test.go.tmpl), and a
-profile from [`profiles/`](profiles/). Full steps:
+Update the module path and layer table in `arch_dep_test.go`, add
+`include Makefile.kit` to your `Makefile`, and run:
+
+```sh
+gek doctor
+make check-fast   # gek check --fast
+make verify       # gek verify
+```
+
+For a Go module nested inside a non-Go (e.g. Python/JS) repository, run
+`gek init --target <subdir> --profile standard --apply` (writes only inside
+`<subdir>`, leaves the parent untouched) and pass `--dir <subdir>` to
+`gek doctor`/`check`/`verify`/`diff`. Full steps:
 [Adoption](docs/adoption.md).
 
 ## Quick Start — Brownfield Microservice
@@ -64,12 +90,15 @@ From an [adopted repository](docs/adoption.md), substitute your target branch
 for `origin/main`. Fetch its history first.
 
 ```sh
-scripts/kit-check.sh audit --report-only
-scripts/check-changes.sh --base origin/main
-scripts/kit-check.sh test-race
-scripts/check-gate-integrity.sh --base origin/main
+gek audit --report-only
+gek diff --base origin/main
+gek test-race
+gek gate-integrity --base origin/main
 ```
 
+`gek diff` runs changed-line lint, changed-line `archcheck` (when configured),
+and the integrated gate-integrity check in one invocation (emitting a single
+valid JSON document with `--format json`, including on gate-only changes).
 [GitLab](ci/gitlab/.gitlab-ci.yml) defaults to incremental MR checks and
 race tests, with a report-only audit on the default branch. The
 [GitHub example](ci/github/go-quality.yml) runs full checks on PRs too.
@@ -79,7 +108,7 @@ Adapt it before requiring it on a legacy project. See
 ## Profiles
 
 Pick the smallest profile that catches your real risks; all are golangci-lint v2
-configs and can be merged into an existing `.golangci.yml`.
+configs embedded in `gek` and can be merged into an existing `.golangci.yml`.
 
 | Profile | Use when | Character |
 |---|---|---|
@@ -92,43 +121,43 @@ Details and trade-offs: [`profiles/README.md`](profiles/README.md) and the
 
 ## Command Interface
 
-[`scripts/kit-check.sh`](scripts/kit-check.sh) (or `make` via
-[`templates/Makefile.kit`](templates/Makefile.kit)) exposes:
+`gek` (wrapped thinly by [`templates/Makefile.kit`](templates/Makefile.kit))
+exposes:
 
 | Command | Scope |
 |---|---|
-| `check-fast` | `gofmt` + `go vet` + configured lint profile (same lint scope as `check`, minus tests) — every edit iteration |
-| `check` | full configured lint profile + unit tests — before declaring done |
+| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`); dry-run default |
+| `doctor` | diagnose effective configs, tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
+| `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`) |
+| `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
-| `check-changes` | incremental check on changed/new code against a base rev/merge-base; fails closed if base is missing |
+| `diff` | incremental changed-line check + integrated gate-integrity check against `--base`; fails closed if base is missing |
+| `gate-integrity` | detect enforcement-file edits and newly added suppressions/markers/exclusions |
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
-| `test` / `test-race` | `go test ./...` / `go test -race ./...` |
+| `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
+| `test` / `test-race` | `go test ./...` / `go test -race ./...` across active modules |
 | `verify` | `check` + `check-architecture` + `test-race` — pre-MR gate |
 
-Use `--tags` or `KIT_GO_TAGS` for build tags. With `kit-engine`,
-`check-changes`, `audit` and `check-architecture` support structured reports,
-module discovery and rule overrides. See the [capability matrix](docs/adoption.md#execution-modes).
+Use `--tags` or `KIT_GO_TAGS` for build tags. Config resolution order:
+explicit `--config` → local `.golangci.yml`/`.yaml` → explicit
+`--kit-root/profiles/...` → embedded default. `archcheck` resolution: explicit
+`--archcheck-bin` → explicit `--kit-root/bin/archcheck` → sibling next to `gek`
+→ `PATH`. `gek` never trusts implicit CWD `profiles/` or `bin/archcheck`.
 
-### Design review on master
-
-Build `kit-engine` from master and put it on PATH or in the adopted repo's
-`bin/`. From that repo, run the matching scripts from master.
+### Design review telemetry
 
 ```sh
-scripts/kit-check.sh audit --explain-metrics
-scripts/kit-check.sh audit --design-metrics --report-only
-scripts/check-changes.sh --base origin/main --design-metrics --format markdown
+gek audit --explain-metrics
+gek audit --design-metrics --report-only
+gek diff --base origin/main --design-metrics --format markdown
 ```
 
 Review Radar highlights shallow APIs, wide interfaces, high fan-out and long
-functions. The last command compares touched packages with the merge-base.
+functions. `gek diff --design-metrics` compares touched packages with the
+merge-base, skips packages with zero selected files on both sides, and tracks
+both baseline and working-tree ownership when `go.mod` boundaries change.
 [Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
 are informational. Ordinary blocking findings still fail the incremental check.
-
-Supporting scripts:
-[`check-changes.sh`](scripts/check-changes.sh),
-[`check-gate-integrity.sh`](scripts/check-gate-integrity.sh),
-[`preview-adopt.sh`](scripts/preview-adopt.sh).
 
 ## `archcheck` Rules
 
@@ -141,7 +170,7 @@ stable rule ID and include remediation.
 | `[ARCH002]` | `crossconv` | No conversions between protected named types and raw/basic/other named types outside the declaring package (`allow_to_basic` brownfield mode available) |
 | `[ARCH003]` | `domainfields` | Exported fields on constructor-backed domain structs require an explicit `// archcheck:dto <reason>` marker |
 | `[ARCH004]` | `domainboundary` | Configurable import boundaries (exact/prefix/`*`/`**` globs) with `allow_imports` and reasons |
-| `[ARCH005]` | `passthrough` (experimental, master) | Flags simple forwarding wrappers. Disabled by default, audit severity when enabled unless overridden. |
+| `[ARCH005]` | `passthrough` (experimental) | Flags simple forwarding wrappers. Disabled by default, audit severity when enabled unless overridden. |
 
 Config schema and starter: [`templates/archcheck.yaml`](templates/archcheck.yaml).
 Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
@@ -149,24 +178,24 @@ Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
 ## Repository Layout
 
 ```
-README.md, AGENTS.md, CHANGELOG.md
+README.md, ROADMAP.md, AGENTS.md, CHANGELOG.md
+go.mod, go.sum        root module (go-engineering-kit; gopkg.in/yaml.v3 only)
+assets.go             single-source //go:embed all:profiles all:templates
 docs/                 philosophy, architecture, adoption, brownfield,
                       agent-workflow, rule-catalog, troubleshooting, research
-kit/                  kit-engine Go core (hunk diff, multi-module, tags,
-                      severity, reporting) -> bin/kit-engine
+kit/cmd/gek/          gek CLI entry point -> bin/gek
+kit/internal/         adopt, cli, diff, doctor, gate, metrics, modules,
+                      report, runner, severity
 archcheck/            standalone go/analysis module (ARCH001..ARCH005)
 profiles/             minimal, standard, strict golangci-lint v2 profiles
 templates/            AGENTS.md, project-specific-rules.md, archcheck.yaml,
                       Makefile.kit, arch_dep_test.go.tmpl
-scripts/              thin wrappers: kit-check.sh, check-changes.sh,
-                      check-gate-integrity.sh, preview-adopt.sh
 ci/                   GitLab pipeline example (+ setup notes), GitHub Actions
 examples/             modeling/ good patterns, antipatterns/ (build-tagged)
 fixtures/             small-cli, layered-service, brownfield-legacy,
                       nonstandard-layout
-tests/                verification scripts
-Makefile              kit development/test entry points (build-kit-engine,
-                      build-archcheck, verify-all)
+tests/                verification suites
+Makefile              kit development/test entry points
 ```
 
 ## Documentation

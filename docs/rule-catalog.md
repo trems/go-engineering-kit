@@ -21,7 +21,7 @@ silently deduplicated. Standard and Strict configure `gofmt` under
 check (see `check-fast`). No profile enables the `std-error-handling` preset.
 
 `archcheck` is independent of the golangci-lint profile: run it in CI via
-`scripts/kit-check.sh check-architecture` (or `go vet -vettool`). A project may
+`gek check-architecture` (or `go vet -vettool`). A project may
 use `minimal` linters with `archcheck` enabled, or skip `archcheck` and keep the
 package dependency test.
 
@@ -139,7 +139,7 @@ rules except ARCH005, which defaults to `audit` when enabled, and `off` for disa
 
 | Level | Gate behavior | Output |
 |---|---|---|
-| `blocking` | fails (`check-changes`/`audit` exit 1) | `[ARCH001] ctorbypass: ...` (unchanged) |
+| `blocking` | fails (`gek diff`/`gek audit` exit 1) | `[ARCH001] ctorbypass: ...` (unchanged) |
 | `advisory` | exit 0; exit 1 with `--fail-on-advisory` | `[ARCH001] [advisory] ...` in the `ADVISORY` section |
 | `audit` | never blocks; counted in summaries | `[ARCH001] [audit] ...` in the `AUDIT` section |
 | `off` | analyzer/rule skipped entirely | nothing |
@@ -152,16 +152,15 @@ fail-closed),
 `errcheck`, an `ARCH001`–`ARCH005` ID, or `ARCH004:<boundary-name>`).
 `archcheck` itself accepts `-min-severity <blocking|advisory|audit>`
 (env `ARCHCHECK_MIN_SEVERITY`, default `audit` = emit all non-`off` rules);
-`Makefile.kit` passes `KIT_ARCHCHECK_MIN_SEVERITY` (default `audit`) to
-the standalone fallback — set it to `blocking` to gate on blockers only.
+`Makefile.kit` delegates directly to `gek`.
 
-`kit-engine` always invokes `archcheck -json` with `-min-severity=audit`, so a
+`gek` always invokes `archcheck -json` with `-min-severity=audit`, so a
 caller's `ARCHCHECK_MIN_SEVERITY=blocking` can never suppress advisory/audit
 findings before the severity policy applies. The same policy is shared by
-`check-changes`, `audit`, `check-architecture`, and `verify` (engine and shell
-fallback): `blocking` exits 1; `advisory` exits 1 only with
-`--fail-on-advisory` (`audit --report-only` always exits 0); `audit` never
-affects the exit code. In JSON reports each `golangci-lint` finding carries
+`diff`, `audit`, `check-architecture`, and `verify`: `blocking` exits 1;
+`advisory` exits 1 only with `--fail-on-advisory` (`audit --report-only` always
+exits 0); `audit` never affects the exit code. In JSON reports each
+`golangci-lint` finding carries
 `tool_severity`: golangci-lint's native severity, preserved verbatim when
 golangci-lint assigns one (via `severity.default`/`severity.rules` in its
 config) and omitted when it does not; findings from other tools never carry
@@ -180,27 +179,26 @@ finding.
 
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
-`kit-engine` provides opt-in, **informational-only** structural telemetry
+`gek` provides opt-in, **informational-only** structural telemetry
 and a built-in Review Radar:
 
-- `kit-engine audit --design-metrics` (and `scripts/kit-check.sh audit
-  --design-metrics`): full-module package metrics, top functions, and Review
-  Radar `signals`.
-- `kit-engine check-changes --design-metrics` (and
-  `scripts/check-changes.sh --design-metrics` / `scripts/kit-check.sh
-  check-changes --design-metrics`): read-only PR diff delta
+- `gek audit --design-metrics`: full-module package metrics, top functions, and
+  Review Radar `signals`.
+- `gek diff --base <rev> --design-metrics`: read-only PR diff delta
   (`design_metrics_delta`) computed in-memory from merge-base for touched
   packages only (`added`/`modified`/`deleted` + regression cues and signals).
-- `kit-engine audit --explain-metrics` (or `check-changes --explain-metrics`,
-  with `--format text|json|markdown`): prints every metric definition,
-  formula, threshold, legitimate exception, and anti-gaming note straight
-  from the Go SSOT (`kit/internal/metrics/spec.go`) and exits `0` without
-  needing a Go module or git repo.
+  Packages with zero selected files on both sides are skipped, and `go.mod`
+  boundary changes (dissolution and inverse split) track both baseline and
+  working-tree ownership without double-counting.
+- `gek audit --explain-metrics` (or `gek diff --explain-metrics`, with
+  `--format text|json|markdown`): prints every metric definition, formula,
+  threshold, legitimate exception, and anti-gaming note straight from the Go
+  SSOT (`kit/internal/metrics/spec.go`) and exits `0` without needing a Go
+  module or git repo.
 
-Both metric flags fail closed with exit `2` in shell wrappers when `kit-engine`
-is unavailable. `design_metrics` and `design_metrics_delta` are omitted when
-`--design-metrics` is not passed, and they **never** affect `DecideExit` or
-exit codes. Treat them as a human-review radar, not a pass/fail gate.
+`design_metrics` and `design_metrics_delta` are omitted when `--design-metrics`
+is not passed, and they **never** affect `DecideExit` or exit codes. Treat
+them as a human-review radar, not a pass/fail gate.
 
 ## Rule Lifecycle Audit: Retained, Modified, and Rejected
 
@@ -258,7 +256,7 @@ traceability; see [Research](research.md) and its caveats).
 `interfacebloat`, `nestif`, and `gocognit` are `blocking` in `strict` by
 default. Legacy codebases can demote them to `advisory` or `audit` per run or
 per repo — either with a severity config file (mandatory `version: 1`;
-`kit-engine` rejects the file fail-closed without it):
+`gek` rejects the file fail-closed without it):
 
 ```yaml
 # kit-severity.yaml
