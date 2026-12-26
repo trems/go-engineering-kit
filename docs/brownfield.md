@@ -291,9 +291,10 @@ cp -R fixtures/brownfield-legacy/. "$demo/"
   printf '\n// Review example.\n' >> internal/legacy/legacy.go
   gek diff --base HEAD
 
-  # 3. Introduce a new unchecked error (exit 1, errcheck + design delta).
+  # 3. Introduce a new unchecked error (assert expected exit 1: errcheck + design delta).
   printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) { f.Close() }\n' > internal/legacy/close.go
-  gek diff --base HEAD --design-metrics || true
+  rc=0; gek diff --base HEAD --design-metrics || rc=$?
+  test "$rc" -eq 1 || { echo "expected exit 1, got $rc" >&2; exit 1; }
 
   # 4. Return the error to the caller (exit 0).
   printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) error { return f.Close() }\n' > internal/legacy/close.go

@@ -72,16 +72,16 @@ detector is unavailable.
    | Embedded asset | Target in your repo | Written by `gek init`? | Notes |
    |---|---|---|---|
    | `profiles/<profile>/.golangci.yml` | `.golangci.yml` | yes | edit `depguard` files glob if your domain path differs |
-   | `profiles/strict/archcheck.yaml` / `archcheck.yaml` | `archcheck.yaml` | `strict` only | for `minimal`/`standard`, run `gek template archcheck.yaml > archcheck.yaml`; adjust `protected_packages` / `boundaries` |
+   | `profiles/strict/archcheck.yaml` / `archcheck.yaml` | `archcheck.yaml` | `strict` only | for `minimal`/`standard`, from project root run `(set -C; gek template archcheck.yaml > archcheck.yaml)`; adjust `protected_packages` / `boundaries` |
    | `AGENTS.md` | `AGENTS.md` | yes | keep short; merge with existing rules |
    | `Makefile.kit` | `Makefile.kit` (then `include Makefile.kit` from `Makefile`) | yes | thin targets delegating only to `gek` (`check-fast` → `gek check --fast`, `verify` → `gek verify`, etc.); no shell fallback |
-   | `project-specific-rules.md` | `docs/project-specific-rules.md` | no | `gek template project-specific-rules.md > docs/project-specific-rules.md`; fill in layering, invariants, commands |
-   | `arch_dep_test.go.tmpl` | `arch_dep_test.go` | no | `gek template arch_dep_test.go.tmpl > arch_dep_test.go`; replace module path, layer table, denied imports |
+   | `project-specific-rules.md` | `docs/project-specific-rules.md` | no | `(set -C; mkdir -p docs && gek template project-specific-rules.md > docs/project-specific-rules.md)`; fill in layering, invariants, commands |
+   | `arch_dep_test.go.tmpl` | `arch_dep_test.go` | no | `(set -C; gek template arch_dep_test.go.tmpl > arch_dep_test.go)`; replace module path, layer table, denied imports |
    | `ci/<platform>/...` | CI config | no | copy/merge from kit CI examples (`ci/gitlab/.gitlab-ci.yml`, `ci/github/go-quality.yml`) |
 
-   Run `gek template --list` to see every embedded asset name. Redirecting to
-   a new file lets you customize safely without overwriting existing files or
-   needing a kit source checkout.
+   Run `gek template --list` to see every embedded asset name. Run redirects
+   from your consuming project root under `set -C` (noclobber) — or stage to
+   a temp file — so existing customized files are never clobbered.
 
 4. **Verify config and tool resolution.** Run:
 
