@@ -49,6 +49,16 @@ func TestCLIExplain(t *testing.T) {
 	if code := Run([]string{"explain", "ARCH999"}, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 for unknown rule, got %d", code)
 	}
+	// Flags after positional rule ID also work.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"explain", "arch002", "--format", "json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("explain trailing --format exit %d: %s", code, errBuf.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || doc["id"] != "ARCH002" {
+		t.Fatalf("unexpected trailing-flag explain json: err=%v doc=%v", err, doc)
+	}
 }
 
 func TestCLIUpgradeDryRunAndConflict(t *testing.T) {

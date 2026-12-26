@@ -429,12 +429,30 @@ func runUpgrade(ctx context.Context, args []string, stdout, stderr io.Writer) in
 }
 
 func runExplain(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("explain", stderr, "explain [--list | <RULE_ID>] [--format text|json|markdown]")
+	fs := newFlagSet("explain", stderr, "explain [--list | [--format text|json|markdown] <RULE_ID>]")
 	var list bool
 	var format string
 	fs.BoolVar(&list, "list", false, "list all archcheck rule IDs")
 	fs.StringVar(&format, "format", "text", "text | json | markdown")
-	if err := fs.Parse(args); err != nil {
+	// Accept flags after the rule ID too (e.g. "gek explain ARCH002 --format json").
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flagArgs = append(flagArgs, a)
+			if (a == "-format" || a == "--format") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+			continue
+		}
+		posArgs = append(posArgs, a)
+	}
+	if err := fs.Parse(append(flagArgs, posArgs...)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
