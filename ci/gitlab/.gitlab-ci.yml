@@ -5,11 +5,11 @@
 # against a live GitLab instance. Adapt runner tags, image, tool install, and
 # rules to your platform.
 #
-# All checks run through the `gek` CLI (built in prepare-tools). Race jobs
-# (`mr-test-race`, `mr-verify`, default-branch validation) run with
-# CGO_ENABLED=1 and need a C compiler; keep them separate from offline
-# CGO_ENABLED=0 builds (the gek/archcheck builds themselves are
-# CGO_ENABLED=0).
+# All checks run through the `gek` CLI. Tools come preinstalled (preferred)
+# or are built in prepare-tools from the optional out-of-tree source dirs
+# (no CGO flags hardcoded there). Race jobs (`mr-test-race`, `mr-verify`,
+# default-branch validation) run with CGO_ENABLED=1 and need a C compiler
+# on Linux; keep them separate from offline CGO_ENABLED=0 builds.
 #
 # Enforcement modes (set KIT_MODE below):
 #   - "brownfield" (default): MRs run incremental changed-code checks only
@@ -60,12 +60,12 @@ variables:
 .go-cache:
   cache:
     # At least one listed file must exist or GitLab falls back to the default
-    # cache key (shared across branches); adjust paths to your module layout.
-    # Only list go.sum files that really exist in your repo.
+    # cache key (shared across branches). `go.sum` (root module) is the only
+    # default; add your own module go.sum paths here if you are multi-module
+    # or vendored archcheck (e.g. tools/archcheck/go.sum).
     key:
       files:
         - go.sum
-        - tools/archcheck/go.sum
     paths:
       - .cache/go-build/
       - .cache/go-mod/

@@ -2,7 +2,7 @@
 #
 # STATUS: syntax-validated example; adapt to your default branch, Go version,
 # tool paths, and runner policies. Pair with branch protection rules:
-#   - require `verify`, `gate-integrity`, and `incremental` checks on PRs
+#   - require `incremental` and `validate` checks on PRs
 #   - require CODEOWNERS review when enforcement files change
 #
 # Copy to .github/workflows/go-quality.yml.

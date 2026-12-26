@@ -19,7 +19,7 @@
 # embedded configs (archcheck.yaml, AGENTS.md, ...) without a kit checkout.
 #
 # NOTE: `make test-race` and `make verify` run the race detector. Whether that
-# needs CGO depends on platform: Go 1.20+ runs -race with CGO_ENABLED=0 on
+# needs CGO depends on platform: Go 1.27.4 runs -race with CGO_ENABLED=0 on
 # darwin/arm64, while linux/amd64 requires CGO_ENABLED=1 and a C compiler.
 # `check`/`diff` additionally depend on the checked code's own CGO needs.
 # Keep race runs separate from offline CGO_ENABLED=0 builds.

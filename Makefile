@@ -16,7 +16,7 @@ FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
 
-build-gek: ## Build the gek CLI into bin/ (offline: CGO_ENABLED=0 GOPROXY=off)
+build-gek: ## Build the gek CLI into bin/
 	$(GO) build -o $(GEK_BIN) ./kit/cmd/gek
 
 test-gek: ## Run gek/root module tests (vet + race)
