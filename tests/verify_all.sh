@@ -167,6 +167,12 @@ else
 	skip_step "suite: m7 reports" "test_m7_reports.sh missing"
 fi
 
+if [ -f "$TESTS_DIR/test_e2e_consumer.sh" ]; then
+	step "suite: consumer e2e" "sh '$TESTS_DIR/test_e2e_consumer.sh'"
+else
+	skip_step "suite: consumer e2e" "test_e2e_consumer.sh missing"
+fi
+
 if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
 	# The brownfield suite exits 2 only when it is partially skipped
 	# (e.g. a sandbox copy): count that as a skip, not a failure. No set -e
