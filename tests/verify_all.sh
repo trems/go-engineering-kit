@@ -155,6 +155,12 @@ else
 	skip_step "suite: m5 telemetry" "test_m5_telemetry.sh missing"
 fi
 
+if [ -f "$TESTS_DIR/test_v04_release.sh" ]; then
+	step "suite: v0.4 release" "sh '$TESTS_DIR/test_v04_release.sh'"
+else
+	skip_step "suite: v0.4 release" "test_v04_release.sh missing"
+fi
+
 if [ "$HAVE_GOLANGCI" = "1" ] && [ "$HAVE_PROFILES" = "1" ]; then
 	# The brownfield suite exits 2 only when it is partially skipped
 	# (e.g. a sandbox copy): count that as a skip, not a failure. No set -e
