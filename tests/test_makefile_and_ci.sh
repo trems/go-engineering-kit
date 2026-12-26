@@ -1,9 +1,10 @@
 #!/bin/sh
-# test_makefile_and_ci.sh - regression tests for:
-#   1. templates/Makefile.kit fallback error propagation (no swallowed failures)
-#   2. ci/gitlab/.gitlab-ci.yml & ci/github/go-quality.yml YAML string-script &
-#      brownfield-mode schema checks
-#   3. tests/verify_all.sh fail-closed behavior when required suites are skipped
+# test_makefile_and_ci.sh - regression tests for the M6 gek-only contract:
+#   1. templates/Makefile.kit: every target maps to exactly one `gek` call
+#      (no shell/tool fallbacks); argument mapping incl. KIT_* variables.
+#   2. templates/AGENTS.md size/reference hygiene.
+#   3. ci/gitlab/.gitlab-ci.yml & ci/github/go-quality.yml schema checks.
+#   4. tests/verify_all.sh fail-closed behavior when required suites are skipped.
 set -u
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -11,87 +12,169 @@ KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$TESTS_DIR/lib.sh"
 
+command -v go >/dev/null 2>&1 || { echo "go not found in PATH" >&2; exit 2; }
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/kit-mkci.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-# --- 1. Makefile.kit fallback error propagation -------------------------------
+# --- 1. Makefile.kit: gek-only argument mapping --------------------------------
+
+# Fake `gek` at a path WITH SPACES that records its exact arguments.
+FAKEGEK="$WORK/my gek"
+GEKLOG="$WORK/gek.log"
+: >"$GEKLOG"
+export GEKLOG
+cat >"$FAKEGEK" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >>"$GEKLOG"
+EOF
+chmod +x "$FAKEGEK"
+
+# Fake fallback tools that must NEVER be invoked by Makefile.kit.
+FALLBACK_LOG="$WORK/fallback.log"
+: >"$FALLBACK_LOG"
+export FALLBACK_LOG
+NOFALLBACK="$WORK/nofallback"
+mkdir -p "$NOFALLBACK"
+for _tool in gofmt golangci-lint go; do
+	cat >"$NOFALLBACK/$_tool" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$0 $*" >>"$FALLBACK_LOG"
+exit 0
+EOF
+	chmod +x "$NOFALLBACK/$_tool"
+done
+# A stripped PATH that still has coreutils but none of the real toolchain:
+STRIPPED_PATH="$NOFALLBACK:/usr/bin:/bin"
+
+expect_gek_args() {
+	# $1 name, $2 expected argument lines (one per line)
+	t "$1"
+	if [ "$(cat "$GEKLOG")" = "$2" ]; then
+		ok
+	else
+		fail "$1: gek received:
+$(cat "$GEKLOG")
+wanted:
+$2"
+	fi
+	: >"$GEKLOG"
+}
 
 MOD="$WORK/mod"
 mkdir -p "$MOD"
 cp "$KIT_ROOT/templates/Makefile.kit" "$MOD/Makefile.kit"
-cp "$KIT_ROOT/profiles/minimal/.golangci.yml" "$MOD/.golangci.yml"
-cp "$KIT_ROOT/profiles/strict/archcheck.yaml" "$MOD/archcheck.yaml"
 
-cat >"$MOD/go.mod" <<'EOF'
-module example.com/mkfallback
+t "Makefile.kit: make check-fast -> gek check --fast"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit check-fast
+assert_rc "check-fast runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "check-fast maps to 'check --fast'" "check
+--fast"
 
-go 1.26.0
-EOF
+t "Makefile.kit: make check -> gek check"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit check
+assert_rc "check runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "check maps to 'check'" "check"
 
-cat >"$MOD/main.go" <<'EOF'
-package main
+t "Makefile.kit: make verify -> gek verify"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit verify
+assert_rc "verify runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "verify maps to 'verify'" "verify"
 
-func add(a, b int) int { return a + b }
+t "Makefile.kit: make diff KIT_BASE=origin/main -> gek diff --base origin/main"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit diff KIT_BASE=origin/main
+assert_rc "diff runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "diff maps to 'diff --base origin/main'" "diff
+--base
+origin/main"
 
-func main() { _ = add(1, 2) }
-EOF
+t "Makefile.kit: make audit KIT_AUDIT_ARGS=--report-only -> gek audit --report-only"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit audit KIT_AUDIT_ARGS=--report-only
+assert_rc "audit runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "audit maps to 'audit --report-only'" "audit
+--report-only"
 
-cat >"$MOD/main_test.go" <<'EOF'
-package main
+t "Makefile.kit: make doctor -> gek doctor"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit doctor
+assert_rc "doctor runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "doctor maps to 'doctor'" "doctor"
 
-import "testing"
+t "Makefile.kit: check-architecture with KIT_DIR/KIT_GO_TAGS, NO --profile"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit KIT_PROFILE=standard KIT_DIR=svc KIT_GO_TAGS=integration check-architecture
+assert_rc "check-architecture runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "check-architecture maps to 'check-architecture --dir svc --tags integration'" "check-architecture
+--dir
+svc
+--tags
+integration"
 
-func TestAdd(t *testing.T) {
-	if add(2, 3) != 5 {
-		t.Fatal("bad sum")
-	}
-}
-EOF
+t "Makefile.kit: kit-test ignores KIT_PROFILE (no --profile)"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit KIT_PROFILE=standard kit-test
+assert_rc "kit-test runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "kit-test maps to plain 'test'" "test"
 
-# Helper fake executables to simulate passing/failing linters cleanly.
-FAKEBIN="$WORK/fakebin"
-mkdir -p "$FAKEBIN"
-printf '#!/bin/sh\nexit 0\n' >"$FAKEBIN/pass"
-printf '#!/bin/sh\necho "simulated linter failure" >&2\nexit 1\n' >"$FAKEBIN/fail"
-chmod +x "$FAKEBIN/pass" "$FAKEBIN/fail"
+t "Makefile.kit: kit-test-race passes KIT_GO_TAGS through"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit KIT_GO_TAGS=integration kit-test-race
+assert_rc "kit-test-race runs gek (fake) successfully" 0 "$rc"
+expect_gek_args "kit-test-race maps to 'test-race --tags integration'" "test-race
+--tags
+integration"
 
-t "Makefile.kit fallback: clean module passes make verify"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" ARCHCHECK="$FAKEBIN/pass" verify
-assert_rc "clean verify passes" 0 "$rc"
+t "Makefile.kit: KIT_NO_TEST_ALIAS=1 skips the test/test-race aliases"
+# `test` remains .PHONY, so make reports "Nothing to be done" (rc 0); the
+# contract is that NO kit test target runs behind the alias.
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit KIT_NO_TEST_ALIAS=1 test
+assert_rc "alias disabled: make test is a no-op" 0 "$rc"
+assert_eq "kit tests did not run via the alias" "" "$(cat "$GEKLOG")"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit KIT_NO_TEST_ALIAS=1 kit-test
+assert_rc "kit-test still available with aliases disabled" 0 "$rc"
+expect_gek_args "kit-test ran once for the alias-disabled tree" "test"
 
-t "Makefile.kit fallback: failing golangci-lint fails make check-fast, make check, and make verify"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/fail" ARCHCHECK="$FAKEBIN/pass" check-fast
-assert_nonzero "make check-fast fails when golangci-lint fails" "$rc"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/fail" ARCHCHECK="$FAKEBIN/pass" check
-assert_nonzero "make check fails when golangci-lint fails" "$rc"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/fail" ARCHCHECK="$FAKEBIN/pass" verify
-assert_nonzero "make verify fails when golangci-lint fails" "$rc"
+t "Makefile.kit: missing gek fails clearly with NO fallback to gofmt/golangci-lint/go test"
+run_capture out rc env PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit GEK=definitely-not-installed-gek check-fast
+assert_nonzero "missing gek fails make" "$rc"
+assert_contains "clear error names gek" "gek not found" "$out"
+assert_eq "no fallback tool was invoked" "" "$(cat "$FALLBACK_LOG")"
 
-t "Makefile.kit fallback: failing archcheck fails make check-architecture and make verify"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" ARCHCHECK="$FAKEBIN/fail" check-architecture
-assert_nonzero "make check-architecture fails when archcheck fails" "$rc"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" ARCHCHECK="$FAKEBIN/fail" verify
-assert_nonzero "make verify fails when archcheck fails" "$rc"
+t "Makefile.kit: non-executable GEK fails clearly"
+NOTEXE="$WORK/not-executable-gek"
+printf '#!/bin/sh\nexit 0\n' >"$NOTEXE"
+chmod 644 "$NOTEXE"
+run_capture out rc env PATH="$STRIPPED_PATH" \
+	make -s -C "$MOD" -f Makefile.kit GEK="$NOTEXE" verify
+assert_nonzero "non-executable gek fails make" "$rc"
+assert_eq "no fallback tool was invoked" "" "$(cat "$FALLBACK_LOG")"
 
-t "Makefile.kit fallback: failing both golangci-lint and archcheck fails make verify"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/fail" ARCHCHECK="$FAKEBIN/fail" verify
-assert_nonzero "make verify fails when both linters fail" "$rc"
+t "Makefile.kit template: zero scripts/ references, zero check-changes alias, zero standalone fallbacks"
+MK_T="$KIT_ROOT/templates/Makefile.kit"
+if grep -q 'scripts/' "$MK_T" || grep -q 'check-changes' "$MK_T"; then
+	fail "Makefile.kit still references retired shell wrappers"
+else
+	ok
+fi
+if grep -v '^[[:space:]]*#' "$MK_T" | grep -Eq 'golangci-lint|gofmt|go test|go vet'; then
+	fail "Makefile.kit recipe still calls standalone tools (fallbacks are retired)"
+else
+	ok
+fi
 
-t "Makefile.kit fallback: unformatted file fails check-fast, check, and verify"
-printf 'package main\nfunc   badFmt( )  int {return 1}\n' >"$MOD/fmt.go"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" ARCHCHECK="$FAKEBIN/pass" check-fast
-assert_nonzero "make check-fast fails on unformatted file" "$rc"
-run_capture out rc make -C "$MOD" -f Makefile.kit GOLANGCI_LINT="$FAKEBIN/pass" ARCHCHECK="$FAKEBIN/pass" verify
-assert_nonzero "make verify fails on unformatted file" "$rc"
-rm -f "$MOD/fmt.go"
-
-# --- 1b. Makefile.kit must not clobber the adopting repo's environment -------
+# --- 1b. Makefile.kit must not clobber the adopting repo's environment ---------
 
 PARENT="$WORK/parent"
 mkdir -p "$PARENT"
 cp "$KIT_ROOT/templates/Makefile.kit" "$PARENT/Makefile.kit"
-cp "$MOD/go.mod" "$MOD/main.go" "$MOD/main_test.go" "$PARENT/"
-cp "$KIT_ROOT/profiles/minimal/.golangci.yml" "$PARENT/.golangci.yml"
 
 t "Makefile.kit does NOT clobber a parent SHELL := /bin/bash"
 cat >"$PARENT/Makefile" <<'EOF'
@@ -113,108 +196,143 @@ include Makefile.kit
 test:
 	@echo "PARENT-TEST-TARGET-RAN"
 EOF
-run_capture out rc make -C "$PARENT" test
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" make -C "$PARENT" test
 assert_rc "parent test target runs" 0 "$rc"
 assert_contains "parent test target not overridden" "PARENT-TEST-TARGET-RAN" "$out"
-assert_not_contains "kit tests did not run under the alias" "mkfallback" "$out"
-run_capture out rc make -C "$PARENT" kit-test
+assert_eq "kit tests did not run under the alias" "" "$(cat "$GEKLOG")"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" make -C "$PARENT" kit-test
 assert_rc "make kit-test still works with aliases disabled" 0 "$rc"
 
 t "KIT_NO_TEST_ALIAS=0 (or unset) keeps the aliases; kit-test runs via test:"
 # Command-line override beats the Makefile's := 1 and proves value semantics.
-run_capture out rc make -C "$PARENT" test KIT_NO_TEST_ALIAS=0
+: >"$GEKLOG"
+run_capture out rc env GEK="$FAKEGEK" PATH="$STRIPPED_PATH" \
+	make -C "$PARENT" test KIT_NO_TEST_ALIAS=0
 assert_rc "make test with alias runs kit tests + parent recipe" 0 "$rc"
-assert_contains "kit-test ran as prerequisite" "mkfallback" "$out"
+assert_contains "kit-test ran as prerequisite" "test" "$(cat "$GEKLOG")"
 assert_contains "parent recipe still ran" "PARENT-TEST-TARGET-RAN" "$out"
 
-t "KIT_GO_TAGS=integration reaches fallback go test"
-TAGMOD="$WORK/tagmod"
-mkdir -p "$TAGMOD"
-cp "$KIT_ROOT/templates/Makefile.kit" "$TAGMOD/Makefile.kit"
-cp "$MOD/go.mod" "$TAGMOD/"
-cat >"$TAGMOD/main.go" <<'EOF'
-package main
+# --- 2. templates/AGENTS.md hygiene ---------------------------------------------
 
-func main() {}
-EOF
-cat >"$TAGMOD/integration_test.go" <<'EOF'
-//go:build integration
-
-package main
-
-import "testing"
-
-// Fatal on purpose: a non-zero exit proves the test compiled and ran,
-// which is exactly the KIT_GO_TAGS propagation being tested.
-func TestIntegrationTag(t *testing.T) {
-	t.Fatal("integration build tag file was compiled and run")
-}
-EOF
-run_capture out rc make -C "$TAGMOD" -f Makefile.kit kit-test
-assert_rc "kit-test passes without the tag (file not compiled)" 0 "$rc"
-run_capture out rc make -C "$TAGMOD" -f Makefile.kit KIT_GO_TAGS=integration kit-test
-assert_nonzero "tagged test compiled and ran under KIT_GO_TAGS=integration" "$rc"
-
-# --- 2. GitLab CI & GitHub Actions YAML + brownfield schema checks ------------
-
-t "CI YAML: valid YAML, every script item is a plain String, brownfield mode consistent"
-if command -v ruby >/dev/null 2>&1; then
-	run_capture out rc ruby -ryaml -e '
-		gl = YAML.load_file(ARGV[0])
-		raise "gitlab ci not a mapping" unless gl.is_a?(Hash)
-		raise "KIT_MODE must default to brownfield" unless gl.dig("variables", "KIT_MODE") == "brownfield"
-
-		reserved = %w[stages variables workflow default include image services before_script after_script cache]
-		gl.each do |name, job|
-			next unless job.is_a?(Hash)
-			%w[before_script script after_script].each do |sec|
-				next unless job.key?(sec)
-				items = job[sec]
-				raise "#{name}.#{sec} must be an Array" unless items.is_a?(Array)
-				items.each_with_index do |item, i|
-					raise "#{name}.#{sec}[#{i}] parsed as #{item.class}, expected String (unquoted colon in YAML?): #{item.inspect}" unless item.is_a?(String)
-				end
-			end
-			next if name.start_with?(".") || reserved.include?(name)
-			raise "visible job #{name} missing script/trigger" unless job.key?("script") || job.key?("trigger")
-		end
-
-		mr_inc = gl.fetch("mr-incremental").fetch("script").join("\n")
-		raise "mr-incremental must NOT run full-repo kit-check.sh check-fast" if mr_inc.include?("check-fast")
-		raise "mr-incremental must run scripts/check-changes.sh" unless mr_inc.include?("scripts/check-changes.sh")
-
-		mr_ver_rules = gl.fetch("mr-verify").fetch("rules").map { |r| r["if"].to_s }.join("\n")
-		raise "mr-verify must be gated on KIT_MODE == greenfield" unless mr_ver_rules.include?("greenfield")
-
-		gh = YAML.load_file(ARGV[1])
-		raise "github ci not a mapping" unless gh.is_a?(Hash)
-		puts "CI_SCHEMA_OK"
-	' "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml" "$KIT_ROOT/ci/github/go-quality.yml"
-	assert_rc "CI YAML + GitLab schema check passes" 0 "$rc"
-	assert_contains "schema check confirmed ok" "CI_SCHEMA_OK" "$out"
+t "templates/AGENTS.md: at most 110 lines"
+_lines=$(wc -l <"$KIT_ROOT/templates/AGENTS.md" | tr -d ' ')
+if [ "$_lines" -le 110 ]; then
+	ok
 else
-	fail "ruby required to validate YAML script-item types"
+	fail "templates/AGENTS.md has $_lines lines (must stay <= 110)"
 fi
 
-# --- 3. verify_all.sh refuses ALL PASSED when required suites are skipped -----
+t "templates/AGENTS.md: no scripts/*.sh or kit-engine references"
+if grep -Eq 'scripts/[a-z-]+\.sh|kit-engine' "$KIT_ROOT/templates/AGENTS.md"; then
+	fail "templates/AGENTS.md references retired shell wrappers"
+else
+	ok
+fi
 
-t "verify_all.sh: exits non-zero and never reports ALL PASSED if golangci-lint missing"
-# Build a minimal PATH that contains POSIX tools + go, but NOT golangci-lint.
-# Point at a tiny temp copy of tests/verify_all.sh? No — test the real script
-# with a PATH lacking golangci-lint, using a temp wrapper dir? Running the full
-# suite takes ~15s, so verify the skip gate on a stripped PATH in a lightweight
-# way by checking a sandboxed copy that skips only the long fixture loops? No,
-# run the real verify_all.sh with empty-golangci PATH directly on a temp kit
-# skeleton containing only tests/verify_all.sh (missing profiles/ & archcheck/)!
+# --- 3. GitLab CI & GitHub Actions YAML schema checks ---------------------------
+
+if ! command -v ruby >/dev/null 2>&1; then
+	fail "ruby required to validate CI YAML"
+	summary "makefile-and-ci"
+fi
+
+t "GitLab CI: valid YAML, plain-string scripts, gek-only MR jobs, no kit checkout"
+run_capture out rc ruby -ryaml -e '
+	gl = YAML.load_file(ARGV[0])
+	raise "gitlab ci not a mapping" unless gl.is_a?(Hash)
+	raise "GEK_SRC_DIR must default to empty (no kit checkout inside the consumer repo)" unless gl.dig("variables", "GEK_SRC_DIR") == ""
+	raise "cache.key.files must be exactly [go.sum]" unless gl.dig(".go-cache", "cache", "key", "files") == ["go.sum"]
+	raise "stale kit/go.sum cache key" if gl.to_s.include?("kit/go.sum")
+	raise "stale tools/archcheck/go.sum cache key" if gl.to_s.include?("tools/archcheck/go.sum")
+	raise "scripts/ reference" if gl.to_s.include?("scripts/")
+	raise "kit-engine reference" if gl.to_s.include?("kit-engine")
+
+	reserved = %w[stages variables workflow default include image services before_script after_script cache]
+	gl.each do |name, job|
+		next unless job.is_a?(Hash)
+		%w[before_script script after_script].each do |sec|
+			next unless job.key?(sec)
+			items = job[sec]
+			raise "#{name}.#{sec} must be an Array" unless items.is_a?(Array)
+			items.each_with_index do |item, i|
+				raise "#{name}.#{sec}[#{i}] parsed as #{item.class}, expected String (unquoted colon in YAML?): #{item.inspect}" unless item.is_a?(String)
+			end
+		end
+		next if name.start_with?(".") || reserved.include?(name)
+		raise "visible job #{name} missing script" unless job.key?("script")
+	end
+
+	inc = gl.fetch("mr-incremental").fetch("script").join("\n")
+	raise "mr-incremental must NOT run full-repo check --fast" if inc.include?("check --fast")
+	raise "mr-incremental must run bin/gek diff" unless inc.include?("bin/gek diff --base")
+	raise "mr-test-race must run bin/gek test-race" unless gl.fetch("mr-test-race").fetch("script").join("\n").include?("bin/gek test-race")
+	raise "mr-verify must run bin/gek verify" unless gl.fetch("mr-verify").fetch("script").join("\n").include?("bin/gek verify")
+	raise "gate-integrity must run bin/gek gate-integrity --base \"$MERGE_BASE\" --strict" unless gl.fetch("gate-integrity").fetch("script").join("\n").include?("bin/gek gate-integrity --base \"$MERGE_BASE\" --strict")
+	puts "GITLAB_OK"
+' "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml"
+assert_rc "GitLab CI schema check passes" 0 "$rc"
+assert_contains "GitLab schema check confirmed ok" "GITLAB_OK" "$out"
+
+t "GitLab CI: fatal configured-archcheck warning present"
+run_capture out rc grep -q "configured archcheck.yaml fails closed" "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml"
+assert_rc "fatal archcheck warning found" 0 "$rc"
+
+t "GitHub Actions: valid YAML, fetch-depth 0, gek-only jobs, brownfield/greenfield split"
+run_capture out rc ruby -ryaml -e '
+	gh = YAML.load_file(ARGV[0])
+	raise "github ci not a mapping" unless gh.is_a?(Hash)
+	jobs = gh.fetch("jobs")
+	%w[incremental validate audit].each { |j| raise "missing job #{j}" unless jobs.key?(j) }
+	raise "GEK_SRC_DIR must default to empty" unless gh.dig("env", "GEK_SRC_DIR") == ""
+	raise "scripts/ reference" if gh.to_s.include?("scripts/")
+	raise "kit-engine reference" if gh.to_s.include?("kit-engine")
+	jobs.each do |name, job|
+		(job["steps"] || []).each do |s|
+			next unless s.is_a?(Hash) && s["uses"].to_s.start_with?("actions/checkout")
+			raise "#{name}: checkout must pin fetch-depth: 0" unless s.dig("with", "fetch-depth") == 0
+		end
+	end
+	runs_of = ->(job) { job["steps"].map { |s| s.is_a?(Hash) ? s.fetch("run", "") : s.to_s }.join("\n") }
+	inc = runs_of.call(jobs.fetch("incremental"))
+	raise "incremental must NOT run gek check --fast" if inc.include?("check --fast")
+	raise "incremental must run gek diff" unless inc.include?("gek diff --base")
+	raise "incremental must run the gate-integrity review" unless inc.include?("gek gate-integrity")
+	val = runs_of.call(jobs.fetch("validate"))
+	raise "validate must run brownfield gek test-race" unless val.include?("gek test-race")
+	raise "validate must run greenfield gek verify" unless val.include?("gek verify")
+	raise "validate must branch on KIT_MODE greenfield" unless val.include?("greenfield")
+	puts "GITHUB_OK"
+' "$KIT_ROOT/ci/github/go-quality.yml"
+assert_rc "GitHub Actions schema check passes" 0 "$rc"
+assert_contains "GitHub schema check confirmed ok" "GITHUB_OK" "$out"
+
+t "GitHub Actions: fatal configured-archcheck warning present"
+run_capture out rc grep -q "configured archcheck.yaml fails closed" "$KIT_ROOT/ci/github/go-quality.yml"
+assert_rc "fatal archcheck warning found" 0 "$rc"
+
+# --- 4. verify_all.sh refuses ALL PASSED when required suites are skipped -------
+
+t "verify_all.sh: exits 2 and never reports ALL PASSED if required components/suites are missing"
 FAKEKIT="$WORK/fakekit"
-mkdir -p "$FAKEKIT/tests" "$FAKEKIT/examples" "$FAKEKIT/fixtures/small-cli" "$FAKEKIT/fixtures/layered-service" "$FAKEKIT/fixtures/brownfield-legacy" "$FAKEKIT/fixtures/nonstandard-layout"
+mkdir -p "$FAKEKIT/tests" "$FAKEKIT/examples" \
+	"$FAKEKIT/fixtures/small-cli" "$FAKEKIT/fixtures/layered-service" \
+	"$FAKEKIT/fixtures/brownfield-legacy" "$FAKEKIT/fixtures/nonstandard-layout"
 cp "$KIT_ROOT/tests/verify_all.sh" "$FAKEKIT/tests/verify_all.sh"
-# Stub the non-skipped suites as passing so ONLY skip handling determines the result.
+# Stub the directly invoked suites as passing so ONLY skip handling decides
+# the outcome; everything else (profiles/, archcheck/, kit/, m0-m5 suites)
+# is deliberately absent from this sandbox.
 for stub in test_s38_semantic.sh test_gate_integrity.sh test_makefile_and_ci.sh; do
 	printf '#!/bin/sh\nexit 0\n' >"$FAKEKIT/tests/$stub"
 done
-for d in "$FAKEKIT/examples" "$FAKEKIT/fixtures/small-cli" "$FAKEKIT/fixtures/layered-service" "$FAKEKIT/fixtures/brownfield-legacy" "$FAKEKIT/fixtures/nonstandard-layout"; do
-	cp "$MOD/go.mod" "$MOD/main.go" "$MOD/main_test.go" "$d/"
+# Minimal compiling Go tree for the unconditional examples/fixtures steps.
+mkdir -p "$MOD/go-tree"
+printf 'module example.com/mkci\n\ngo 1.26.0\n' >"$MOD/go-tree/go.mod"
+printf 'package main\n\nfunc main() {}\n' >"$MOD/go-tree/main.go"
+printf 'package main\n\nimport "testing"\n\nfunc TestOK(t *testing.T) {}\n' >"$MOD/go-tree/main_test.go"
+for d in "$FAKEKIT/examples" "$FAKEKIT/fixtures/small-cli" \
+	"$FAKEKIT/fixtures/layered-service" "$FAKEKIT/fixtures/brownfield-legacy" \
+	"$FAKEKIT/fixtures/nonstandard-layout"; do
+	cp "$MOD/go-tree/go.mod" "$MOD/go-tree/main.go" "$MOD/go-tree/main_test.go" "$d/"
 done
 run_capture out rc sh "$FAKEKIT/tests/verify_all.sh"
 assert_rc "verify_all exits 2 when required suites are skipped" 2 "$rc"

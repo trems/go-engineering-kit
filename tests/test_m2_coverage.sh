@@ -16,17 +16,17 @@ WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 ARCHCHECK="$KIT_ROOT/bin/archcheck"
-KIT_ENGINE="$KIT_ROOT/bin/kit-engine"
 if [ ! -x "$ARCHCHECK" ]; then
 	(cd "$KIT_ROOT/archcheck" && go build -o "$WORK/archcheck" ./cmd/archcheck) || exit 1
 	ARCHCHECK="$WORK/archcheck"
 fi
-if [ ! -x "$KIT_ENGINE" ]; then
-	(cd "$KIT_ROOT/kit" && go build -o "$WORK/kit-engine" ./cmd/kit-engine) || exit 1
-	KIT_ENGINE="$WORK/kit-engine"
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
+	GEK="$WORK/gek"
 fi
 
-# Isolated PATH without any developer kit-engine.
+# Isolated PATH without any developer-installed tools.
 ISOBIN="$WORK/isobin"
 mkdir -p "$ISOBIN"
 for _b in go gofmt golangci-lint git make python3; do
@@ -34,12 +34,10 @@ for _b in go gofmt golangci-lint git make python3; do
 done
 CLEAN_PATH="$ISOBIN:/usr/bin:/bin"
 
-# Temp kit copy WITHOUT bin/kit-engine for fail-closed tests.
-NOENG_KIT="$WORK/noeng-kit"
-mkdir -p "$NOENG_KIT"
-cp -R "$KIT_ROOT/scripts" "$NOENG_KIT/scripts"
-cp -R "$KIT_ROOT/profiles" "$NOENG_KIT/profiles"
-cp -R "$KIT_ROOT/templates" "$NOENG_KIT/templates"
+# Standalone gek copy in an unrelated dir (no kit checkout / sibling tools).
+STANDALONE="$WORK/standalone-gek"
+mkdir -p "$STANDALONE"
+cp "$GEK" "$STANDALONE/gek"
 
 PLAINCFG="$WORK/plain.golangci.yml"
 cat >"$PLAINCFG" <<'EOF'
@@ -80,7 +78,7 @@ EOF
 	printf '%s\n' "$_r"
 }
 
-# --- 1. multi-module coverage & fail-closed without kit-engine ----------------
+# --- 1. multi-module coverage & standalone gek (no kit checkout) --------------
 
 t "verify --multi-module on catches errcheck in nested cmd/sub"
 NESTED=$(new_nested_repo m2verify)
@@ -93,33 +91,38 @@ func main() {
 	os.Remove("dummy")
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$NESTED" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$NESTED" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "verify --multi-module on fails on nested errcheck" 1 "$rc"
 assert_contains "verify output mentions cmd/sub or errcheck" "errcheck" "$out"
 
-t "adopted kit without kit-engine fails closed (exit 2) for --multi-module on"
+t "adopted repo ships no scripts/ and standalone gek runs multi-module commands there with no kit checkout"
 ADOPT=$(new_nested_repo m2adopt)
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$ADOPT" --profile standard --apply
-assert_rc "preview-adopt --apply succeeds" 0 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$ADOPT/scripts/check-changes.sh" \
-	--dir "$ADOPT" --base HEAD --multi-module on
-assert_rc "check-changes --multi-module on without kit-engine exits 2" 2 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$ADOPT/scripts/kit-check.sh" verify \
-	--dir "$ADOPT" --multi-module on
-assert_rc "kit-check verify --multi-module on without kit-engine exits 2" 2 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$ADOPT/scripts/kit-check.sh" audit \
-	--dir "$ADOPT" --multi-module on
-assert_rc "kit-check audit --multi-module on without kit-engine exits 2" 2 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$ADOPT/scripts/kit-check.sh" check-architecture \
-	--dir "$ADOPT" --multi-module on
-assert_rc "kit-check check-architecture --multi-module on without kit-engine exits 2" 2 "$rc"
+assert_rc "gek init --apply succeeds" 0 "$rc"
+if [ -e "$ADOPT/scripts" ]; then fail "adoption must not ship retired scripts/"; else ok; fi
+if [ -f "$ADOPT/.golangci.yml" ] && [ -f "$ADOPT/Makefile.kit" ] && [ -f "$ADOPT/AGENTS.md" ]; then ok; else fail "adoption missing embedded files"; fi
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd / && exec "$1" diff --dir "$2" --base HEAD --multi-module on' _ "$STANDALONE/gek" "$ADOPT"
+assert_rc "standalone gek diff --multi-module on succeeds on adopted repo" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd / && exec "$1" verify --dir "$2" --multi-module on' _ "$STANDALONE/gek" "$ADOPT"
+assert_rc "standalone gek verify --multi-module on succeeds on adopted repo" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd / && exec "$1" audit --dir "$2" --multi-module on' _ "$STANDALONE/gek" "$ADOPT"
+assert_rc "standalone gek audit --multi-module on succeeds on adopted repo" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd / && exec "$1" check --dir "$2" --multi-module on' _ "$STANDALONE/gek" "$ADOPT"
+assert_rc "standalone gek check --multi-module on succeeds on adopted repo" 0 "$rc"
 
-t "shell scripts without bin/kit-engine fail closed for --multi-module on"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/check-changes.sh" \
-	--dir "$NESTED" --base HEAD --multi-module on
-assert_rc "check-changes.sh fallback rejects --multi-module on" 2 "$rc"
+t "standalone gek multi-module discovery needs no kit checkout (decoy CWD ignored)"
+DECOY="$WORK/m2decoy"
+mkdir -p "$DECOY/profiles/strict" "$DECOY/bin"
+printf 'decoy: true\n' >"$DECOY/profiles/strict/.golangci.yml"
+printf '#!/bin/sh\nexit 0\n' >"$DECOY/bin/archcheck"
+chmod +x "$DECOY/bin/archcheck"
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd "$1" && exec "$2" modules --dir "$3" --format json' _ "$DECOY" "$STANDALONE/gek" "$NESTED"
+assert_rc "standalone gek modules --format json exits 0" 0 "$rc"
+assert_contains "module plan includes nested cmd/sub" "cmd/sub" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" sh -c 'cd "$1" && exec "$2" modules --dir "$3" --check-coverage' _ "$DECOY" "$STANDALONE/gek" "$NESTED"
+assert_rc "standalone gek modules --check-coverage exits 0" 0 "$rc"
 
 # --- 2. orphan files, partial/full go.work, and JSON module_plan --------------
 
@@ -135,7 +138,7 @@ printf 'package main\n\nfunc main() {}\n' >"$ORPH/sub/main.go"
 cp "$PLAINCFG" "$ORPH/.golangci.yml"
 (cd "$ORPH" && git init -q .) && commit_all "$ORPH" "no root go.mod"
 printf 'package root\n\nfunc Orphan() {}\n' >"$ORPH/x.go"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$ORPH" --base HEAD --format json --kit-root "$KIT_ROOT"
 assert_rc "orphan .go file fails closed with exit 2" 2 "$rc"
 assert_contains "error names orphan x.go" "x.go" "$out"
@@ -144,13 +147,13 @@ t "partial go.work exits 2; full go.work runs all modules and emits complete JSO
 GW=$(new_nested_repo m2gowork)
 printf 'go 1.26.0\n\nuse .\n' >"$GW/go.work"
 commit_all "$GW" "partial go.work"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$GW" --format json --kit-root "$KIT_ROOT"
 assert_rc "partial go.work exits 2" 2 "$rc"
 assert_contains "partial go.work names cmd/sub" "cmd/sub" "$out"
 
 printf 'go 1.26.0\n\nuse (\n\t.\n\t./cmd/sub\n)\n' >"$GW/go.work"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$GW" --format json --kit-root "$KIT_ROOT"
 assert_rc "full go.work audit exits 0" 0 "$rc"
 json_ok=$(printf '%s\n' "$out" | python3 -c '
@@ -162,7 +165,7 @@ assert mp["discovered"] == [".", "cmd/sub"], mp
 assert mp["checked"] == [".", "cmd/sub"], mp
 assert mp["skipped"] == [], mp
 assert "context" in d and d["context"].get("go_work"), d.get("context")
-assert "versions" in d and d["versions"].get("kit-engine") and d["versions"].get("go"), d.get("versions")
+assert "versions" in d and d["versions"].get("gek") and d["versions"].get("go"), d.get("versions")
 assert "tool_stats" in d and d["tool_stats"].get("golangci-lint", {}).get("ran") is True, d.get("tool_stats")
 print("JSON_M2_OK")
 ' ) || json_ok="FAIL"
@@ -195,7 +198,7 @@ func main() {
 	os.Exit(1)
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$CLI_OUTER" --base HEAD --config "$KIT_ROOT/profiles/strict/.golangci.yml" --kit-root "$KIT_ROOT"
 assert_rc "nested cmd/sub/main.go os.Exit passes strict" 0 "$rc"
 cat >"$CLI_OUTER/pkg/bad.go" <<'EOF'
@@ -207,7 +210,7 @@ func Bad() {
 	os.Exit(1)
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" check-changes \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
 	--dir "$CLI_OUTER" --base HEAD --config "$KIT_ROOT/profiles/strict/.golangci.yml" --kit-root "$KIT_ROOT"
 assert_rc "pkg/bad.go os.Exit fails strict" 1 "$rc"
 assert_contains "forbidigo reported for pkg/bad.go" "forbidigo" "$out"
@@ -244,28 +247,31 @@ func TestMain(m *testing.M) {
 
 func TestDummy(t *testing.T) {}
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" "$KIT_ENGINE" check-architecture \
+run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" "$GEK" check-architecture \
 	--dir "$TAGR" --tags integration --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
-assert_rc "kit-engine check-architecture --tags integration exits 0" 0 "$rc"
+assert_rc "gek check-architecture --tags integration exits 0" 0 "$rc"
 if [ -e "$TAGR/ran-integration" ] || [ -e "$TAGR/ran-init" ]; then
-	fail "kit-engine check-architecture ran integration TestMain or init"
+	fail "gek check-architecture ran integration TestMain or init"
 else
 	ok
 fi
-run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
+# Embedded-profile path (no --kit-root, copied standalone binary) behaves the same.
+run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" "$STANDALONE/gek" check-architecture \
 	--dir "$TAGR" --tags integration --archcheck-bin "$ARCHCHECK"
-assert_rc "shell check-architecture --tags integration exits 0" 0 "$rc"
+assert_rc "standalone gek check-architecture --tags integration exits 0" 0 "$rc"
 if [ -e "$TAGR/ran-integration" ] || [ -e "$TAGR/ran-init" ]; then
-	fail "shell check-architecture ran integration TestMain or init"
+	fail "standalone gek check-architecture ran integration TestMain or init"
 else
 	ok
 fi
 
-# --- 5. CI examples build kit-engine ------------------------------------------
+# --- 5. CI examples use gek (no kit-engine / retired scripts) -----------------
 
-t "CI examples build kit-engine alongside archcheck"
-assert_contains "GitLab CI builds kit-engine" "kit-engine" "$(cat "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml")"
-assert_contains "GitHub Actions builds kit-engine" "kit-engine" "$(cat "$KIT_ROOT/ci/github/go-quality.yml")"
+t "CI examples use gek (no kit-engine / retired scripts)"
+assert_contains "GitLab CI uses gek" "gek" "$(cat "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml")"
+assert_contains "GitHub Actions uses gek" "gek" "$(cat "$KIT_ROOT/ci/github/go-quality.yml")"
+assert_not_contains "GitLab CI drops kit-engine" "kit-engine" "$(cat "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml")"
+assert_not_contains "GitHub Actions drops kit-engine" "kit-engine" "$(cat "$KIT_ROOT/ci/github/go-quality.yml")"
 
 # --- 6. Round 1 review regressions (C1, C2, I1, I2, I4, I5, I6) ---------------
 
@@ -273,21 +279,21 @@ t "multi-module verify enforces gofmt, go vet, go test, and go test -race (C1)"
 MMFULL=$(new_nested_repo m2fullverify)
 # Unformatted file in root module with clean errcheck.
 printf 'package root\n\nfunc   BadFmt( )  {}\n' >"$MMFULL/x.go"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$MMFULL" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "verify --multi-module on fails on unformatted file" 1 "$rc"
 assert_contains "gofmt failure reported" "gofmt" "$out"
 gofmt -w "$MMFULL/x.go"
 # Failing unit test in nested module with clean lint/fmt.
 printf 'package main\n\nimport "testing"\n\nfunc TestBoom(t *testing.T) { t.Fatal("boom") }\n' >"$MMFULL/cmd/sub/main_test.go"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$MMFULL" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "verify --multi-module on fails on failing nested go test" 1 "$rc"
 assert_contains "failing unit test reported" "TestBoom" "$out"
 rm -f "$MMFULL/cmd/sub/main_test.go"
 # Passing clean multi-module verify exits 0.
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$MMFULL" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "clean verify --multi-module on exits 0" 0 "$rc"
 
 t "verify --multi-module auto detects direct-child nested module sub/ (C2)"
@@ -314,8 +320,8 @@ func main() {
 	os.Remove("dummy")
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$DIRECT" --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$DIRECT" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "auto verify catches errcheck in direct-child sub/" 1 "$rc"
 assert_contains "errcheck reported for sub/" "errcheck" "$out"
 
@@ -350,11 +356,11 @@ import "testing"
 
 func TestArchTagged(t *testing.T) {}
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
-	--dir "$I1DIR" --tags integration --archcheck-bin "$ARCHCHECK"
-assert_rc "shell check-architecture exits 0" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
+	--dir "$I1DIR" --tags integration --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek check-architecture exits 0" 0 "$rc"
 if [ -e "$I1DIR/ran-main" ]; then
-	fail "shell check-architecture ran TestMain due to tagged arch test file"
+	fail "gek check-architecture ran TestMain due to tagged arch test file"
 else
 	ok
 fi
@@ -383,13 +389,13 @@ func TestIntgRaceMarker(t *testing.T) {
 	_ = os.WriteFile("ran-race-tag", nil, 0o600)
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" verify \
-	--dir "$I2DIR" --tags integration --archcheck-bin "$ARCHCHECK"
-assert_rc "shell verify --tags integration exits 0" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$I2DIR" --tags integration --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek verify --tags integration exits 0" 0 "$rc"
 if [ -e "$I2DIR/ran-race-tag" ]; then
 	ok
 else
-	fail "shell verify lost --tags on go test -race"
+	fail "gek verify lost --tags on go test -race"
 fi
 
 t "multi-module verify forwards --rule-severity to final check-architecture (I4)"
@@ -414,19 +420,19 @@ func Code() int {
 	return http.StatusOK
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
 	--dir "$I4DIR" --multi-module on --rule-severity ARCH004=off \
-	--kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+	--kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "verify --multi-module on honors --rule-severity ARCH004=off" 0 "$rc"
 
 t "multi-module loop preserves repo-root .golangci.yml in adopted repo (I5)"
 I5DIR=$(new_nested_repo m2i5)
-# Copy scripts into repo (no profiles/ directory!) and make kit-engine available.
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/preview-adopt.sh" \
+# Adopt embedded configs (no kit checkout / profiles dir) and run gek multi-module check.
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
 	--target "$I5DIR" --profile standard --apply
-assert_rc "preview-adopt succeeds" 0 "$rc"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$I5DIR/scripts/kit-check.sh" check \
-	--dir "$I5DIR" --multi-module on --kit-engine-bin "$KIT_ENGINE"
+assert_rc "gek init succeeds" 0 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check \
+	--dir "$I5DIR" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "adopted multi-module check finds root .golangci.yml" 0 "$rc"
 
 t "multi-module verify handles spaced module directory name (I6)"
@@ -453,14 +459,14 @@ func main() {
 	os.Remove("dummy")
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$I6DIR" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$I6DIR" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "spaced module dir caught by verify --multi-module on" 1 "$rc"
 assert_contains "errcheck reported in spaced module" "errcheck" "$out"
 
 # --- 7. t2br M2 acceptance regressions (P1 #1-#4, M1, M3) ---------------------
 
-t "shell strict profile under /cmd/ catches forbidigo (P1 #1)"
+t "gek strict profile under /cmd/ catches forbidigo (P1 #1)"
 A1="$WORK/cmd/a1_shell_strict"
 mkdir -p "$A1/pkg"
 cat >"$A1/go.mod" <<'EOF'
@@ -478,10 +484,10 @@ func Bad() {
 }
 EOF
 (cd "$A1" && git init -q .) && commit_all "$A1" init
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check \
-	--dir "$A1" --profile strict
-assert_rc "shell kit-check check --profile strict catches forbidigo under /cmd/" 1 "$rc"
-assert_contains "forbidigo reported by kit-check" "forbidigo" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check \
+	--dir "$A1" --profile strict --kit-root "$KIT_ROOT"
+assert_rc "gek check --profile strict catches forbidigo under /cmd/" 1 "$rc"
+assert_contains "forbidigo reported by check" "forbidigo" "$out"
 printf '\n// touch\n' >>"$A1/pkg/bad.go"
 cat >"$A1/pkg/bad2.go" <<'EOF'
 package pkg
@@ -492,10 +498,10 @@ func Bad2() {
 	os.Exit(1)
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/check-changes.sh" \
-	--dir "$A1" --base HEAD --profile strict
-assert_rc "shell check-changes --profile strict catches forbidigo under /cmd/" 1 "$rc"
-assert_contains "forbidigo reported by check-changes" "forbidigo" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
+	--dir "$A1" --base HEAD --profile strict --kit-root "$KIT_ROOT"
+assert_rc "gek diff --profile strict catches forbidigo under /cmd/" 1 "$rc"
+assert_contains "forbidigo reported by diff" "forbidigo" "$out"
 
 t "verify --multi-module preserves nested sub/archcheck.yaml (P1 #2)"
 A2="$WORK/m2nestedarch"
@@ -537,8 +543,8 @@ func Code() int {
 	return http.StatusOK
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" verify \
-	--dir "$A2" --multi-module on --kit-engine-bin "$KIT_ENGINE" --archcheck-bin "$ARCHCHECK"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
+	--dir "$A2" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
 assert_rc "verify --multi-module on enforces nested sub/archcheck.yaml" 1 "$rc"
 assert_contains "nested boundary name reported" "sub-no-http" "$out"
 
@@ -553,22 +559,22 @@ EOF
 printf 'package a\n\nfunc A() {}\n' >"$M1O/a/a.go"
 cp "$PLAINCFG" "$M1O/.golangci.yml"
 printf 'package root\n\nfunc Orphan() {}\n' >"$M1O/orphan.go"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" check \
-	--dir "$M1O" --multi-module on --kit-engine-bin "$KIT_ENGINE"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check \
+	--dir "$M1O" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "multi-module check fails closed on orphan.go" 2 "$rc"
 assert_contains "error names orphan.go" "orphan.go" "$out"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" check-fast \
-	--dir "$M1O" --multi-module on --kit-engine-bin "$KIT_ENGINE"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check --fast \
+	--dir "$M1O" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "multi-module check-fast fails closed on orphan.go" 2 "$rc"
 
 M1GW=$(new_nested_repo m2mmgowork)
 printf 'go 1.26.0\n\nuse .\n' >"$M1GW/go.work"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$KIT_ROOT/scripts/kit-check.sh" check \
-	--dir "$M1GW" --multi-module on --kit-engine-bin "$KIT_ENGINE"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check \
+	--dir "$M1GW" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "multi-module check fails closed on partial go.work" 2 "$rc"
 assert_contains "error names cmd/sub" "cmd/sub" "$out"
 
-t "shell fallback check-architecture fails closed (exit 2) on broken _test.go (M3)"
+t "gek check-architecture fails closed (exit 2) on broken _test.go (M3)"
 M3B="$WORK/m2brokentest"
 mkdir -p "$M3B"
 cat >"$M3B/go.mod" <<'EOF'
@@ -577,13 +583,13 @@ module example.com/m3b
 go 1.26.0
 EOF
 printf 'package m3b\n\nfunc Broken( {\n' >"$M3B/bad_test.go"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
-	--dir "$M3B" --archcheck-bin "$ARCHCHECK"
-assert_rc "shell check-architecture fails closed on syntax error in _test.go" 2 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
+	--dir "$M3B" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek check-architecture fails closed on syntax error in _test.go" 2 "$rc"
 
 # --- 8. t2br M2 Round 2 regressions (ARCH_TEST_SIG, symlink KIT_ROOT) ---------
 
-t "shell fallback runs TestArchitectureInternalPackageDependencies and catches failure"
+t "gek check-architecture runs TestArchitectureInternalPackageDependencies and catches failure"
 TPLMOD="$WORK/m2tplarch"
 mkdir -p "$TPLMOD"
 cat >"$TPLMOD/go.mod" <<'EOF'
@@ -600,27 +606,27 @@ func TestArchitectureInternalPackageDependencies(t *testing.T) {
 	t.Fatal("FORBIDDEN IMPORT VIOLATION")
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
-	--dir "$TPLMOD" --archcheck-bin "$ARCHCHECK"
-assert_rc "shell fallback must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
+	--dir "$TPLMOD" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
 assert_contains "failure message surfaced" "FORBIDDEN IMPORT VIOLATION" "$out"
 
 # Default --dir (.) must canonicalize cleanly and still run arch tests!
-run_capture out rc sh -c 'cd "$1" && env PATH="$2" sh "$3" check-architecture --archcheck-bin "$4"' _ "$TPLMOD" "$CLEAN_PATH" "$NOENG_KIT/scripts/kit-check.sh" "$ARCHCHECK"
-assert_rc "shell fallback with default --dir (.) must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
+run_capture out rc sh -c 'cd "$1" && env PATH="$2" "$3" check-architecture --archcheck-bin "$4" --kit-root "$5"' _ "$TPLMOD" "$CLEAN_PATH" "$GEK" "$ARCHCHECK" "$KIT_ROOT"
+assert_rc "gek with default --dir (.) must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
 assert_contains "default --dir (.) failure message surfaced" "FORBIDDEN IMPORT VIOLATION" "$out"
 
-t "I1 positive control: shell --run-tagged-tests actually runs TestArchTagged"
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
-	--dir "$I1DIR" --tags integration --run-tagged-tests --archcheck-bin "$ARCHCHECK"
-assert_rc "shell check-architecture --run-tagged-tests exits 0" 0 "$rc"
+t "I1 positive control: gek --run-tagged-tests actually runs TestArchTagged"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
+	--dir "$I1DIR" --tags integration --run-tagged-tests --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek check-architecture --run-tagged-tests exits 0" 0 "$rc"
 if [ -e "$I1DIR/ran-main" ]; then
 	ok
 else
-	fail "shell check-architecture --run-tagged-tests did not run package containing TestArchTagged"
+	fail "gek check-architecture --run-tagged-tests did not run package containing TestArchTagged"
 fi
 
-t "shell fallback run_arch_tests exits 2 on compile/build error in TestArch*"
+t "gek arch tests exit 2 on compile/build error in TestArch*"
 BERR="$WORK/m2shellbuildfail"
 mkdir -p "$BERR"
 cat >"$BERR/go.mod" <<'EOF'
@@ -639,13 +645,17 @@ import (
 
 func TestArchCompileFail(t *testing.T) {}
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$NOENG_KIT/scripts/kit-check.sh" check-architecture \
-	--dir "$BERR" --archcheck-bin "$ARCHCHECK"
-assert_rc "shell fallback compile error in TestArch* must exit 2 (fail-closed)" 2 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
+	--dir "$BERR" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+assert_rc "gek compile error in TestArch* must exit 2 (fail-closed)" 2 "$rc"
 
-t "symlinked KIT_ROOT with explicit --config strict catches forbidigo under /cmd/"
+t "symlinked kit root + explicit --config strict catches forbidigo under /cmd/"
+REAL_KIT="$WORK/real-kit"
+mkdir -p "$REAL_KIT/bin"
+cp -R "$KIT_ROOT/profiles" "$REAL_KIT/profiles"
+ln -s "$GEK" "$REAL_KIT/bin/gek"
 SYMLINK_KIT="$WORK/symlink-kit"
-ln -s "$NOENG_KIT" "$SYMLINK_KIT"
+ln -s "$REAL_KIT" "$SYMLINK_KIT"
 B1D="$WORK/cmd/b1_symlink_cfg"
 mkdir -p "$B1D/pkg"
 cat >"$B1D/go.mod" <<'EOF'
@@ -663,10 +673,10 @@ func Bad() {
 }
 EOF
 (cd "$B1D" && git init -q .) && commit_all "$B1D" init
-run_capture out rc env PATH="$CLEAN_PATH" sh "$SYMLINK_KIT/scripts/kit-check.sh" check \
-	--dir "$B1D" --config "$SYMLINK_KIT/profiles/strict/.golangci.yml"
-assert_rc "kit-check via symlinked KIT_ROOT + explicit --config catches forbidigo" 1 "$rc"
-assert_contains "forbidigo reported by kit-check (symlink KIT_ROOT)" "forbidigo" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" "$SYMLINK_KIT/bin/gek" check \
+	--dir "$B1D" --kit-root "$SYMLINK_KIT" --config "$SYMLINK_KIT/profiles/strict/.golangci.yml"
+assert_rc "gek via symlinked kit root + explicit --config catches forbidigo" 1 "$rc"
+assert_contains "forbidigo reported by gek (symlink kit root)" "forbidigo" "$out"
 cat >"$B1D/pkg/bad2.go" <<'EOF'
 package pkg
 
@@ -676,9 +686,9 @@ func Bad2() {
 	os.Exit(1)
 }
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" sh "$SYMLINK_KIT/scripts/check-changes.sh" \
-	--dir "$B1D" --base HEAD --config "$SYMLINK_KIT/profiles/strict/.golangci.yml"
-assert_rc "check-changes via symlinked KIT_ROOT + explicit --config catches forbidigo" 1 "$rc"
-assert_contains "forbidigo reported by check-changes (symlink KIT_ROOT)" "forbidigo" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" "$SYMLINK_KIT/bin/gek" diff \
+	--dir "$B1D" --kit-root "$SYMLINK_KIT" --base HEAD --config "$SYMLINK_KIT/profiles/strict/.golangci.yml"
+assert_rc "gek diff via symlinked kit root + explicit --config catches forbidigo" 1 "$rc"
+assert_contains "forbidigo reported by gek diff (symlink kit root)" "forbidigo" "$out"
 
 summary "m2-coverage"

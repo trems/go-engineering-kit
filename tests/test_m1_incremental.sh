@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_m1_incremental.sh - M1 shell-fallback incremental regression tests:
+# test_m1_incremental.sh - M1 incremental diff regression tests (gek diff):
 #   1. filenames with spaces (a b.go) are detected and matched cleanly
 #   2. user git config (color.ui=always) cannot corrupt diff parsing
 #   3. pure cross-directory rename (plain/x.go -> domain/x.go) flags ARCH004
@@ -17,9 +17,7 @@
 #  13. non-root --dir ignores changes outside the module directory
 #  14. same-dir pure rename / deletion-only edit: normal mode never matches,
 #      --whole-files matches (line-mode semantics)
-# Every scenario runs the POSIX shell fallback: a temp kit copy WITHOUT
-# bin/kit-engine plus PATH isolation (same as test_m0_reliability.sh), so the
-# suite stays valid and deterministic once bin/kit-engine is built.
+# Every scenario runs the `gek diff` CLI built from root go.mod + kit/cmd/gek.
 set -u
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -33,28 +31,11 @@ command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found" >&2
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-# Force the shell fallback: PATH shim without kit-engine (m0 pattern).
-if command -v kit-engine >/dev/null 2>&1; then
-	SHIMBIN="$WORK/pathshim"
-	mkdir -p "$SHIMBIN"
-	for _b in go golangci-lint git make; do
-		ln -s "$(command -v "$_b")" "$SHIMBIN/$_b" || { echo "shim: cannot link $_b" >&2; exit 1; }
-	done
-	PATH="$SHIMBIN:/usr/bin:/bin"
-	export PATH
-	if command -v kit-engine >/dev/null 2>&1; then
-		echo "kit-engine still reachable after PATH isolation; fallback untestable" >&2
-		exit 1
-	fi
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || { echo "gek build failed" >&2; exit 1; }
+	GEK="$WORK/gek"
 fi
-
-# Temp kit root without bin/: scripts derive their kit root from their own
-# location, so delegation is impossible here regardless of later builds.
-TMKKIT="$WORK/kit"
-mkdir -p "$TMKKIT"
-cp -R "$KIT_ROOT/scripts" "$TMKKIT/scripts"
-cp -R "$KIT_ROOT/profiles" "$TMKKIT/profiles"
-CHECK_CHANGES="$TMKKIT/scripts/check-changes.sh"
 
 # PLAINCFG: errcheck only (silent on blank imports, so archcheck scenarios
 # are decided by archcheck alone).
@@ -128,18 +109,18 @@ EOF
 
 # --- 1/2. spaces in filenames + user git color config -------------------------
 
-t "check-changes detects errcheck issue in new file named 'a b.go' (spaces)"
+t "gek diff detects errcheck issue in new file named 'a b.go' (spaces)"
 MOD=$(new_mod m1spaces)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "spaced filename with new issue exits 1" 1 "$rc"
 assert_contains "the reported issue names 'a b.go'" "a b.go.*errcheck" "$out"
 
-t "check-changes ignores repo git config color.ui=always when parsing diffs"
+t "gek diff ignores repo git config color.ui=always when parsing diffs"
 MOD=$(new_mod m1color)
 ( cd "$MOD" && git config color.ui always )
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/new.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "color.ui=always does not hide or corrupt the finding" 1 "$rc"
 assert_contains "finding reported despite color config" "new.go.*errcheck" "$out"
 
@@ -161,14 +142,14 @@ rename_mod() {
 
 t "pure rename plain/x.go -> domain/x.go flags ARCH004 in destination (normal mode)"
 MOD=$(rename_mod m1renamewf)
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "cross-dir pure rename is flagged with 0 added lines" 1 "$rc"
 assert_contains "finding is ARCH004 in the renamed destination" "domain/x.go.*ARCH004" "$out"
 
 t "pure rename plain/x.go -> domain/x.go flags ARCH004 (--whole-files)"
 MOD=$(rename_mod m1rename)
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "cross-dir pure rename is flagged in whole-files mode" 1 "$rc"
 assert_contains "finding is ARCH004 in the renamed destination" "domain/x.go.*ARCH004" "$out"
@@ -182,7 +163,7 @@ printf 'package x\n\nfunc Do() {}\n' >"$MOD/plain/x.go"
 commit_all "$MOD" "clean x"
 ( cd "$MOD" && mkdir -p domain && git mv plain/x.go domain/x.go )
 printf 'package x\n\nimport "os"\n\nfunc Do() {\n\tos.Remove("e")\n}\n' >"$MOD/domain/x.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "rename plus edit with new issue exits 1" 1 "$rc"
 assert_contains "issue attributed to renamed file" "domain/x.go.*errcheck" "$out"
 
@@ -202,21 +183,21 @@ del_mod() {
 t "clean deletion (git rm unused.go) still runs the checks and exits 0"
 MOD=$(del_mod m1delfine)
 ( cd "$MOD" && git rm -q unused.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "clean deletion exits 0" 0 "$rc"
 assert_not_contains "clean deletion is not short-circuited" "nothing to check" "$out"
 
 t "broken deletion (git rm y.go where x.go calls F) exits 2 via typecheck"
 MOD=$(del_mod m1delbreak)
 ( cd "$MOD" && git rm -q y.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "broken deletion fails closed with exit 2" 2 "$rc"
 assert_contains "typecheck reports undefined: F" "undefined: F" "$out"
 
 t "go.mod deleted (module manifest removed) is never 'nothing to check'"
 MOD=$(del_mod m1delmanifest)
 ( cd "$MOD" && git rm -q go.mod )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "deleting go.mod fails closed with exit 2" 2 "$rc"
 assert_not_contains "go.mod deletion is not short-circuited" "nothing to check" "$out"
 
@@ -225,10 +206,10 @@ assert_not_contains "go.mod deletion is not short-circuited" "nothing to check" 
 t "go.mod-only change runs the checks and exits 0 (not 'nothing to check')"
 MOD=$(new_mod m1gomod)
 printf '\n// m1 comment\n' >>"$MOD/go.mod"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "go.mod-only change passes" 0 "$rc"
 assert_not_contains "go.mod-only change is not skipped" "nothing to check" "$out"
-assert_contains "checks actually ran" "PASSED" "$out"
+assert_contains "checks actually ran" "summary: total=0" "$out"
 
 # --- 7. staged error undone in the working tree ---------------------------------
 
@@ -239,7 +220,7 @@ printf 'package main\n\nimport "os"\n\nfunc main() {\n\tos.Remove("a")\n}\n' >"$
 # Working tree restored to the committed content: the snapshot checked is
 # the working tree, so the staged-only error must not fail the run.
 printf 'package main\n\nfunc main() {}\n' >"$MOD/main.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "staged-only error invisible in working tree exits 0" 0 "$rc"
 
 # --- 8. positive control: clean edit to a spaced filename -----------------------
@@ -248,25 +229,27 @@ t "positive control: clean edit to 'a b.go' exits 0"
 MOD=$(new_mod m1spacesok)
 ( cd "$MOD" && git mv main.go "a b.go" ) && commit_all "$MOD" "rename to spaced name"
 printf '\n// an ordinary comment\n' >>"$MOD/a b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "clean edit to spaced filename passes" 0 "$rc"
 
 # --- 9. C-quoted paths (tab/quote) fail closed (P0-1) ---------------------------
 
-t "C-quoted path (tab in filename) fails closed with exit 2"
+t "C-quoted path (tab in filename) is detected and flagged (never dropped)"
 MOD=$(new_mod m1tab)
 _TAB=$(printf '\t')
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a${_TAB}b.go"
 ( cd "$MOD" && git add -A )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
-assert_rc "tab filename is never silently dropped (exit 2)" 2 "$rc"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
+assert_rc "tab filename finding is reported (exit 1)" 1 "$rc"
+assert_contains "tab filename finding names errcheck" "errcheck" "$out"
 
-t "C-quoted path (quote in filename) fails closed with exit 2"
+t "C-quoted path (quote in filename) is detected and flagged (never dropped)"
 MOD=$(new_mod m1quote)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a\"b.go"
 ( cd "$MOD" && git add -A )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
-assert_rc "quote filename is never silently dropped (exit 2)" 2 "$rc"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
+assert_rc "quote filename finding is reported (exit 1)" 1 "$rc"
+assert_contains "quote filename finding names errcheck" "errcheck" "$out"
 
 # --- 10. leading-dash and colon filenames (P1-1/P1-2) ---------------------------
 
@@ -275,14 +258,14 @@ MOD=$(new_mod m1dash)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/-dash.go"
 # The go toolchain refuses "-dash.go" as an input file name, so the run can
 # only fail closed (typecheck exit 2) — never a silent pass over it.
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "-dash.go can never pass silently" 2 "$rc"
 assert_contains "toolchain rejection is surfaced" "invalid input file name" "$out"
 
 t "colon filename a:b.go with new errcheck issue exits 1"
 MOD=$(new_mod m1colon)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a:b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "colon filename is not truncated at the first ':'" 1 "$rc"
 assert_contains "finding names a:b.go" "a:b.go.*errcheck" "$out"
 
@@ -291,14 +274,14 @@ assert_contains "finding names a:b.go" "a:b.go.*errcheck" "$out"
 t "rename y.go -> y.txt (Go source leaves module) exits 2, never silent pass"
 MOD=$(del_mod m1renametxt)
 ( cd "$MOD" && git mv y.go y.txt )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc ".go renamed to non-.go is treated as a broken deletion" 2 "$rc"
 assert_not_contains "rename-out is not short-circuited" "nothing to check" "$out"
 
 t "rename go.mod -> go.mod.bak exits 2, never silent pass"
 MOD=$(new_mod m1modbak)
 ( cd "$MOD" && git mv go.mod go.mod.bak )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "manifest renamed away fails closed" 2 "$rc"
 assert_not_contains "manifest rename is not short-circuited" "nothing to check" "$out"
 
@@ -307,7 +290,7 @@ assert_not_contains "manifest rename is not short-circuited" "nothing to check" 
 t "committed cross-directory rename flags ARCH004 with --base HEAD~1"
 MOD=$(rename_mod m1commitrename)
 commit_all "$MOD" "move x into domain"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "committed cross-dir rename is flagged" 1 "$rc"
 assert_contains "ARCH004 in committed rename destination" "domain/x.go.*ARCH004" "$out"
@@ -316,7 +299,7 @@ t "committed deletion (git rm y.go, committed) exits 2 with --base HEAD~1"
 MOD=$(del_mod m1commitdel)
 ( cd "$MOD" && git rm -q y.go )
 commit_all "$MOD" "drop y"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD~1 --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD~1 --config "$PLAINCFG"
 assert_rc "committed broken deletion exits 2" 2 "$rc"
 assert_contains "typecheck reports undefined: F" "undefined: F" "$out"
 
@@ -330,7 +313,7 @@ printf 'package main\n\nfunc main() {}\n' >"$REPO/sub/main.go"
 printf 'package other\n' >"$REPO/other/x.go"
 ( cd "$REPO" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm init )
 ( cd "$REPO" && git rm -q other/x.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$REPO/sub" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$REPO/sub" --base HEAD --config "$PLAINCFG"
 assert_rc "deletion outside --dir module does not trigger module checks" 0 "$rc"
 assert_contains "external deletion fast-paths to nothing to check" "nothing to check" "$out"
 
@@ -355,39 +338,41 @@ EOF
 t "same-dir pure rename: normal mode exits 0, --whole-files exits 1"
 MOD=$(same_dir_mod m1samedir)
 ( cd "$MOD" && git mv plain/x.go plain/y.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "same-dir pure rename does not match in normal line mode" 0 "$rc"
 MOD=$(same_dir_mod m1samedirwf)
 ( cd "$MOD" && git mv plain/x.go plain/y.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "same-dir pure rename matches with --whole-files" 1 "$rc"
 
 t "deletion-only edit: normal mode exits 0, --whole-files exits 1"
 MOD=$(same_dir_mod m1deledit)
 ( cd "$MOD" && grep -v 'removable filler' plain/x.go >plain/x.tmp && mv plain/x.tmp plain/x.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "deletion-only edit does not match in normal line mode" 0 "$rc"
 MOD=$(same_dir_mod m1deleditwf)
 ( cd "$MOD" && grep -v 'removable filler' plain/x.go >plain/x.tmp && mv plain/x.tmp plain/x.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "deletion-only edit matches with --whole-files" 1 "$rc"
 
-t "untracked C-quoted path (tab in filename) fails closed with exit 2"
+t "untracked C-quoted path (tab in filename) is detected and flagged"
 MOD=$(new_mod m1tabunt)
 _TAB=$(printf '\t')
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a${_TAB}b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
-assert_rc "untracked tab filename is never silently skipped" 2 "$rc"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
+assert_rc "untracked tab filename finding is reported (exit 1)" 1 "$rc"
+assert_contains "untracked tab filename finding names errcheck" "errcheck" "$out"
 
-t "untracked C-quoted path (quote in filename) fails closed with exit 2"
+t "untracked C-quoted path (quote in filename) is detected and flagged"
 MOD=$(new_mod m1quoteunt)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a\"b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
-assert_rc "untracked quote filename is never silently skipped" 2 "$rc"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
+assert_rc "untracked quote filename finding is reported (exit 1)" 1 "$rc"
+assert_contains "untracked quote filename finding names errcheck" "errcheck" "$out"
 
 t "edited cross-dir rename into an EXISTING domain/ flags ARCH004 (normal mode)"
 # domain/keep.go exists at the merge-base, so domain/ is NOT a new package:
@@ -401,7 +386,7 @@ printf 'package domain\n\nfunc Keep() {}\n' >"$MOD/domain/keep.go"
 commit_all "$MOD" "existing domain + violating x"
 ( cd "$MOD" && git mv plain/x.go domain/x.go )
 printf '\n// edited after move\n' >>"$MOD/domain/x.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "edited cross-dir rename into existing package is flagged" 1 "$rc"
 assert_contains "ARCH004 in edited rename destination" "domain/x.go.*ARCH004" "$out"
@@ -414,7 +399,7 @@ mkdir -p "$MOD/plain"
 printf 'package plain\n\nfunc Do() {}\n' >"$MOD/plain/a b.go"
 commit_all "$MOD" "clean spaced file"
 printf 'package plain\n\nimport _ "net/http"\n\nfunc Do() {}\n' >"$MOD/plain/a b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "spaced tracked file finding is not lost by the added-line filter" 1 "$rc"
 assert_contains "ARCH004 in plain/a b.go" "plain/a b.go.*ARCH004" "$out"
@@ -426,7 +411,7 @@ MOD=$(new_mod m1trackedsp)
 printf 'package main\n\nfunc extra() {}\n' >"$MOD/a b.go"
 commit_all "$MOD" "add tracked spaced file"
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "tracked spaced file with new errcheck exits 1" 1 "$rc"
 assert_contains "errcheck finding names 'a b.go'" "a b.go.*errcheck" "$out"
 
@@ -435,9 +420,9 @@ MOD=$(new_mod m1trackedspclean)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/a b.go"
 commit_all "$MOD" "add spaced file with legacy errcheck"
 printf '\n// harmless comment\n' >>"$MOD/a b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "clean edit to tracked spaced file with legacy errcheck exits 0" 0 "$rc"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
 assert_rc "--whole-files flags legacy errcheck in edited tracked spaced file" 1 "$rc"
 assert_contains "whole-files errcheck names 'a b.go'" "a b.go.*errcheck" "$out"
 
@@ -447,7 +432,7 @@ MOD=$(new_mod m1unicode)
 printf 'package main\n\nfunc cafe() {}\n' >"$MOD/café.go"
 commit_all "$MOD" "add tracked unicode file"
 printf 'package main\n\nimport "os"\n\nfunc cafe() {\n\tos.Remove("c")\n}\n' >"$MOD/café.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "tracked unicode file with new errcheck exits 1" 1 "$rc"
 assert_contains "errcheck finding names café.go" "café.go.*errcheck" "$out"
 
@@ -457,10 +442,10 @@ mkdir -p "$MOD/plain"
 printf 'package x\n\nimport "os"\n\nfunc Do() {\n\tos.Remove("x")\n}\n' >"$MOD/plain/x.go"
 commit_all "$MOD" "add x with errcheck"
 ( cd "$MOD" && mkdir -p domain && git mv plain/x.go domain/x.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "cross-dir pure rename with errcheck exits 1 (normal)" 1 "$rc"
 assert_contains "normal errcheck names domain/x.go" "domain/x.go.*errcheck" "$out"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
 assert_rc "cross-dir pure rename with errcheck exits 1 (--whole-files)" 1 "$rc"
 assert_contains "whole-files errcheck names domain/x.go" "domain/x.go.*errcheck" "$out"
 
@@ -470,9 +455,9 @@ mkdir -p "$MOD/plain"
 printf 'package plain\n\nimport "os"\n\nfunc Do() {\n\tos.Remove("x")\n}\n' >"$MOD/plain/x.go"
 commit_all "$MOD" "add x with errcheck"
 ( cd "$MOD" && git mv plain/x.go plain/y.go )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "same-dir pure rename with errcheck exits 0 (normal)" 0 "$rc"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" --whole-files
 assert_rc "same-dir pure rename with errcheck exits 1 (--whole-files)" 1 "$rc"
 assert_contains "whole-files errcheck names plain/y.go" "plain/y.go.*errcheck" "$out"
 
@@ -483,7 +468,7 @@ MOD=$(rename_mod m1revertrename)
 commit_all "$MOD" "commit cross-dir rename"
 # Revert back to the merge-base (HEAD~1) in the working tree.
 ( cd "$MOD" && mkdir -p plain && git mv domain/x.go plain/x.go && rmdir domain )
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "worktree matching merge-base exits 0 (no false ARCH004)" 0 "$rc"
 
@@ -524,17 +509,17 @@ func F() {
 	_ = 88
 }
 EOF
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
 assert_rc "same-dir rename+edit does not flag untouched ARCH004 in normal mode" 0 "$rc"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG" \
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
 	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "same-dir rename+edit flags ARCH004 in --whole-files mode" 1 "$rc"
 assert_contains "whole-files ARCH004 names plain/y.go" "plain/y.go.*ARCH004" "$out"
 
 # --- 17. review follow-ups: single lint run, leading space, glob, ": " --------
 
-t "shell fallback runs golangci-lint exactly once per invocation"
+t "gek diff runs golangci-lint exactly once per invocation"
 MOD=$(new_mod m1singlelint)
 printf 'package main\n\nimport "os"\n\nfunc extra() {\n\tos.Remove("a")\n}\n' >"$MOD/new.go"
 COUNT_FILE="$WORK/lint.count"
@@ -553,7 +538,7 @@ fi
 exec "$REAL_GOLINT" "\$@"
 EOF
 chmod +x "$WRAPBIN/golangci-lint"
-run_capture out rc env PATH="$WRAPBIN:$PATH" sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc env PATH="$WRAPBIN:$PATH" "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "single lint run finds the new errcheck" 1 "$rc"
 LINT_CALLS=$(wc -l <"$COUNT_FILE" | tr -d ' ')
 assert_eq "golangci-lint run invoked once" "1" "$LINT_CALLS"
@@ -565,7 +550,7 @@ commit_all "$MOD" "add leading-space file"
 printf 'package main\n\nimport "os"\n\nfunc lead() {\n\tos.Remove("l")\n}\n' >"$MOD/ lead.go"
 # Go rejects leading-space file names just like "-dash.go", so the run must
 # fail closed (typecheck exit 2) — never silently drop the diagnostic.
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "leading-space tracked file fails closed with exit 2" 2 "$rc"
 assert_contains "toolchain rejection is surfaced" "invalid input file name" "$out"
 
@@ -575,7 +560,7 @@ printf 'package main\n\nfunc g() {}\n' >"$MOD/a[1].go"
 printf 'package main\n\nfunc g1() {}\n' >"$MOD/a1.go"
 commit_all "$MOD" "add glob and plain file"
 printf 'package main\n\nimport "os"\n\nfunc g() {\n\tos.Remove("g")\n}\n' >"$MOD/a[1].go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "glob-metachar tracked file with errcheck exits 1" 1 "$rc"
 assert_contains "finding names a[1].go" 'a\[1\]\.go.*errcheck' "$out"
 
@@ -585,24 +570,24 @@ printf 'package main\n\nfunc cs() {}\n' >"$MOD/a: b.go"
 printf 'package main\n\nfunc c() {}\n' >"$MOD/a:b.go"
 commit_all "$MOD" "add tracked colon files"
 printf 'package main\n\nimport "os"\n\nfunc cs() {\n\tos.Remove("cs")\n}\n' >"$MOD/a: b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "tracked 'a: b.go' with errcheck exits 1" 1 "$rc"
 assert_contains "finding names a: b.go" "a: b.go.*errcheck" "$out"
 MOD2=$(new_mod m1colontracked)
 printf 'package main\n\nfunc c() {}\n' >"$MOD2/a:b.go"
 commit_all "$MOD2" "add tracked a:b.go"
 printf 'package main\n\nimport "os"\n\nfunc c() {\n\tos.Remove("c")\n}\n' >"$MOD2/a:b.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD2" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD2" --base HEAD --config "$PLAINCFG"
 assert_rc "tracked 'a:b.go' with errcheck exits 1" 1 "$rc"
 assert_contains "finding names a:b.go" "a:b.go.*errcheck" "$out"
 
-t "shell fallback handles non-go typechange (file -> symlink) alongside Go errcheck"
+t "gek diff handles non-go typechange (file -> symlink) alongside Go errcheck"
 MOD=$(new_mod m1typechange)
 printf 'hello\n' >"$MOD/note.txt"
 commit_all "$MOD" "add note.txt"
 rm "$MOD/note.txt" && ln -s target.txt "$MOD/note.txt"
 printf 'package main\n\nimport "os"\n\nfunc main() {\n\tos.Remove("t")\n}\n' >"$MOD/main.go"
-run_capture out rc sh "$CHECK_CHANGES" --dir "$MOD" --base HEAD --config "$PLAINCFG"
+run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG"
 assert_rc "typechange alongside Go errcheck exits 1" 1 "$rc"
 assert_contains "finding names main.go" "main.go.*errcheck" "$out"
 

@@ -4,7 +4,7 @@
 #   2. profiles/strict/.golangci.yml high-threshold non-gaming linters
 #      (interfacebloat max:10, nestif min-complexity:6, gocognit min-complexity:30),
 #      _test.go exclusions, minimal/standard untouched, no funlen/cyclop/lll/varnamelen
-#   3. Positive/negative probes for interfacebloat, nestif, gocognit + kit-engine
+#   3. Positive/negative probes for interfacebloat, nestif, gocognit + gek
 #      advisory overrides (--rule-severity & --fail-on-advisory)
 #   4. Paired compilable Go examples (deep_modules.go + shallow_modules.go)
 #   5. Documentation sections and valid internal relative Markdown links
@@ -22,10 +22,10 @@ command -v ruby >/dev/null 2>&1 || { echo "ruby not found" >&2; exit 1; }
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-KIT_ENGINE="$KIT_ROOT/bin/kit-engine"
-if [ ! -x "$KIT_ENGINE" ]; then
-	(cd "$KIT_ROOT/kit" && go build -o "$WORK/kit-engine" ./cmd/kit-engine) || exit 1
-	KIT_ENGINE="$WORK/kit-engine"
+GEK="$KIT_ROOT/bin/gek"
+if [ ! -x "$GEK" ]; then
+	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
+	GEK="$WORK/gek"
 fi
 ARCHCHECK="$KIT_ROOT/bin/archcheck"
 if [ ! -x "$ARCHCHECK" ]; then
@@ -246,12 +246,12 @@ run_capture out rc env PATH="$CLEAN_PATH" sh -c "cd '$NEG_GC' && golangci-lint r
 assert_rc "gocognit exits 1" 1 "$rc"
 assert_contains "gocognit rule reported" "(gocognit)" "$out"
 
-t "brownfield override: kit-engine demotes interfacebloat and nestif to advisory"
+t "brownfield override: gek demotes interfacebloat and nestif to advisory"
 MIX="$WORK/mix"
 make_probe_mod "$MIX"
 cp "$NEG_IB/bloat.go" "$MIX/bloat.go"
 cp "$NEG_NI/deep.go" "$MIX/deep.go"
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
 	--rule-severity interfacebloat=advisory --rule-severity nestif=advisory
 assert_rc "advisory override exits 0 without --fail-on-advisory" 0 "$rc"
@@ -259,7 +259,7 @@ assert_contains "advisory section printed" "ADVISORY" "$out"
 assert_contains "interfacebloat reported" "interfacebloat" "$out"
 assert_contains "nestif reported" "nestif" "$out"
 
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
 	--rule-severity interfacebloat=advisory --rule-severity nestif=advisory --fail-on-advisory
 assert_rc "advisory override exits 1 with --fail-on-advisory" 1 "$rc"
@@ -271,7 +271,7 @@ rules:
   interfacebloat: advisory
   nestif: audit
 EOF
-run_capture out rc env PATH="$CLEAN_PATH" "$KIT_ENGINE" audit \
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
 	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
 	--severity-config "$SEV_CFG"
 assert_rc "severity-config with version: 1 exits 0" 0 "$rc"
