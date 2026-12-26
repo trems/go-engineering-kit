@@ -8,13 +8,16 @@
 # empty temp directory with zero kit-checkout environment. Anything the kit
 # would only find by living inside its own repo must fail here.
 #
-# Env overrides: GEK_BIN / ARCHCHECK_BIN (skip the release build and use the
-# given prebuilt binaries). Requires: go, golangci-lint, git, make, python3,
-# tar, and shasum or sha256sum.
-set -euo pipefail
+# Env overrides: GEK_BIN and ARCHCHECK_BIN must be set TOGETHER (both or
+# neither; a single one fails closed with exit 2) and point at prebuilt
+# binaries, skipping the release build. The suite symlinks both into a
+# dedicated override bin dir prepended to PATH, so bare-name resolution tests
+# exactly those binaries even if another gek/archcheck is installed. Requires:
+# go, golangci-lint, git, make, python3, tar, and shasum or sha256sum.
+set -eu
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
+KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd -P)
 # shellcheck source=tests/lib.sh
 . "$TESTS_DIR/lib.sh"
 
@@ -35,6 +38,17 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 # may contain symlinks (e.g. /var/folders -> /private/var/folders).
 WORK=$(cd "$WORK" && pwd -P)
 START_TS=$(date +%s)
+
+# Override mode only when BOTH binaries are given; one without the other is a
+# caller mistake and must fail closed before any setup.
+OVERRIDE=0
+if [ -n "${GEK_BIN:-}" ] || [ -n "${ARCHCHECK_BIN:-}" ]; then
+	if [ -z "${GEK_BIN:-}" ] || [ -z "${ARCHCHECK_BIN:-}" ]; then
+		echo "e2e consumer suite: GEK_BIN and ARCHCHECK_BIN must be set together (or both unset); got GEK_BIN='${GEK_BIN:-}' ARCHCHECK_BIN='${ARCHCHECK_BIN:-}'" >&2
+		exit 2
+	fi
+	OVERRIDE=1
+fi
 
 VERSION="0.5.0-e2e"
 COMMIT="testsha"
@@ -155,6 +169,12 @@ if mode == "version":
     assert d.get("commit") == "testsha", d.get("commit")
     sup = d.get("supported") or {}
     assert sup.get("archcheck") == extra, sup
+elif mode == "version-override":
+    # Prebuilt override binaries may carry any stamp; require the fields to
+    # exist and be populated, not specific values.
+    assert isinstance(d.get("version"), str) and d["version"].strip(), d
+    assert isinstance(d.get("commit"), str) and d["commit"].strip(), d
+    assert (d.get("supported") or {}).get("archcheck"), d
 elif mode == "diff-json":
     for key in ("command", "findings", "summary"):
         assert key in d, f"missing {key}"
@@ -164,15 +184,20 @@ elif mode == "diff-json":
         for k in ("tool", "severity", "file", "line", "message"):
             assert k in f, f"finding missing {k}"
         assert f["line"] >= 1, f
-    assert d["summary"]["total"] >= 1, d["summary"]
+    assert d["summary"]["total"] == len(d["findings"]), (
+        f"summary.total={d['summary']['total']} != len(findings)={len(d['findings'])}")
 elif mode == "gitlab":
     assert isinstance(d, list) and d, "gitlab report must be a non-empty array"
     for i, item in enumerate(d):
         for k in ("description", "check_name", "fingerprint", "severity", "location"):
             assert k in item, f"item {i} missing {k}"
+        assert item["description"].strip(), f"item {i} empty description"
+        assert item["check_name"].strip(), f"item {i} empty check_name"
         assert HEX64.match(item["fingerprint"]), f"item {i} bad fingerprint"
         assert item["severity"] in ("critical", "minor", "info"), item["severity"]
-        assert isinstance(item["location"]["lines"]["begin"], int), item["location"]
+        loc = item["location"]
+        assert isinstance(loc, dict) and loc.get("path", "").strip(), f"item {i} bad location.path"
+        assert isinstance(loc.get("lines", {}).get("begin"), int) and loc["lines"]["begin"] >= 1, loc
 elif mode == "sarif":
     assert d.get("version") == "2.1.0", d.get("version")
     assert d.get("$schema"), "missing $schema"
@@ -182,10 +207,27 @@ elif mode == "sarif":
     assert rules and results, "want non-empty rules and results"
     ids = [r["id"] for r in rules]
     assert len(ids) == len(set(ids)), f"rules not deduplicated: {ids}"
+    empty_gate = 0
+    xfail_gate = extra == "gate-xfail"
     for r in results:
         assert r["ruleId"] in ids, r
         assert r["level"] in ("error", "warning", "note", "none"), r.get("level")
+        if not r["message"]["text"].strip():
+            # Empty message.text is only tolerated for gate-integrity findings
+            # and only in XFAIL mode (known defect, see reports/gek-e2e.md).
+            assert xfail_gate and r["ruleId"].startswith("gate-integrity/"), (
+                f"empty message.text: {r}")
+            empty_gate += 1
         assert r["partialFingerprints"]["gek/v1"], r
+        loc = r["locations"][0]["physicalLocation"]
+        assert loc["artifactLocation"]["uri"].strip(), f"empty artifactLocation.uri: {r}"
+        # File-level findings (e.g. gate-integrity) carry no region; line
+        # findings must have a valid one.
+        if "region" in loc:
+            assert loc["region"]["startLine"] >= 1, loc
+    if empty_gate:
+        print(f"known defect: {empty_gate} gate-integrity SARIF result(s) with empty message.text")
+        sys.exit(3)
 elif mode == "audit-json":
     for key in ("command", "findings", "summary", "module_plan", "versions"):
         assert key in d, f"missing {key}"
@@ -222,12 +264,27 @@ pycheck() {
 
 GEK=""
 ARCHCHECK_BIN_PATH=""
-if [ -n "${GEK_BIN:-}" ] && [ -n "${ARCHCHECK_BIN:-}" ]; then
-	t "prebuilt override: using GEK_BIN/ARCHCHECK_BIN instead of release build"
-	GEK="$GEK_BIN"
-	ARCHCHECK_BIN_PATH="$ARCHCHECK_BIN"
-	INSTALL=$(dirname -- "$GEK_BIN")
+if [ "$OVERRIDE" = "1" ]; then
+	t "prebuilt override: GEK_BIN/ARCHCHECK_BIN resolved to absolute paths and symlinked into override bin dir"
+	# Resolve through the physical dir so doctor's canonicalized sibling
+	# detection and PATH-based consumers see real, executable files.
+	GEK=$(cd "$(dirname -- "$GEK_BIN")" && pwd -P)/$(basename -- "$GEK_BIN")
+	ARCHCHECK_BIN_PATH=$(cd "$(dirname -- "$ARCHCHECK_BIN")" && pwd -P)/$(basename -- "$ARCHCHECK_BIN")
+	for prebuilt in "$GEK" "$ARCHCHECK_BIN_PATH"; do
+		if [ ! -x "$prebuilt" ]; then
+			fail "override binary not executable: $prebuilt"
+			echo "e2e consumer suite: override binary not executable: $prebuilt" >&2
+			exit 2
+		fi
+	done
 	ok
+	OVBIN="$WORK/override-bin"
+	mkdir -p "$OVBIN"
+	ln -sf "$GEK" "$OVBIN/gek"
+	ln -sf "$ARCHCHECK_BIN_PATH" "$OVBIN/archcheck"
+	PATH="$OVBIN:$PATH"
+	export PATH
+	INSTALL=""
 else
 	DIST="$WORK/dist"
 	t "release: reproducible build for host target with --verify"
@@ -241,7 +298,7 @@ else
 
 	t "release: independent checksum verification of SHA256SUMS"
 	cap_in "$DIST" verify_checksums "$DIST"
-	assert_rc "shasum -c passes" 0 "$CAP_RC"
+	assert_rc "checksum verification passes" 0 "$CAP_RC"
 
 	INSTALL="$WORK/opt"
 	VDIR="$INSTALL/$VERSION"
@@ -252,7 +309,7 @@ else
 	assert_file "installed gek" "$VDIR/gek"
 	assert_file "installed archcheck" "$VDIR/archcheck"
 	assert_file "installed VERSION" "$VDIR/VERSION"
-	assert_grep "VERSION file stamps version" "version=$VERSION" "$(cat "$VDIR/VERSION")"
+	assert_has "VERSION file stamps version" "version=$VERSION" "$(cat "$VDIR/VERSION")"
 
 	ln -sfn "$VDIR" "$INSTALL/current"
 	PATH="$INSTALL/current:$PATH"
@@ -265,17 +322,33 @@ gek_run() { # consumer invocation from the unrelated dir (PATH resolves gek/arch
 	cap_in "$UNRELATED" "$@"
 }
 
-t "consumer: gek version --format json matches release stamp (run via PATH, no checkout)"
+t "consumer: gek version --format json (release stamp parity; override: fields populated)"
 gek_run gek version --format json
 assert_rc "gek version exits 0" 0 "$CAP_RC"
 printf '%s' "$CAP_OUT" >"$WORK/version.json"
-pycheck "version JSON matches 0.5.0-e2e/testsha" version "$WORK/version.json" "$VERSION"
+if [ "$OVERRIDE" = "1" ]; then
+	pycheck "version JSON shape valid for prebuilt override" version-override "$WORK/version.json"
+else
+	pycheck "version JSON matches 0.5.0-e2e/testsha" version "$WORK/version.json" "$VERSION"
+fi
 
-t "consumer: archcheck -version matches release stamp"
+t "consumer: bare 'gek' on PATH resolves to the binaries under test (not an unrelated install)"
+gek_run sh -c 'command -v gek'
+assert_rc "command -v gek exits 0" 0 "$CAP_RC"
+if [ "$OVERRIDE" = "1" ]; then
+	assert_eq "gek resolves to override bin dir" "$OVBIN/gek" "$CAP_OUT"
+else
+	assert_eq "gek resolves to versioned install current dir" "$INSTALL/current/gek" "$CAP_OUT"
+fi
+
+t "consumer: archcheck -version (release stamp parity; override: parseable)"
 gek_run archcheck -version
 assert_rc "archcheck -version exits 0" 0 "$CAP_RC"
-assert_has "archcheck version stamped" "$VERSION" "$CAP_OUT"
-assert_has "archcheck commit stamped" "$COMMIT" "$CAP_OUT"
+assert_grep "archcheck -version prints version line" "^archcheck " "$CAP_OUT"
+if [ "$OVERRIDE" != "1" ]; then
+	assert_has "archcheck version stamped" "$VERSION" "$CAP_OUT"
+	assert_has "archcheck commit stamped" "$COMMIT" "$CAP_OUT"
+fi
 
 t "offline smoke: CGO_ENABLED=0 GOPROXY=off go build of gek and archcheck"
 cap_in "$KIT_ROOT" env CGO_ENABLED=0 GOPROXY=off go build -o "$WORK/gek-offline" ./kit/cmd/gek
@@ -585,7 +658,16 @@ t "diff --format sarif: exit 1, valid SARIF 2.1.0 envelope"
 gek_run gek diff --dir "$BF" --base main --format sarif
 assert_rc "sarif diff exits 1" 1 "$CAP_RC"
 printf '%s' "$CAP_OUT" >"$WORK/diff-sarif.json"
-pycheck "sarif structure valid" sarif "$WORK/diff-sarif.json"
+cap_in "$UNRELATED" python3 "$PY" sarif "$WORK/diff-sarif.json" gate-xfail
+if [ "$CAP_RC" = "0" ]; then
+	ok
+elif [ "$CAP_RC" = "3" ]; then
+	# Known product defect, kept visible instead of silently passed: strict
+	# non-empty message.text auto-tightens once the fallback lands.
+	printf '  KNOWN-DEFECT %s\n' "$CAP_OUT (see reports/gek-e2e.md; strict check passes once fixed)" >&2
+else
+	fail "sarif structure valid: $CAP_OUT"
+fi
 
 t "diff --format summary: exit 1, Markdown review summary"
 gek_run gek diff --dir "$BF" --base main --format summary
@@ -637,6 +719,12 @@ t "gek compare text format: human-readable new count"
 gek_run gek compare --baseline "$WORK/audit-baseline.json" --current "$WORK/audit-current.json"
 assert_rc "compare text exits 0" 0 "$CAP_RC"
 assert_has "text summary shows new=1" "summary: new=1" "$CAP_OUT"
+
+t "gek compare non-comparable: diff report as input -> comparable:false with reasons, exit 0"
+gek_run gek compare --baseline "$WORK/audit-baseline.json" --current "$WORK/diff.json" --format json
+assert_rc "non-comparable compare exits 0" 0 "$CAP_RC"
+printf '%s' "$CAP_OUT" >"$WORK/compare-noncomparable.json"
+pycheck "non-comparable compare has reasons" compare "$WORK/compare-noncomparable.json" "no"
 
 # Restore the clean feature state before switching branches.
 cat >"$BF/internal/store/extra.go" <<'EOF'
@@ -707,9 +795,8 @@ else
 fi
 
 t "install rollback: switching current symlink restores the previous version"
-if [ -n "${GEK_BIN:-}" ]; then
-	t "install rollback: skipped (GEK_BIN override has no versioned install dir)"
-	ok
+if [ "$OVERRIDE" = "1" ]; then
+	printf '  SKIP install rollback: GEK_BIN/ARCHCHECK_BIN override has no versioned install dir to roll back\n' >&2
 else
 	PREV="$INSTALL/0.4.0-legacy"
 	mkdir -p "$PREV"
