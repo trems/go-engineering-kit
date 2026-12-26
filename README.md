@@ -29,9 +29,13 @@ implemented and accepted locally, not published. **v0.5.0 (M7)** (GitLab
 Code Quality / GitHub SARIF / Markdown summary report formats and
 `gek compare`) is implemented and accepted locally, not published. No release
 binaries are published yet; the planned destination is
-`github.com/trems/go-engineering-kit` (`main`). Until then, build from source
-or produce reproducible local artifacts (see
-[Install, verify, and roll back](#install-verify-and-roll-back)).
+`github.com/trems/go-engineering-kit` (`main`); tags and GitHub Releases are
+manual maintainer actions. Until then, build from source or produce
+reproducible local artifacts (see [Releasing and Rollback](docs/releasing.md)).
+Maintainer CI for this kit repository itself is
+`.github/workflows/ci.yml` (added for maintainer CI; see GitHub Actions runs
+for actual status) — distinct from the consumer workflow example
+[`ci/github/go-quality.yml`](ci/github/go-quality.yml).
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
 using only `gek` to see an existing lint issue pass and a newly introduced one
@@ -127,7 +131,10 @@ race tests, with a report-only audit on the default branch. The
 [GitHub example](ci/github/go-quality.yml) runs full checks on PRs too.
 Both CI examples are syntax-validated examples only and have **not** been
 executed on live remote runners — adapt them before requiring them on a legacy
-project. See [Brownfield Adoption](docs/brownfield.md).
+project. Distinct from those consumer examples, `.github/workflows/ci.yml`
+is the maintainer CI for this kit repository itself (added for maintainer CI;
+see GitHub Actions runs for actual status; it never tags or publishes
+releases). See [Brownfield Adoption](docs/brownfield.md).
 
 ## Profiles
 
@@ -248,7 +255,9 @@ hint listing only the paths newly created or written by that run.
 ### Reproducible local release artifacts
 
 v0.4.0 artifacts are built locally; nothing is published to GitHub Releases
-yet (future destination `github.com/trems/go-engineering-kit`, `main`):
+yet (future destination `github.com/trems/go-engineering-kit`, `main`; tags
+and releases are manual maintainer actions — full runbook:
+[Releasing and Rollback](docs/releasing.md)):
 
 ```sh
 make release-artifacts RELEASE_VERSION=v0.4.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
@@ -271,6 +280,10 @@ ln -sfn ~/opt/go-kit/v0.4.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on
 # Roll back by switching the symlink back to the previous versioned directory:
 ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
 ```
+
+Candidate verification (cross-directory reproducibility, provenance, tamper
+rejection), manual tag/GitHub Release publishing, `gek upgrade` edit
+preservation, and rollback: [Releasing and Rollback](docs/releasing.md).
 
 ## `archcheck` Rules
 
@@ -302,7 +315,9 @@ README.md, ROADMAP.md, AGENTS.md, CHANGELOG.md
 go.mod, go.sum        root module (go-engineering-kit; gopkg.in/yaml.v3 only)
 assets.go             single-source //go:embed all:profiles all:templates
 docs/                 philosophy, architecture, adoption, brownfield,
-                      agent-workflow, rule-catalog, troubleshooting, research
+                      agent-workflow, rule-catalog, troubleshooting, research,
+                      releasing
+.github/workflows/    ci.yml — maintainer CI (distinct from consumer ci/github/)
 kit/cmd/gek/          gek CLI entry point -> bin/gek
 kit/cmd/release/      reproducible local release packager (make release-artifacts)
 kit/internal/         adopt, cli, diff, doctor, explain, gate, metrics, modules,
@@ -338,6 +353,9 @@ Makefile              kit development/test entry points
 - [Research](docs/research.md) — empirical findings, corrections and caveats,
   verified vs unverified behavior.
 - [`examples/README.md`](examples/README.md) — runnable good and bad patterns.
+- [Releasing and Rollback](docs/releasing.md) — maintainer CI vs consumer CI,
+  manual candidate build and verification, tag/GitHub Release publishing,
+  install/upgrade/rollback, and remaining release gates.
 - [`AGENTS.md`](AGENTS.md) — rules for maintaining this kit itself (not the
   consuming-repo template; that is [`templates/AGENTS.md`](templates/AGENTS.md)).
 - [`ci/gitlab/README.md`](ci/gitlab/README.md) — runner image, caching, shallow

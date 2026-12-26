@@ -8,7 +8,12 @@ No consuming repositories have adopted the kit yet. Breaking changes remain
 welcome when they remove duplicate work or make the checks easier to
 understand. Future distribution is targeted at
 `github.com/trems/go-engineering-kit` (`main`); no release binaries are
-published yet.
+published yet, and tags/GitHub Releases are manual maintainer actions (see
+[Releasing and Rollback](docs/releasing.md)). Maintainer CI for this
+repository itself is `.github/workflows/ci.yml` (added for maintainer CI; see
+GitHub Actions runs for actual status), distinct from the consumer example
+[`ci/github/go-quality.yml`](ci/github/go-quality.yml).
+It never tags or publishes releases.
 
 ## Released baseline and unreleased work
 
@@ -87,7 +92,8 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
    (`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`,
    `GOTOOLCHAIN=local`). Install into a versioned directory, verify with
    `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH entry at it; roll back
-   by switching the symlink back to the previous versioned directory.
+   by switching the symlink back to the previous versioned directory. Full
+   runbook: [Releasing and Rollback](docs/releasing.md).
 3. **`gek upgrade --profile <minimal|standard|strict> [--target <dir>]
    [--dry-run] [--apply]`** — offline (embedded assets, no network updater);
    reuses the `gek init` planner (atomic symlink-ancestor preflight,
@@ -103,8 +109,12 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
    verified `archcheck.yaml` config keys (ARCH005 experimental, disabled by
    default). Unknown rule exits `2`.
 
-Still open: publishing checksummed binaries to GitHub Releases and a clean
-install test from the published artifact (blocked on acceptance/publishing).
+Still open (gate `#7`): manual tag and GitHub Release publication of
+checksummed binaries, a clean install test from the published download, and
+live CI evidence (maintainer CI is added for this repository; see GitHub
+Actions runs for actual status; the consumer CI examples remain
+syntax-validated only). Real pilot evidence (`#6`) is a separate gate. See
+[Releasing and Rollback](docs/releasing.md).
 
 ## v0.5.0 — M7, review feedback formats and comparison (implemented and accepted locally, not published)
 
