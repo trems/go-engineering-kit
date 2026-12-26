@@ -66,14 +66,44 @@ variant with a warm module cache after `go mod download`:
   templates, and test suites; both GitLab and GitHub CI examples are
   syntax-validated only and remain unexecuted on live remote runners.
 
-## v0.4.0 — distribution and upgrades
+## v0.4.0 — versioning, upgrades, and rule explanations (implemented locally, pending acceptance / not yet released)
 
-- Publish versioned macOS and Linux binaries with checksums at
-  `github.com/trems/go-engineering-kit`. Document supported Go, golangci-lint
-  and archcheck versions and test a clean install.
-- Add `gek upgrade --dry-run` to preview template changes and flag conflicts.
-  Verify that local edits survive upgrades and rollback.
-- Add `gek explain ARCH002` with the reason, an example and a suggested fix.
+Implemented on the v0.4.0 branch; no release binaries are published yet
+(planned destination `github.com/trems/go-engineering-kit`, `main`).
+
+1. **Version metadata** — `gek version [--format text|json]` and
+   `archcheck -version` print version, commit (default `unknown` for source
+   builds; never derived from git at runtime), build date, Go runtime version,
+   and the verified toolchain: Go 1.27.4, golangci-lint 2.16.0, companion
+   `archcheck` matching the `gek` version. `archcheck -version` accepts a
+   standalone single argument only; mixed arguments fall through to normal
+   analysis and fail closed.
+2. **Reproducible local release artifacts** —
+   `make release-artifacts RELEASE_VERSION=v0.4.0 RELEASE_COMMIT=<sha>` (or
+   `go run ./kit/cmd/release ... --verify`) builds `darwin/{amd64,arm64}` and
+   `linux/{amd64,arm64}` archives (`gek`, `archcheck`, `VERSION`) plus
+   `SHA256SUMS`, byte-identical across repeated builds and source directories
+   (`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`,
+   `GOTOOLCHAIN=local`). Install into a versioned directory, verify with
+   `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH entry at it; roll back
+   by switching the symlink back to the previous versioned directory.
+3. **`gek upgrade --profile <minimal|standard|strict> [--target <dir>]
+   [--dry-run] [--apply]`** — offline (embedded assets, no network updater);
+   reuses the `gek init` planner (atomic symlink-ancestor preflight,
+   `.gitignore` warnings, alternate-config shadowing). Dry-run prints accurate
+   `git diff --no-index` unified diffs (each diff bounded at 64 KiB) without
+   writing; `--apply` stages conflicts as `*.kit-new`, never overwrites
+   existing local edits or edited `*.kit-new` (exit `1` when preserved), and
+   on a completed run prints an exact rollback hint listing only newly written
+   paths. `--dry-run --apply` fails closed (exit `2`).
+4. **`gek explain [--format text|json|markdown] <RULE_ID>`** (also
+   `gek explain --list`; the CLI additionally accepts a trailing `--format`) —
+   offline explanations for ARCH001–ARCH005: reason, bad/good example, fix,
+   verified `archcheck.yaml` config keys (ARCH005 experimental, disabled by
+   default). Unknown rule exits `2`.
+
+Still open: publishing checksummed binaries to GitHub Releases and a clean
+install test from the published artifact (blocked on acceptance/publishing).
 
 ## v0.5.0 — M7, review feedback and pilots
 

@@ -23,9 +23,10 @@ tool-specific state.
   `go.mod`); `go/analysis` passes `ctorbypass`, `crossconv`, `domainfields`,
   `domainboundary`, `passthrough`; entry point `cmd/archcheck/main.go`.
 - `kit/` — `gek` implementation under the root module (no separate
-  `kit/go.mod`): entry point `kit/cmd/gek/main.go` built to `bin/gek`, and
-  internal packages `adopt`, `cli`, `diff`, `doctor`, `gate`, `metrics`,
-  `modules`, `report`, `runner`, `severity`.
+  `kit/go.mod`): entry point `kit/cmd/gek/main.go` built to `bin/gek`, the
+  release packager `kit/cmd/release/main.go` (`make release-artifacts`), and
+  internal packages `adopt`, `cli`, `diff`, `doctor`, `explain`, `gate`,
+  `metrics`, `modules`, `report`, `runner`, `severity`, `upgrade`, `version`.
 - `profiles/` — `minimal`, `standard`, `strict` golangci-lint v2 configs
   (`version: "2"`), each verified with `golangci-lint config verify`;
   `profiles/strict/archcheck.yaml`.
@@ -55,9 +56,13 @@ consumers:
 - `archcheck.yaml` schema keys exactly as documented in
   `templates/archcheck.yaml` and `docs/rule-catalog.md`.
 - Severity levels (`blocking`/`advisory`/`audit`/`off`) and the `gek` CLI
-  subcommands/flags (`init`, `doctor`, `template`, `diff`, `check`, `verify`,
-  `audit`, `check-architecture`, `gate-integrity`, `modules`, `test`,
-  `test-race`) as documented in `docs/rule-catalog.md`.
+  subcommands/flags (`init`, `doctor`, `template`, `upgrade`, `explain`,
+  `version`, `diff`, `check`, `verify`, `audit`, `check-architecture`,
+  `gate-integrity`, `modules`, `test`, `test-race`) as documented in
+  `docs/rule-catalog.md`. Build metadata (`version`/`commit`/`date`) is
+  injected at link time via `-ldflags -X` (defaults `unknown`); it is never
+  derived from git at runtime. `gek upgrade` is offline (embedded assets, no
+  network updater) and never overwrites existing local edits.
 - Fail-closed behavior: never trust implicit CWD `profiles/` or
   `bin/archcheck`; fail closed (exit `2`) on missing base revision, shallow
   clone, missing config, symlinked adoption ancestors, or unavailable race
