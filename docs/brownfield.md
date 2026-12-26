@@ -270,34 +270,38 @@ and uses the embedded `standard` profile.
 
 ```sh
 # From the kit checkout once (offline variant requires a warm module cache after `go mod download`):
-go build -o /tmp/gek-walk/gek ./kit/cmd/gek
-# Offline: CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek-walk/gek ./kit/cmd/gek
-export PATH="/tmp/gek-walk:$PATH"
-
-# Copy fixture to an unrelated temp dir (no kit checkout needed after this):
+gek_bin=$(mktemp -d)
 demo=$(mktemp -d)
+go build -o "$gek_bin/gek" ./kit/cmd/gek
+# Offline (warm cache): CGO_ENABLED=0 GOPROXY=off go build -o "$gek_bin/gek" ./kit/cmd/gek
 cp -R fixtures/brownfield-legacy/. "$demo/"
-cd "$demo" || exit 1
-git init -q
-git add .
-git -c user.name=Demo -c user.email=demo@example.org commit -qm baseline
 
-# 1. Full audit shows existing debt (exit 0 with --report-only).
-gek audit --report-only
+# Run inside a subshell from an unrelated temp dir (no kit checkout needed):
+(
+  export PATH="$gek_bin:$PATH"
+  cd "$demo" || exit 1
+  git init -q
+  git add .
+  git -c user.name=Demo -c user.email=demo@example.org commit -qm baseline
 
-# 2. Comment-only change passes (exit 0).
-printf '\n// Review example.\n' >> internal/legacy/legacy.go
-gek diff --base HEAD
+  # 1. Full audit shows existing debt (exit 0 with --report-only).
+  gek audit --report-only
 
-# 3. Introduce a new unchecked error (exit 1, errcheck + design delta).
-printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) { f.Close() }\n' > internal/legacy/close.go
-gek diff --base HEAD --design-metrics
+  # 2. Comment-only change passes (exit 0).
+  printf '\n// Review example.\n' >> internal/legacy/legacy.go
+  gek diff --base HEAD
 
-# 4. Return the error to the caller (exit 0).
-printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) error { return f.Close() }\n' > internal/legacy/close.go
-gek diff --base HEAD
+  # 3. Introduce a new unchecked error (exit 1, errcheck + design delta).
+  printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) { f.Close() }\n' > internal/legacy/close.go
+  gek diff --base HEAD --design-metrics || true
 
-rm -rf "$demo" /tmp/gek-walk
+  # 4. Return the error to the caller (exit 0).
+  printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) error { return f.Close() }\n' > internal/legacy/close.go
+  gek diff --base HEAD
+)
+
+# Clean up only the freshly created temp directories:
+rm -rf "$demo" "$gek_bin"
 ```
 
 Step 1 reports the 3 pre-existing `standard` findings (`errcheck` ×2,

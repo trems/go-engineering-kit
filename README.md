@@ -46,7 +46,11 @@ CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 ```
 
 Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
-`PATH`. Race tests (`gek test-race` and `gek verify`) may require
+`PATH`. Stock CI runners (e.g. `ubuntu-latest`, `golang:1.27.4-bookworm`) do
+not include `gek` and no v0.3.0 release binaries are published yet, so CI
+examples expect a preinstalled binary or an explicit out-of-tree `GEK_SRC_DIR`
+build step (configured `archcheck.yaml` without `archcheck` fails closed with
+exit `2`). Race tests (`gek test-race` and `gek verify`) may require
 `CGO_ENABLED=1` and a C compiler depending on platform and packages (e.g. on
 Linux with `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4
 `darwin/arm64` ran `-race` even with `CGO_ENABLED=0`); when unavailable, `gek`

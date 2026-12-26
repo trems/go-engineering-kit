@@ -88,15 +88,15 @@ jobs:
             echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
             exit 1
           fi
-          # archcheck is optional: without it, architecture checks rely on
-          # dependency tests (gek reports this).
+          # archcheck is optional when unconfigured (dependency tests still run);
+          # if archcheck.yaml exists and archcheck is missing, gek fails closed (exit 2).
           if command -v archcheck >/dev/null 2>&1; then
             ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
           elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
             test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
             (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           else
-            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; unconfigured repos rely on dependency tests, but configured archcheck.yaml fails closed (exit 2)" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
@@ -164,15 +164,15 @@ jobs:
             echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
             exit 1
           fi
-          # archcheck is optional: without it, architecture checks rely on
-          # dependency tests (gek reports this).
+          # archcheck is optional when unconfigured (dependency tests still run);
+          # if archcheck.yaml exists and archcheck is missing, gek fails closed (exit 2).
           if command -v archcheck >/dev/null 2>&1; then
             ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
           elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
             test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
             (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           else
-            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; unconfigured repos rely on dependency tests, but configured archcheck.yaml fails closed (exit 2)" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
@@ -221,15 +221,15 @@ jobs:
             echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty; install gek or set GEK_SRC_DIR" >&2
             exit 1
           fi
-          # archcheck is optional: without it, architecture checks rely on
-          # dependency tests (gek reports this).
+          # archcheck is optional when unconfigured (dependency tests still run);
+          # if archcheck.yaml exists and archcheck is missing, gek fails closed (exit 2).
           if command -v archcheck >/dev/null 2>&1; then
             ln -sf "$(command -v archcheck)" "$RUNNER_TEMP/bin/archcheck"
           elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
             test -f "$ARCHCHECK_SRC_DIR/go.mod" || { echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='$ARCHCHECK_SRC_DIR'" >&2; exit 1; }
             (cd "$ARCHCHECK_SRC_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           else
-            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
+            echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; unconfigured repos rely on dependency tests, but configured archcheck.yaml fails closed (exit 2)" >&2
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 

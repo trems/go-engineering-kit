@@ -80,7 +80,7 @@ variables:
     - 'export PATH="$CI_PROJECT_DIR/bin:$PATH"'
     - 'golangci-lint version'
     - 'test -x bin/gek || { echo "missing bin/gek from prepare-tools" >&2; exit 1; }'
-    - 'test -x bin/archcheck || echo "warning: bin/archcheck not built; architecture checks rely on dependency tests" >&2'
+    - 'test -x bin/archcheck || echo "warning: bin/archcheck not built; unconfigured repos rely on dependency tests, but configured archcheck.yaml fails closed (exit 2)" >&2'
     - 'git config --global --add safe.directory "$CI_PROJECT_DIR"'
 
 # Build pinned tools once per pipeline; downstream jobs consume bin/ artifact.
@@ -121,8 +121,8 @@ prepare-tools:
         exit 1
       fi
     - |
-      # archcheck is optional: without it, architecture checks rely on
-      # dependency tests (gek reports this).
+      # archcheck is optional when unconfigured (dependency tests still run);
+      # if archcheck.yaml exists and archcheck is missing, gek fails closed (exit 2).
       if command -v archcheck >/dev/null 2>&1; then
         ln -sf "$(command -v archcheck)" bin/archcheck
       elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then

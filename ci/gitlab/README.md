@@ -27,10 +27,12 @@ and JSON/Markdown reports — no copied shell scripts and no default kit source
 checkout inside the consuming repository root.
 
 The pipeline uses a **preinstalled-binary model**: jobs expect `gek` (and
-optional `archcheck`) to be preinstalled on the runner image or on `PATH`.
-Optional out-of-tree source directories (`GEK_SRC_DIR`, `ARCHCHECK_SRC_DIR`)
-may be set to build from source outside the consumer repo root when not
-preinstalled.
+optional `archcheck` — note that configured `archcheck.yaml` without an
+`archcheck` binary fails closed with exit `2`) to be preinstalled on the
+runner image or on `PATH`. Because no v0.3.0 release binaries are published yet,
+bootstrap either by preinstalling `gek` in your runner image or by setting
+out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` to build from source outside
+the consumer repo root.
 
 Validate the pipeline with CI Lint on the target instance. Keep
 `cache:key:files` within your instance's entry limit (e.g. `go.sum` on
