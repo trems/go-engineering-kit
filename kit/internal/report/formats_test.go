@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -331,6 +332,147 @@ func TestRenderSummary(t *testing.T) {
 	}
 	if !strings.Contains(out2, "**Gate integrity:** clean") {
 		t.Errorf("clean gate status missing in:\n%s", out2)
+	}
+}
+
+func TestGatePathsRepoRelativeUnderDir(t *testing.T) {
+	// Gate findings come from gate.Collect with Repo = gitRoot, so their File
+	// is already git-root-relative; --dir must not prefix them.
+	r := NewReport("check", []string{"svc"}, nil, []Finding{
+		{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", File: "x.go",
+			Line: 2, Message: "m"},
+	})
+	r.Context = &ReportContext{GitRoot: "/repo", Dir: "/repo/svc"}
+	r.GateChecked = true
+	r.GateFindings = []GateFinding{
+		{Tag: "config-drift", File: ".golangci.yml", Line: 1, High: true, Text: "config changed"},
+		{Tag: "agents-edit", File: "svc/AGENTS.md"},
+	}
+
+	data, err := RenderGitLabCodeQuality(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issues []struct {
+		CheckName string `json:"check_name"`
+		Location  struct {
+			Path string `json:"path"`
+		} `json:"location"`
+	}
+	if err := json.Unmarshal(data, &issues); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, is := range issues {
+		paths[is.CheckName] = is.Location.Path
+	}
+	if paths["gate-integrity/config-drift"] != ".golangci.yml" {
+		t.Errorf("root gate file path = %q, want .golangci.yml", paths["gate-integrity/config-drift"])
+	}
+	if paths["gate-integrity/agents-edit"] != "svc/AGENTS.md" {
+		t.Errorf("gate file path = %q, want svc/AGENTS.md (no double prefix)", paths["gate-integrity/agents-edit"])
+	}
+	if paths["golangci-lint/errcheck"] != "svc/x.go" {
+		t.Errorf("regular finding must stay --dir prefixed, got %q", paths["golangci-lint/errcheck"])
+	}
+
+	sdata, err := RenderSARIF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				RuleID    string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(sdata, &log); err != nil {
+		t.Fatal(err)
+	}
+	uris := map[string]string{}
+	for _, res := range log.Runs[0].Results {
+		if len(res.Locations) > 0 {
+			uris[res.RuleID] = res.Locations[0].PhysicalLocation.ArtifactLocation.URI
+		}
+	}
+	if uris["gate-integrity/config-drift"] != ".golangci.yml" {
+		t.Errorf("SARIF gate uri = %q, want .golangci.yml", uris["gate-integrity/config-drift"])
+	}
+	if uris["gate-integrity/agents-edit"] != "svc/AGENTS.md" {
+		t.Errorf("SARIF gate uri = %q, want svc/AGENTS.md", uris["gate-integrity/agents-edit"])
+	}
+}
+
+func TestFingerprintOrderIndependence(t *testing.T) {
+	// 3 duplicates of one group (unsorted lines) plus two other findings;
+	// every input permutation must yield the same per-identity fingerprints.
+	mk := func() []Finding {
+		return []Finding{
+			{Tool: "t", Rule: "r1", File: "a.go", Line: 30, Message: "dup"},
+			{Tool: "t", Rule: "r1", File: "a.go", Line: 10, Message: "dup"},
+			{Tool: "t", Rule: "r1", File: "a.go", Line: 20, Message: "dup"},
+			{Tool: "t", Rule: "r2", File: "b.go", Line: 5, Message: "other"},
+			{Tool: "u", Rule: "r1", File: "a.go", Line: 1, Message: "dup"},
+		}
+	}
+	identity := func(f FingerprintedFinding) string {
+		return f.Tool + "\x00" + f.Rule + "\x00" + f.File + "\x00" + f.Message + "\x00" +
+			strconv.Itoa(f.Line) + "\x00" + strconv.Itoa(f.Column)
+	}
+	base := map[string]string{}
+	for _, fp := range AssignFingerprints(mk()) {
+		base[identity(fp)] = fp.Fingerprint
+	}
+	if len(base) != 5 {
+		t.Fatalf("expected 5 distinct identities, got %d", len(base))
+	}
+	if base["t\x00r1\x00a.go\x00dup\x0010\x000"] == base["t\x00r1\x00a.go\x00dup\x0020\x000"] {
+		t.Fatal("duplicate group members must have distinct fingerprints")
+	}
+	perms := [][]int{
+		{0, 1, 2, 3, 4},
+		{4, 3, 2, 1, 0},
+		{2, 4, 0, 1, 3},
+		{1, 3, 0, 4, 2},
+	}
+	all := mk()
+	for pi, perm := range perms {
+		shifted := make([]Finding, len(perm))
+		for i, id := range perm {
+			shifted[i] = all[id]
+		}
+		got := map[string]string{}
+		for _, fp := range AssignFingerprints(shifted) {
+			got[identity(fp)] = fp.Fingerprint
+		}
+		if len(got) != len(base) {
+			t.Fatalf("perm %d: identity count mismatch", pi)
+		}
+		for id, fp := range base {
+			if got[id] != fp {
+				t.Fatalf("perm %d: fingerprint for %q changed with input order (%q != %q)", pi, id, got[id], fp)
+			}
+		}
+		// Sorted output order must follow (tool, rule, path, msg, line, col).
+		assigned := AssignFingerprints(shifted)
+		for i := 1; i < len(assigned); i++ {
+			a, b := assigned[i-1], assigned[i]
+			if a.Tool > b.Tool ||
+				(a.Tool == b.Tool && a.Rule > b.Rule) ||
+				(a.Tool == b.Tool && a.Rule == b.Rule && a.File > b.File) ||
+				(a.Tool == b.Tool && a.Rule == b.Rule && a.File == b.File && a.Message > b.Message) ||
+				(a.Tool == b.Tool && a.Rule == b.Rule && a.File == b.File && a.Message == b.Message && a.Line > b.Line) {
+				t.Fatalf("perm %d: output not sorted at %d: %+v %+v", pi, i, a, b)
+			}
+		}
 	}
 }
 

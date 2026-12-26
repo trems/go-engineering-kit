@@ -154,54 +154,93 @@ func Fingerprint(f Finding, dupIndex int) string {
 	return hashFingerprint(newFpKey(f), dupIndex)
 }
 
-// AssignFingerprints returns the findings with fingerprints assigned. The
-// input slice is never mutated: a sorted copy orders duplicates
-// deterministically by (tool, rule, path, normalized message, line, column)
-// before assigning dupIndex per identical (tool, rule, path, message) group.
-func AssignFingerprints(findings []Finding) []FingerprintedFinding {
-	sorted := make([]Finding, len(findings))
-	copy(sorted, findings)
-	keys := make([]fpKey, len(sorted))
-	for i, f := range sorted {
-		keys[i] = newFpKey(f)
-	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.tool != b.tool {
-			return a.tool < b.tool
-		}
-		if a.rule != b.rule {
-			return a.rule < b.rule
-		}
-		if a.path != b.path {
-			return a.path < b.path
-		}
-		if a.msg != b.msg {
-			return a.msg < b.msg
-		}
-		if a.line != b.line {
-			return a.line < b.line
-		}
-		return a.col < b.col
-	})
-	fps := fingerprintSeq(sorted)
-	out := make([]FingerprintedFinding, len(sorted))
-	for i, f := range sorted {
-		out[i] = FingerprintedFinding{Finding: f, Fingerprint: fps[i]}
+// keyedFinding pairs a finding with its fingerprint key so both move
+// together when sorted.
+type keyedFinding struct {
+	Finding
+	key fpKey
+}
+
+func keyedFindings(findings []Finding) []keyedFinding {
+	out := make([]keyedFinding, len(findings))
+	for i, f := range findings {
+		out[i] = keyedFinding{Finding: f, key: newFpKey(f)}
 	}
 	return out
 }
 
-// fingerprintSeq assigns dupIndex per identical (tool, rule, path, message)
-// group in the given order.
-func fingerprintSeq(findings []Finding) []string {
-	seen := map[fpKey]int{}
-	out := make([]string, len(findings))
-	for i, f := range findings {
-		k := newFpKey(f)
-		group := fpKey{tool: k.tool, rule: k.rule, path: k.path, msg: k.msg}
-		out[i] = hashFingerprint(k, seen[group])
-		seen[group]++
+// fpLess orders findings by (tool, rule, path, normalized message, line,
+// column) so duplicate groups are deterministic regardless of input order.
+func fpLess(a, b keyedFinding) bool {
+	if a.key.tool != b.key.tool {
+		return a.key.tool < b.key.tool
+	}
+	if a.key.rule != b.key.rule {
+		return a.key.rule < b.key.rule
+	}
+	if a.key.path != b.key.path {
+		return a.key.path < b.key.path
+	}
+	if a.key.msg != b.key.msg {
+		return a.key.msg < b.key.msg
+	}
+	if a.key.line != b.key.line {
+		return a.key.line < b.key.line
+	}
+	return a.key.col < b.key.col
+}
+
+// fpGroup identifies the duplicate group: identical (tool, rule, path,
+// message) findings share one dupIndex sequence.
+func fpGroup(k fpKey) fpKey {
+	return fpKey{tool: k.tool, rule: k.rule, path: k.path, msg: k.msg}
+}
+
+// AssignFingerprints returns the findings with fingerprints assigned. The
+// input slice is never mutated: a sorted copy (keys travel with their
+// findings) orders duplicates deterministically before assigning dupIndex
+// per identical (tool, rule, path, message) group.
+func AssignFingerprints(findings []Finding) []FingerprintedFinding {
+	recs := keyedFindings(findings)
+	sort.SliceStable(recs, func(i, j int) bool { return fpLess(recs[i], recs[j]) })
+	out := make([]FingerprintedFinding, len(recs))
+	var prev fpKey
+	dup := 0
+	for i, rec := range recs {
+		group := fpGroup(rec.key)
+		if i > 0 && group == prev {
+			dup++
+		} else {
+			dup = 0
+		}
+		prev = group
+		out[i] = FingerprintedFinding{Finding: rec.Finding, Fingerprint: hashFingerprint(rec.key, dup)}
+	}
+	return out
+}
+
+// fingerprintsInPlace computes dupIndexes as if the findings were sorted by
+// fpLess, returning fingerprints in the original input order. Renderers use
+// this so fingerprints do not depend on report ordering.
+func fingerprintsInPlace(findings []Finding) []string {
+	recs := keyedFindings(findings)
+	order := make([]int, len(recs))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return fpLess(recs[order[a]], recs[order[b]]) })
+	out := make([]string, len(recs))
+	var prev fpKey
+	dup := 0
+	for pos, id := range order {
+		group := fpGroup(recs[id].key)
+		if pos > 0 && group == prev {
+			dup++
+		} else {
+			dup = 0
+		}
+		prev = group
+		out[id] = hashFingerprint(recs[id].key, dup)
 	}
 	return out
 }
@@ -214,6 +253,16 @@ func gateFindingsAsFindings(r *Report) []Finding {
 		fs[i] = Finding{Tool: "gate-integrity", Rule: g.Tag, File: g.File, Message: g.Text, Line: g.Line}
 	}
 	return fs
+}
+
+// findingPath resolves a finding to its rendered repo-relative path. Gate
+// findings are already git-root-relative (gate.Collect scans from the repo
+// root), so they skip the --dir prefix.
+func findingPath(r *Report, f Finding) string {
+	if f.Tool == "gate-integrity" {
+		return CleanRelativePath(f.File, "")
+	}
+	return renderPath(r, f.File, f.Module)
 }
 
 func gitlabSeverity(sev string) string {
@@ -250,10 +299,10 @@ type gitlabIssue struct {
 // location would mislead users.
 func RenderGitLabCodeQuality(r *Report) ([]byte, error) {
 	all := append(append([]Finding{}, r.Findings...), gateFindingsAsFindings(r)...)
-	fps := fingerprintSeq(all)
+	fps := fingerprintsInPlace(all)
 	issues := make([]gitlabIssue, 0, len(all))
 	for i, f := range all {
-		p := renderPath(r, f.File, f.Module)
+		p := findingPath(r, f)
 		if p == "" {
 			continue
 		}
@@ -364,7 +413,7 @@ type sarifLog struct {
 // locations; findings with a path but no line omit the region.
 func RenderSARIF(r *Report) ([]byte, error) {
 	all := append(append([]Finding{}, r.Findings...), gateFindingsAsFindings(r)...)
-	fps := fingerprintSeq(all)
+	fps := fingerprintsInPlace(all)
 
 	results := make([]sarifResult, 0, len(all))
 	levels := map[string]string{} // rule id -> most severe level seen
@@ -382,7 +431,7 @@ func RenderSARIF(r *Report) ([]byte, error) {
 				res.Level = "warning"
 			}
 		}
-		if p := renderPath(r, f.File, f.Module); p != "" {
+		if p := findingPath(r, f); p != "" {
 			loc := sarifLocation{
 				PhysicalLocation: sarifPhysicalLocation{
 					ArtifactLocation: sarifArtifact{URI: uriEscapePath(p)},
