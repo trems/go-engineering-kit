@@ -97,8 +97,10 @@ func (p *prepared) reportContext() *report.ReportContext {
 
 func reportVersions() map[string]string {
 	return map[string]string{
-		"gek": version.Version,
-		"go":  runtime.Version(),
+		"gek":         version.Version,
+		"gek_commit":  version.Commit,
+		"go":          runtime.Version(),
+		"go_platform": runtime.GOOS + "/" + runtime.GOARCH,
 	}
 }
 

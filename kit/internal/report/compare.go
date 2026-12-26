@@ -362,7 +362,7 @@ func versionReasons(b, c *Report, bMeta, cMeta ComparableMeta) []string {
 	var out []string
 	out = append(out, oneVersionReasons("baseline", b, bMeta)...)
 	out = append(out, oneVersionReasons("current", c, cMeta)...)
-	for _, key := range []string{"gek", "go", "golangci-lint", "archcheck"} {
+	for _, key := range []string{"gek", "gek_commit", "go", "go_platform", "golangci-lint", "archcheck"} {
 		bv, bok := b.Versions[key]
 		cv, cok := c.Versions[key]
 		if bok && cok && bv != cv {
@@ -376,7 +376,10 @@ func oneVersionReasons(side string, r *Report, meta ComparableMeta) []string {
 	if len(r.Versions) == 0 {
 		return []string{side + " versions missing"}
 	}
-	required := []string{"gek", "go", "golangci-lint"}
+	// gek_commit ("unknown" for unstamped source builds) and go_platform pin
+	// the exact binary and OS/arch; both must be present and exactly equal
+	// (missing/empty fails closed, "unknown"=="unknown" stays comparable).
+	required := []string{"gek", "gek_commit", "go", "go_platform", "golangci-lint"}
 	if needsArchcheckVersion(r, meta) {
 		required = append(required, "archcheck")
 	}

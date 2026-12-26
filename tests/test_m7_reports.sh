@@ -203,7 +203,7 @@ elif mode == "evidence":
     vers = d.get("versions")
     if not isinstance(vers, dict):
         die("versions must be an object")
-    for key in ("gek", "go", "golangci-lint"):
+    for key in ("gek", "gek_commit", "go", "go_platform", "golangci-lint"):
         if not isinstance(vers.get(key), str) or not vers[key].strip():
             die(f"versions={vers!r} missing non-empty {key!r}")
     if want_count is not None:
@@ -596,6 +596,41 @@ assert_rc "compare missing golangci-lint version exit" 0 "$CMP_NOVER_RC"
 pycheck "tampered complete=false: comparable=false, empty arrays, complete reason" unavailable "$WORK/cmp-nocomplete.json" "complete"
 pycheck "tampered missing policy_digest: comparable=false, empty arrays, policy reason" unavailable "$WORK/cmp-nopolicy.json" "policy_digest missing"
 pycheck "tampered missing golangci-lint version: comparable=false, empty arrays, version reason" unavailable "$WORK/cmp-nover.json" "golangci-lint"
+
+# 5b. gek_commit / go_platform comparability evidence (P1-2): missing values
+# fail closed, and tampered/mismatched values are never comparable.
+python3 - "$WORK/r1.json" "$WORK/r2.json" <<'PY'
+import json
+import sys
+
+r1 = json.load(open(sys.argv[1]))
+r2 = json.load(open(sys.argv[2]))
+
+variants = {
+    "nocommit": (r1, {"pop": "gek_commit"}),
+    "noplatform": (r1, {"pop": "go_platform"}),
+    "badcommit": (r2, {"set": ("gek_commit", "tampered-commit")}),
+    "badplatform": (r2, {"set": ("go_platform", "tampered/platform")}),
+}
+for suffix, (src, op) in variants.items():
+    doc = json.loads(json.dumps(src))
+    if "pop" in op:
+        doc["versions"].pop(op["pop"], None)
+    else:
+        k, v = op["set"]
+        doc["versions"][k] = v
+    json.dump(doc, open(f"{sys.argv[1]}.{suffix}", "w"), indent=2)
+PY
+for v in nocommit badcommit; do
+	"$GEK" compare --baseline "$WORK/r1.json.$v" --current "$WORK/r2.json" --format json >"$WORK/cmp-$v.json" 2>"$WORK/cmp-$v.err"
+	assert_rc "compare $v exit" 0 "$?"
+	pycheck "tampered $v: comparable=false with gek_commit reason" unavailable "$WORK/cmp-$v.json" "gek_commit"
+done
+for v in noplatform badplatform; do
+	"$GEK" compare --baseline "$WORK/r1.json.$v" --current "$WORK/r2.json" --format json >"$WORK/cmp-$v.json" 2>"$WORK/cmp-$v.err"
+	assert_rc "compare $v exit" 0 "$?"
+	pycheck "tampered $v: comparable=false with go_platform reason" unavailable "$WORK/cmp-$v.json" "go_platform"
+done
 
 # 6. --format summary on an unavailable comparison prints unavailable, no fabricated counts.
 "$GEK" compare --baseline "$WORK/r1.json" --current "$WORK/cur-tags.json" --format summary >"$WORK/cmp-summary.md" 2>"$WORK/cmp-summary.err"

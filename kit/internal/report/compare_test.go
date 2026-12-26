@@ -35,7 +35,13 @@ func baseComparableReport() *ComparableReport {
 	rep := NewReport("audit", []string{"."}, []string{}, []Finding{})
 	rep.ModulePlan = ModulePlan{Discovered: []string{"."}, Selected: []string{"."}, Checked: []string{"."}}
 	rep.Context = &ReportContext{Profile: "standard", MultiModule: "on"}
-	rep.Versions = map[string]string{"gek": "0.5.0", "go": "go1.27.4", "golangci-lint": "2.16.0"}
+	rep.Versions = map[string]string{
+		"gek":           "0.5.0",
+		"gek_commit":    "abc1234",
+		"go":            "go1.27.4",
+		"go_platform":   "linux/amd64",
+		"golangci-lint": "2.16.0",
+	}
 	rep.ToolStats = map[string]ToolStat{"golangci-lint": {Ran: true}}
 	meta := ComparableMeta{
 		Complete:      true,
@@ -71,6 +77,23 @@ func TestCheckComparableMatch(t *testing.T) {
 	}
 	if len(reasons) != 0 {
 		t.Fatalf("expected no reasons, got %v", reasons)
+	}
+}
+
+// Identical gek_commit and go_platform on both sides stay comparable, including
+// two unstamped source builds that both report "unknown".
+func TestCompareIdenticalCommitAndPlatformComparable(t *testing.T) {
+	for _, commit := range []string{"abc1234", "unknown"} {
+		b := comparableReportWith()
+		c := comparableReportWith()
+		b.Report.Versions["gek_commit"] = commit
+		c.Report.Versions["gek_commit"] = commit
+		b.Report.Versions["go_platform"] = "darwin/arm64"
+		c.Report.Versions["go_platform"] = "darwin/arm64"
+		ok, reasons := CheckComparableReports(b, c)
+		if !ok {
+			t.Fatalf("identical gek_commit %q + go_platform must stay comparable: %v", commit, reasons)
+		}
 	}
 }
 
@@ -396,6 +419,34 @@ func TestCompareNonComparableReasons(t *testing.T) {
 			want:   `versions["gek"] mismatch`,
 		},
 		{
+			name:   "different gek_commit",
+			mutate: func(_, c *ComparableReport) { c.Report.Versions["gek_commit"] = "def456" },
+			want:   `versions["gek_commit"] mismatch`,
+		},
+		{
+			name: "unknown gek_commit vs stamped gek_commit",
+			mutate: func(b, c *ComparableReport) {
+				b.Report.Versions["gek_commit"] = "unknown"
+				c.Report.Versions["gek_commit"] = "abc1234"
+			},
+			want: `versions["gek_commit"] mismatch`,
+		},
+		{
+			name:   "missing gek_commit",
+			mutate: func(b, _ *ComparableReport) { delete(b.Report.Versions, "gek_commit") },
+			want:   `baseline versions missing "gek_commit"`,
+		},
+		{
+			name:   "different go_platform",
+			mutate: func(_, c *ComparableReport) { c.Report.Versions["go_platform"] = "darwin/arm64" },
+			want:   `versions["go_platform"] mismatch`,
+		},
+		{
+			name:   "missing go_platform",
+			mutate: func(_, c *ComparableReport) { delete(c.Report.Versions, "go_platform") },
+			want:   `current versions missing "go_platform"`,
+		},
+		{
 			name:   "different go version",
 			mutate: func(_, c *ComparableReport) { c.Report.Versions["go"] = "go1.28.0" },
 			want:   `versions["go"] mismatch`,
@@ -715,7 +766,7 @@ func validComparableReportJSON() string {
   "tags": [],
   "module_plan": {"discovered": ["."], "selected": ["."], "checked": ["."]},
   "context": {"profile": "standard", "multi_module": "on"},
-  "versions": {"gek": "0.5.0", "go": "go1.27.4", "golangci-lint": "2.16.0"},
+  "versions": {"gek": "0.5.0", "gek_commit": "abc1234", "go": "go1.27.4", "go_platform": "linux/amd64", "golangci-lint": "2.16.0"},
   "tool_stats": {"golangci-lint": {"findings": 1, "exit_code": 1, "ran": true}},
   "complete": true,
   "config_digests": {"golangci-lint": %q},

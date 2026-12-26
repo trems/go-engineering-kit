@@ -123,8 +123,14 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 		if rep.Versions["gek"] != version.Version {
 			t.Fatalf("versions[gek]=%q want=%q", rep.Versions["gek"], version.Version)
 		}
+		if rep.Versions["gek_commit"] != version.Commit {
+			t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
+		}
 		if rep.Versions["go"] != runtime.Version() {
 			t.Fatalf("versions[go]=%q want=%q", rep.Versions["go"], runtime.Version())
+		}
+		if want := runtime.GOOS + "/" + runtime.GOARCH; rep.Versions["go_platform"] != want {
+			t.Fatalf("versions[go_platform]=%q want=%q", rep.Versions["go_platform"], want)
 		}
 		if got := rep.Versions["golangci-lint"]; got != "golangci-lint has version 2.16.0 built with go1.27.4" {
 			t.Fatalf("versions[golangci-lint]=%q", got)
@@ -348,6 +354,12 @@ func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
 	}
 	if rep.Versions["gek"] != version.Version || rep.Versions["go"] != runtime.Version() {
 		t.Fatalf("unexpected static versions: %v", rep.Versions)
+	}
+	if rep.Versions["gek_commit"] != version.Commit {
+		t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
+	}
+	if want := runtime.GOOS + "/" + runtime.GOARCH; rep.Versions["go_platform"] != want {
+		t.Fatalf("versions[go_platform]=%q want=%q", rep.Versions["go_platform"], want)
 	}
 
 	// Blocking finding still exits 1 when probes fail.
