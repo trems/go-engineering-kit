@@ -73,12 +73,17 @@ With `--apply`, `gek init` writes `.golangci.yml`, `Makefile.kit`, and
 `AGENTS.md` from embedded assets (only `strict` adds `archcheck.yaml`). It
 never writes shell scripts or placeholder Go code, and it never overwrites
 existing files (conflicts are staged as `*.kit-new`). For optional starter
-files, print them verbatim from the binary:
+files, print them verbatim from the consuming project root under `set -C`
+(noclobber) so existing customized files are never overwritten:
 
 ```sh
 gek template --list
-gek template project-specific-rules.md > docs/project-specific-rules.md
-gek template arch_dep_test.go.tmpl > arch_dep_test.go
+(
+  set -C
+  mkdir -p docs
+  gek template project-specific-rules.md > docs/project-specific-rules.md
+  gek template arch_dep_test.go.tmpl > arch_dep_test.go
+)
 ```
 
 Update the module path and layer table in `arch_dep_test.go`, add
