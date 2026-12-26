@@ -313,7 +313,11 @@ func (s *devSession) stepVet(m modules.Module) {
 
 func (s *devSession) stepTest(m modules.Module, race bool) {
 	findings, st, err := s.p.runGoTest(m, race)
-	s.mergeStat("go-test", st)
+	tool := "go-test"
+	if race {
+		tool = "go-test-race"
+	}
+	s.mergeStat(tool, st)
 	s.findings = append(s.findings, findings...)
 	s.addFatal(err)
 }

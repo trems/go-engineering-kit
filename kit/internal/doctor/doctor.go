@@ -191,12 +191,13 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, error) {
 	}
 	diagnoseTools(ctx, opts, env, dir, archcheckRequired, rep, &problems)
 	rep.Tags, rep.TagSource = runner.ResolveTagsSource(opts.Tags, env)
-	// CGO is not a problem: check/diff work with CGO_ENABLED=0, only
-	// verify/test-race need CGO and a C compiler — surface it as a note.
+	// CGO is not a problem: requirements depend on platform and packages
+	// (e.g. Go 1.27+ darwin/arm64 supports -race with CGO_ENABLED=0, whereas
+	// Linux requires CGO_ENABLED=1; packages importing "C" always need CGO).
 	switch envLookup(env, "CGO_ENABLED") {
 	case "0":
 		rep.CgoEnabled = "0"
-		rep.RaceNote = "CGO_ENABLED=0 — 'gek verify'/'test-race' need CGO_ENABLED=1 and a C compiler; 'gek check'/'diff' work regardless"
+		rep.RaceNote = "CGO_ENABLED=0 — 'gek verify'/'test-race' may require CGO_ENABLED=1 and a C compiler depending on platform and packages (e.g. Linux); 'gek check'/'diff' also depend on package CGO needs"
 	case "1":
 		rep.CgoEnabled = "1"
 	}
@@ -378,10 +379,22 @@ func render(format string, rep Report) (string, error) {
 	}
 }
 
+func profileLabel(rep Report) string {
+	for _, m := range rep.Modules {
+		if m.GolangciSource == "embedded" || m.GolangciSource == "kit-root" {
+			return "profile"
+		}
+	}
+	if len(rep.Modules) > 0 {
+		return "fallback profile"
+	}
+	return "profile"
+}
+
 func renderText(rep Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "gek doctor — %s\n", rep.Dir)
-	fmt.Fprintf(&b, "profile: %s  multi-module: %s  tags: %s", rep.Profile, rep.MultiModule, rep.TagSource)
+	fmt.Fprintf(&b, "%s: %s  multi-module: %s  tags: %s", profileLabel(rep), rep.Profile, rep.MultiModule, rep.TagSource)
 	if len(rep.Tags) > 0 {
 		fmt.Fprintf(&b, " (%s)", strings.Join(rep.Tags, ","))
 	}
@@ -434,7 +447,7 @@ func renderText(rep Report) string {
 func renderMarkdown(rep Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# gek doctor — `%s`\n\n", rep.Dir)
-	fmt.Fprintf(&b, "- profile: `%s`\n- multi-module: `%s`\n- tags: `%s`", rep.Profile, rep.MultiModule, rep.TagSource)
+	fmt.Fprintf(&b, "- %s: `%s`\n- multi-module: `%s`\n- tags: `%s`", profileLabel(rep), rep.Profile, rep.MultiModule, rep.TagSource)
 	if len(rep.Tags) > 0 {
 		fmt.Fprintf(&b, " (`%s`)", strings.Join(rep.Tags, ","))
 	}
