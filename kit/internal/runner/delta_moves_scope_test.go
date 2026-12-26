@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"go-engineering-kit/kit/internal/diff"
+	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/modules"
 )
 

@@ -422,31 +422,12 @@ func (p *prepared) resolveArchcheckConfig(m modules.Module) string {
 }
 
 func (p *prepared) resolveArchcheckBin() (string, error) {
-	if p.opts.ArchcheckBin != "" {
-		return p.opts.ArchcheckBin, nil
+	env := p.env
+	if env == nil {
+		env = os.Environ()
 	}
-	if p.kitRoot != "" {
-		candidate := filepath.Join(p.kitRoot, "bin", "archcheck")
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
-	}
-	// A sibling archcheck next to the trusted gek binary wins over PATH;
-	// cwd/bin/archcheck is deliberately never consulted (no implicit CWD
-	// discovery).
-	if exe, err := os.Executable(); err == nil {
-		if resolved := diff.EvalSymlinks(exe); resolved != "" {
-			exe = resolved
-		}
-		candidate := filepath.Join(filepath.Dir(exe), "archcheck")
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
-	}
-	if bin, err := exec.LookPath("archcheck"); err == nil {
-		return bin, nil
-	}
-	return "", errors.New("archcheck configured but no archcheck binary found; run 'make build-archcheck' or pass --archcheck-bin")
+	bin, _, err := FindArchcheckBinEnv(p.opts.ArchcheckBin, p.kitRoot, env)
+	return bin, err
 }
 
 func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {

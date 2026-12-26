@@ -108,8 +108,11 @@ func ResolveTagsSource(flagValue string, env []string) ([]string, string) {
 		}
 		return nil, "none"
 	}
-	if tags := ParseTags(envValue(env, "KIT_GO_TAGS")); len(tags) > 0 {
-		return tags, "KIT_GO_TAGS"
+	if strings.TrimSpace(envValue(env, "KIT_GO_TAGS")) != "" {
+		if tags := ParseTags(envValue(env, "KIT_GO_TAGS")); len(tags) > 0 {
+			return tags, "KIT_GO_TAGS"
+		}
+		return nil, "none"
 	}
 	if tags := ParseTags(extractGOFLAGSTags(envValue(env, "GOFLAGS"))); len(tags) > 0 {
 		return tags, "GOFLAGS"

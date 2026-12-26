@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 
+	"go-engineering-kit/kit/internal/adopt"
+	"go-engineering-kit/kit/internal/doctor"
 	"go-engineering-kit/kit/internal/gate"
 	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/runner"
@@ -28,6 +30,9 @@ Usage:
   gek <subcommand> [flags]
 
 Subcommands:
+  init                preview or apply embedded configs (non-destructive)
+  doctor              diagnose configs, tools, modules, tags and coverage
+  template            print an embedded template or profile config to stdout
   diff                lint/archcheck on changed lines + gate-integrity check
   check               gofmt, go vet, golangci-lint, go test across modules
   verify              full gate: check + architecture checks + race tests
@@ -62,6 +67,12 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, topHelp)
 		return 0
+	case "init":
+		code = runInit(ctx, args[1:], stdout, stderr)
+	case "doctor":
+		code = runDoctor(ctx, args[1:], stdout, stderr)
+	case "template":
+		code = runTemplate(args[1:], stdout, stderr)
 	case "diff":
 		code = runDiff(ctx, args[1:], stdout, stderr)
 	case "check":
@@ -350,4 +361,37 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 		return emit("", 2, err, stdout, stderr)
 	}
 	return emit(out, 0, nil, stdout, stderr)
+}
+
+func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("init", stderr, "init --profile <minimal|standard|strict> [--target <dir>] [--apply] [--format text|json]")
+	var opts adopt.Options
+	fs.StringVar(&opts.Target, "target", ".", "target repository directory (default \".\")")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (required)")
+	fs.BoolVar(&opts.Apply, "apply", false, "write non-conflicting files (default is dry-run)")
+	fs.StringVar(&opts.Format, "format", "text", "text | json")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	out, code, err := adopt.Run(ctx, opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("doctor", stderr, "doctor [flags]")
+	var opts doctor.Options
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
+	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "explicit go-engineering-kit root")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	out, code, err := doctor.Run(ctx, opts)
+	return emit(out, code, err, stdout, stderr)
 }
