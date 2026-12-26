@@ -94,7 +94,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *verifyFlag {
-		if err := verifySums(outDir, sums); err != nil {
+		if err := verifySums(outDir, len(sums)); err != nil {
 			fmt.Fprintf(stderr, "release: %v\n", err)
 			return 2
 		}
@@ -153,21 +153,36 @@ func validateSafeValue(kind, value string) error {
 	return nil
 }
 
-// resolveOutDir validates and resolves the output directory. It refuses
-// empty/current/root paths and symlinked final components, then returns the
-// fully resolved real directory. The directory is never deleted or emptied:
-// only the exact release archive names and SHA256SUMS are written.
+// resolveOutDir validates and resolves the output directory. It normalizes
+// first, then refuses empty paths, any raw ".." element, the filesystem
+// root, the current directory, and its parent, plus symlinked or
+// non-directory final components. Note: OS-level ancestor symlinks (e.g.
+// macOS /var -> /private/var, /tmp -> /private/tmp) are NOT rejected — they
+// are resolved via EvalSymlinks so all writes land in one real directory.
+// The directory is never deleted or emptied: only the exact release archive
+// names and SHA256SUMS are written.
 func resolveOutDir(out string) (string, error) {
-	switch out {
-	case "", ".", "..":
-		return "", fmt.Errorf("invalid --out %q: need a dedicated directory (refusing to write into the current directory)", out)
+	if out == "" {
+		return "", errors.New("invalid --out \"\": need a dedicated directory")
 	}
-	abs, err := filepath.Abs(out)
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("get working directory: %w", err)
+	}
+	for _, el := range strings.Split(filepath.ToSlash(out), "/") {
+		if el == ".." {
+			return "", fmt.Errorf("invalid --out %q: '..' traversal is not allowed", out)
+		}
+	}
+	abs, err := filepath.Abs(out) // Abs also cleans
 	if err != nil {
 		return "", fmt.Errorf("resolve --out: %w", err)
 	}
 	if abs == string(filepath.Separator) {
 		return "", fmt.Errorf("invalid --out %q: refusing to write to the filesystem root", out)
+	}
+	if abs == cwd || abs == filepath.Dir(cwd) {
+		return "", fmt.Errorf("invalid --out %q: need a dedicated directory (refusing to write into %s)", out, abs)
 	}
 	if info, err := os.Lstat(abs); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -256,21 +271,23 @@ func buildEnv(goos, goarch string) []string {
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "GOOS", "GOARCH", "CGO_ENABLED", "GOWORK", "GOFLAGS":
+		case "GOOS", "GOARCH", "CGO_ENABLED", "GOWORK", "GOFLAGS",
+			// Architecture/experiment and toolchain selectors change codegen
+			// or trigger network downloads; strip them and pin local.
+			"GOAMD64", "GOARM64", "GOARM", "GOEXPERIMENT", "GOTOOLCHAIN":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=off")
+	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=off", "GOTOOLCHAIN=local")
 }
 
 func ldflagsKit(ver, commit, date string) string {
 	return fmt.Sprintf("-s -w -buildid= "+
 		"-X go-engineering-kit/kit/internal/version.Version=%s "+
 		"-X go-engineering-kit/kit/internal/version.Commit=%s "+
-		"-X go-engineering-kit/kit/internal/version.Date=%s "+
-		"-X go-engineering-kit/kit/internal/version.SupportedArchcheck=%s",
-		ver, commit, date, ver)
+		"-X go-engineering-kit/kit/internal/version.Date=%s",
+		ver, commit, date)
 }
 
 func ldflagsArchcheck(ver, commit, date string) string {
@@ -405,15 +422,30 @@ func writeSums(outDir string, sums map[string]string) error {
 	return writeFileAtomic(filepath.Join(outDir, "SHA256SUMS"), []byte(b.String()), 0o644)
 }
 
-func verifySums(outDir string, sums map[string]string) error {
-	for _, name := range sortedKeys(sums) {
-		data, err := os.ReadFile(filepath.Join(outDir, name))
+// verifySums re-reads the on-disk SHA256SUMS (not the in-memory map) and
+// verifies every listed archive against it, so tampering with either the
+// archives or the checksum file itself is detected.
+func verifySums(outDir string, wantCount int) error {
+	data, err := os.ReadFile(filepath.Join(outDir, "SHA256SUMS"))
+	if err != nil {
+		return fmt.Errorf("read SHA256SUMS: %w", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) != wantCount {
+		return fmt.Errorf("SHA256SUMS has %d entries, want %d (file truncated or modified?)", len(lines), wantCount)
+	}
+	for _, line := range lines {
+		want, name, ok := strings.Cut(line, "  ")
+		if !ok || want == "" || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("malformed SHA256SUMS line %q", line)
+		}
+		archive, err := os.ReadFile(filepath.Join(outDir, name))
 		if err != nil {
 			return fmt.Errorf("verify %s: %w", name, err)
 		}
-		got := sha256.Sum256(data)
-		if hex.EncodeToString(got[:]) != sums[name] {
-			return fmt.Errorf("checksum mismatch for %s (archive modified after SHA256SUMS was written?)", name)
+		got := sha256.Sum256(archive)
+		if hex.EncodeToString(got[:]) != want {
+			return fmt.Errorf("checksum mismatch for %s (archive or SHA256SUMS modified after writing?)", name)
 		}
 	}
 	return nil

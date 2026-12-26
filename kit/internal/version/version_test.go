@@ -17,7 +17,7 @@ func TestRenderText(t *testing.T) {
 		"commit " + Commit,
 		"supported: go " + SupportedGo,
 		"golangci-lint " + SupportedGolangciLint,
-		"archcheck " + SupportedArchcheck,
+		"archcheck " + Version,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text output missing %q:\n%s", want, out)
@@ -80,7 +80,7 @@ func TestCurrentPopulated(t *testing.T) {
 	}
 	if info.Supported.Go != SupportedGo ||
 		info.Supported.GolangciLint != SupportedGolangciLint ||
-		info.Supported.Archcheck != SupportedArchcheck {
+		info.Supported.Archcheck != Version {
 		t.Errorf("supported matrix mismatch: %+v", info.Supported)
 	}
 }

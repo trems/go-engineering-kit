@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,7 +170,7 @@ func TestSumsFormatAndVerify(t *testing.T) {
 		t.Fatalf("SHA256SUMS =\n%s\nwant:\n%s", data, want)
 	}
 
-	if err := verifySums(outDir, sums); err != nil {
+	if err := verifySums(outDir, len(sums)); err != nil {
 		t.Fatalf("verifySums on untouched archives: %v", err)
 	}
 
@@ -178,8 +179,28 @@ func TestSumsFormatAndVerify(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("tampered"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("verifySums on tampered archive = %v, want checksum mismatch error", err)
+	}
+
+	// Tamper with SHA256SUMS itself: re-reading the file must catch it.
+	if err := writeSums(outDir, sums); err != nil {
+		t.Fatal(err)
+	}
+	sumsPath := filepath.Join(outDir, "SHA256SUMS")
+	forged := strings.Replace(string(readArchive(t, sumsPath)), hexOf(t, darwin), hexOf(t, "forged"), 1)
+	if err := os.WriteFile(sumsPath, []byte(forged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("verifySums on forged SHA256SUMS = %v, want checksum mismatch error", err)
+	}
+	// Truncated SHA256SUMS must also fail.
+	if err := os.WriteFile(sumsPath, []byte("deadbeef  "+darwin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "want 2") {
+		t.Fatalf("verifySums on truncated SHA256SUMS = %v, want entry-count error", err)
 	}
 }
 
@@ -191,7 +212,7 @@ func hexOf(t *testing.T, s string) string {
 
 func TestResolveOutDir(t *testing.T) {
 	t.Run("rejects empty and current dirs", func(t *testing.T) {
-		for _, bad := range []string{"", ".", ".."} {
+		for _, bad := range []string{"", ".", "./", "dist/..", "../.", ".."} {
 			if _, err := resolveOutDir(bad); err == nil {
 				t.Errorf("resolveOutDir(%q) = nil error, want refusal", bad)
 			}
@@ -337,6 +358,58 @@ func TestReleaseReproducibleAcrossSourceCopies(t *testing.T) {
 		t.Fatalf("SHA256SUMS differ between source copies:\ncopy 1: %s\ncopy 2: %s", sumsData[0], sumsData[1])
 	}
 	t.Logf("byte-identical SHA256SUMS from two source trees:\n%s", sumsData[0])
+}
+
+// TestVersionInjectionSetsBothVersionAndSupportedArchcheck builds a probe
+// binary that prints version.Current() and proves one `-ldflags -X` of
+// Version updates BOTH version and supported.archcheck (a const there would
+// make -ldflags -X a silent no-op).
+func TestVersionInjectionSetsBothVersionAndSupportedArchcheck(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a probe binary")
+	}
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(root, "kit", "cmd", "release")
+	probeDir, err := os.MkdirTemp(pkgDir, "probe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(probeDir) }()
+	probeMain := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"go-engineering-kit/kit/internal/version\"\n)\n\nfunc main() {\n\tinfo := version.Current()\n\tfmt.Printf(\"%s %s\\n\", info.Version, info.Supported.Archcheck)\n}\n"
+	if err := os.WriteFile(filepath.Join(probeDir, "main.go"), []byte(probeMain), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	build := func(ldflags string) string {
+		t.Helper()
+		bin := filepath.Join(t.TempDir(), "probe")
+		args := []string{"build", "-o", bin}
+		if ldflags != "" {
+			args = append(args, "-ldflags", ldflags)
+		}
+		args = append(args, "./"+filepath.Base(probeDir))
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd.Dir = pkgDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build probe: %v\n%s", err, out)
+		}
+		out, err := exec.CommandContext(t.Context(), bin).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run probe: %v\n%s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	if got := build(""); got != "0.4.0-dev 0.4.0-dev" {
+		t.Errorf("default build = %q, want %q", got, "0.4.0-dev 0.4.0-dev")
+	}
+	got := build("-X go-engineering-kit/kit/internal/version.Version=v0.4.0-test")
+	if got != "v0.4.0-test v0.4.0-test" {
+		t.Errorf("injected build = %q, want version AND supported.archcheck both %q", got, "v0.4.0-test")
+	}
 }
 
 func readArchive(t *testing.T, path string) []byte {

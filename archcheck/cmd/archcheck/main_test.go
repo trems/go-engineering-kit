@@ -542,9 +542,13 @@ func TestPrintVersion(t *testing.T) {
 	var buf bytes.Buffer
 	printVersion(&buf)
 	out := buf.String()
-	want := "archcheck " + version + " (commit " + commit + ", built " + date + ", go "
+	want := "archcheck " + version + " (commit " + commit + ", built " + date + ", "
 	if !strings.HasPrefix(out, want) || !strings.HasSuffix(out, ")\n") {
 		t.Errorf("printVersion output = %q, want prefix %q and trailing )\\n", out, want)
+	}
+	// No redundant "go " literal before runtime.Version() (which is "goX.Y.Z").
+	if strings.Contains(out, " go go") {
+		t.Errorf("printVersion output contains redundant 'go go': %q", out)
 	}
 }
 

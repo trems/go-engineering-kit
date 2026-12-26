@@ -22,9 +22,6 @@ var (
 const (
 	SupportedGo           = "1.27.4"
 	SupportedGolangciLint = "2.16.0"
-	// SupportedArchcheck is injectable so release builds pin the advertised
-	// companion archcheck version alongside the kit version.
-	SupportedArchcheck = "0.4.0-dev"
 )
 
 // Supported lists the toolchain versions a kit release is verified against.
@@ -57,7 +54,9 @@ func Current() Info {
 		Supported: Supported{
 			Go:           SupportedGo,
 			GolangciLint: SupportedGolangciLint,
-			Archcheck:    SupportedArchcheck,
+			// -ldflags -X cannot inject consts, so the pinned archcheck
+			// version rides on the injectable kit Version itself.
+			Archcheck: Version,
 		},
 	}
 }
@@ -67,7 +66,7 @@ func Render(format string) (string, error) {
 	info := Current()
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "", "text":
-		return fmt.Sprintf("gek %s (commit %s, built %s, go %s, %s/%s)\n"+
+		return fmt.Sprintf("gek %s (commit %s, built %s, %s, %s/%s)\n"+
 			"supported: go %s, golangci-lint %s, archcheck %s\n",
 			info.Version, info.Commit, info.Date, info.GoVersion, info.OS, info.Arch,
 			info.Supported.Go, info.Supported.GolangciLint, info.Supported.Archcheck), nil

@@ -89,7 +89,7 @@ func isVersionRequest(args []string) bool {
 }
 
 func printVersion(w io.Writer) {
-	fmt.Fprintf(w, "archcheck %s (commit %s, built %s, go %s)\n", version, commit, date, runtime.Version())
+	fmt.Fprintf(w, "archcheck %s (commit %s, built %s, %s)\n", version, commit, date, runtime.Version())
 }
 
 // extractConfigFlag removes -config/--config from args and returns its value.
