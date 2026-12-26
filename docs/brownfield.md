@@ -329,9 +329,11 @@ gek compare --baseline before.json --current after.json
 evidence (same effective configs, severity policy, tool versions, and module
 plan — see the
 [Rule Catalog](rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare));
-otherwise it prints `comparable: false` with reasons instead of fabricated
-counts. This replay path is exercised synthetically in the kit's M7 test
-suite (`tests/test_m7_reports.sh`).
+otherwise it returns exit `0` with `comparable: false` and the reasons instead
+of fabricated counts. The replay itself is a manual procedure using only
+production commands; the underlying comparison and format engines are covered
+by Go tests (`kit/internal/report/compare_test.go`,
+`kit/internal/report/formats_test.go`, `kit/internal/cli/m7_cli_test.go`).
 
 Known limitations — keep them in mind when presenting replay numbers:
 

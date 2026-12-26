@@ -59,10 +59,13 @@ consumers:
   subcommands/flags (`init`, `doctor`, `template`, `upgrade`, `explain`,
   `version`, `diff`, `check`, `verify`, `audit`, `check-architecture`,
   `gate-integrity`, `modules`, `test`, `test-race`, `compare`) as documented
-  in `docs/rule-catalog.md`. Report-producing commands additionally accept
+  in `docs/rule-catalog.md`. `diff`, `audit`, `check`, `verify`,
+  `check-architecture` (and `test`/`test-race`) additionally accept
   `--format gitlab|sarif|summary` (gate exit codes unchanged across
-  formats); `gek compare` accepts only complete audit reports and reports
-  concrete non-comparability reasons instead of fabricated counts. Build
+  formats); `gek compare` renders `comparable: false` with concrete reasons
+  (exit `0`) for any input that is not a complete, comparable audit report
+  instead of fabricated counts, and exits `2` only on unreadable/unparseable
+  JSON or invalid flags. Build
   metadata (`version`/`commit`/`date`) is
   injected at link time via `-ldflags -X` (defaults `unknown`); it is never
   derived from git at runtime. `gek upgrade` is offline (embedded assets, no

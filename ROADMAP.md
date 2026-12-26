@@ -117,12 +117,15 @@ install test from the published artifact (blocked on acceptance/publishing).
 2. **`gek compare --baseline <before.json> --current <after.json>`** —
    new/fixed/existing findings between two complete audit reports, gated by
    comparability evidence (config/policy digests, tool versions, module plan);
-   not-comparable reports report concrete reasons instead of fabricated
-   counts. See
+   not-comparable reports return exit `0` with `comparable: false` and
+   concrete reasons instead of fabricated counts. See
    [Brownfield](docs/brownfield.md#7-pilot-replay-and-its-limitations).
 3. **Pilot replay (offline, synthetic)** — replaying historical commits with
-   `gek audit --format json` + `gek compare` is verified in the kit's M7 test
-   suite (`tests/test_m7_reports.sh`). This measures the tool's own delta
+   `gek audit --format json` + `gek compare` is a manual procedure using only
+   production commands (no standalone replay CLI); the underlying comparison
+   and format engines are covered by Go tests
+   (`kit/internal/report/compare_test.go`, `kit/internal/report/formats_test.go`,
+   `kit/internal/cli/m7_cli_test.go`). This measures the tool's own delta
    behavior only; it does **not** measure human reviewer feedback,
    false-block rates, or setup effort. Real pilot evidence (sample size,
    versions, limitations, per-rule false blocks and confirmed problems) is

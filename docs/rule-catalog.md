@@ -224,7 +224,7 @@ findings in all of:
 
 | Format | Output | Notes |
 |---|---|---|
-| `gitlab` | GitLab Code Quality JSON array | severity map `critical`/`minor`/`info`; SHA-256 fingerprints stable under line shifts; paths repo-relative even under `--dir`; locationless findings are omitted, not fabricated |
+| `gitlab` | GitLab Code Quality JSON array | severity map `critical`/`minor`/`info`; SHA-256 fingerprints stable under line shifts; paths repo-relative even under `--dir`; pathless findings are omitted, not fabricated; a finding with a path but no line is clamped to line 1 |
 | `sarif` | GitHub SARIF 2.1.0 log | severity map `error`/`warning`/`note`; deduplicated rules; URI-escaped relative paths; `locations` omitted for locationless findings; `region` omitted when line < 1; `partialFingerprints["gek/v1"]` stable under line shifts |
 | `summary` | concise Markdown review summary | counts, gate status/findings, top 10 findings, and a note when a comparison is unavailable |
 
@@ -239,8 +239,11 @@ rendering, never `0`/`1`/`2`.
 gek compare --baseline before.json --current after.json [--rename old/path=new/path] [--format text|json|markdown|summary]
 ```
 
-Compares two **complete `gek audit` JSON reports**; `diff`/`check`/`verify`
-output and incomplete or unparseable reports are rejected (exit `2`).
+Compares two audit JSON reports. Exit `2` is reserved for unreadable or
+unparseable JSON and missing/invalid flags. Valid JSON that is not a complete
+audit report (e.g. `diff`/`check`/`verify` output, or an audit with
+`complete: false`) loads fine and renders `comparable: false` with concrete
+reasons at exit `0` — never fabricated `0 new` / `0 fixed` counts.
 Comparability is verified before any counts are produced:
 
 - `complete: true` on both reports;
@@ -250,10 +253,10 @@ Comparability is verified before any counts are produced:
   severity config bytes, and sorted rule overrides must match;
 - `versions` — `gek`, `go`, and `golangci-lint` (plus `archcheck` when
   configured) must match;
-- `module_plan.discovered`/modules and `tool_stats` must match.
+- `module_plan.discovered`/modules must match, and both reports must carry
+  `tool_stats` with the same set of tools having run.
 
-Any missing evidence or mismatch → `comparable: false` with concrete reasons;
-`gek compare` never fabricates `0 new` / `0 fixed`.
+Any missing evidence or mismatch → `comparable: false` with concrete reasons.
 
 When comparable, findings are matched as multisets (duplicate counts are
 order-independent); line shifts stay `existing`; `--rename old=new` (repeatable)
