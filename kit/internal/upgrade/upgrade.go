@@ -23,9 +23,6 @@ type Options struct {
 	Format    string // text | json (default "text")
 }
 
-// rollbackHint is the one-line undo instruction printed on --apply.
-const rollbackHint = "delete the generated *.kit-new files; existing local files were not modified"
-
 type actionReport struct {
 	Dest             string `json:"dest"`
 	Alt              string `json:"alt,omitempty"`
@@ -81,16 +78,9 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if err != nil {
 		return "", 2, err
 	}
-	written := 0
-	if apply {
-		if err := ctx.Err(); err != nil {
-			return "", 2, err
-		}
-		if written, _, _, err = adopt.ApplyPlan(ctx, p); err != nil {
-			return "", 2, err
-		}
-	}
 
+	// Compute every diff and report entry BEFORE ApplyPlan, so a diff failure
+	// exits 2 with nothing written.
 	actions := make([]actionReport, 0, len(p.Items))
 	var c counts
 	for _, it := range p.Items {
@@ -127,14 +117,18 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	}
 
 	code := 0
-	if apply && c.Preserved > 0 {
-		code = 1
-	}
 	mode := "dry-run"
 	hint := ""
 	if apply {
+		written, _, _, err := adopt.ApplyPlan(ctx, p)
+		if err != nil {
+			return "", 2, err
+		}
+		if c.Preserved > 0 {
+			code = 1
+		}
 		mode = "apply"
-		hint = rollbackHint
+		hint = rollbackHintFor(p.Items, written)
 	}
 	rep := report{
 		Target:       p.Target,
@@ -145,7 +139,7 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 		Counts:       c,
 		RollbackHint: hint,
 	}
-	out, err := render(opts, rep, written)
+	out, err := render(opts, rep)
 	if err != nil {
 		return "", 2, err
 	}
@@ -194,7 +188,25 @@ func buildAction(ctx context.Context, it adopt.PlanItem) (actionReport, error) {
 	return ar, nil
 }
 
-func render(opts Options, rep report, written int) (string, error) {
+// rollbackHintFor lists exactly the paths this invocation wrote (creates and
+// newly staged .kit-new files), never pre-existing or preserved files.
+func rollbackHintFor(items []adopt.PlanItem, written int) string {
+	if written == 0 {
+		return "no files written"
+	}
+	paths := make([]string, 0, written)
+	for _, it := range items {
+		switch it.Action {
+		case adopt.ActionCreate:
+			paths = append(paths, it.Dest)
+		case adopt.ActionKitNew, adopt.ActionAltKitNew:
+			paths = append(paths, it.Staging)
+		}
+	}
+	return fmt.Sprintf("remove newly written file(s): %s (existing local and preserved files were not modified)", strings.Join(paths, ", "))
+}
+
+func render(opts Options, rep report) (string, error) {
 	if opts.Format == "json" {
 		data, err := json.MarshalIndent(rep, "", "  ")
 		if err != nil {
@@ -226,7 +238,7 @@ func render(opts Options, rep report, written int) (string, error) {
 	}
 	b.WriteString("\n")
 	if rep.Mode == "apply" {
-		fmt.Fprintf(&b, "Applied: %d file(s) written for manual merge (%d conflict(s), %d edited .kit-new preserved).\n", written, rep.Counts.Conflicts, rep.Counts.Preserved)
+		fmt.Fprintf(&b, "Applied: conflict(s)=%d, edited .kit-new preserved=%d.\n", rep.Counts.Conflicts, rep.Counts.Preserved)
 		fmt.Fprintf(&b, "rollback: %s\n", rep.RollbackHint)
 	} else {
 		b.WriteString("Dry run only: nothing was written. Re-run with --apply to stage updates as *.kit-new files.\n")

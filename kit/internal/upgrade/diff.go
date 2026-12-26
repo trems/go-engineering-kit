@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"go-engineering-kit/kit/internal/diff"
 )
 
 // maxDiffBytes keeps output bounded if a local file is pathologically large.
@@ -35,21 +38,50 @@ func unifiedDiff(ctx context.Context, oldLabel, newLabel string, oldContent, new
 		return "", err
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "--no-pager", "diff", "--no-index", "-u",
-		"--no-color", "--no-ext-diff", "--no-textconv", "--", oldPath, newPath)
-	out, err := cmd.CombinedOutput()
+	stdout, exitCode, started, err := runGitDiff(ctx, dir, oldPath, newPath)
 	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			// No git binary: fall back to a plain whole-file replacement diff.
-			return fullReplaceDiff(oldLabel, newLabel, oldContent, newContent), nil
-		}
-		// git diff --no-index exits 1 when the files differ.
-		if exitErr.ExitCode() != 1 {
-			return "", fmt.Errorf("git diff --no-index failed: %w: %s", err, strings.TrimSpace(string(out)))
-		}
+		return "", err
 	}
-	return rewriteDiffHeaders(string(out), oldLabel, newLabel), nil
+	if !started {
+		// No git binary: fall back to a plain whole-file replacement diff.
+		return fullReplaceDiff(oldLabel, newLabel, oldContent, newContent), nil
+	}
+	if exitCode != 1 {
+		return "", nil
+	}
+	return rewriteDiffHeaders(stdout, oldLabel, newLabel), nil
+}
+
+// runGitDiff runs read-only git diff --no-index. started is false only when
+// git could not be exec'd at all; exitCode 0 means identical, 1 differs.
+func runGitDiff(ctx context.Context, dir, oldPath, newPath string) (stdout string, exitCode int, started bool, err error) {
+	cmd := diff.NewReadOnlyGitCmd(ctx, dir, "--no-pager", "diff", "--no-index", "-u",
+		"--no-color", "--no-ext-diff", "--no-textconv", "--", oldPath, newPath)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+	if runErr == nil {
+		return out.String(), 0, true, nil
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(runErr, &exitErr) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", 0, true, ctxErr
+		}
+		return "", 0, false, nil
+	}
+	if exitErr.ExitCode() == 1 {
+		return out.String(), 1, true, nil
+	}
+	msg := strings.TrimSpace(errBuf.String())
+	if msg == "" {
+		msg = strings.TrimSpace(out.String())
+	}
+	if msg == "" {
+		msg = runErr.Error()
+	}
+	return "", exitErr.ExitCode(), true, fmt.Errorf("git diff --no-index failed: %w: %s", runErr, msg)
 }
 
 // rewriteDiffHeaders strips git's temp-path headers and keeps the hunks under

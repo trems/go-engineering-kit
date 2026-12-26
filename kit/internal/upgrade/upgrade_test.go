@@ -436,7 +436,7 @@ func TestJSONContractAndApplyText(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("apply code=%d err=%v\n%s", code, err, textOut)
 	}
-	for _, want := range []string{"mode: APPLY", "rollback: delete the generated *.kit-new files; existing local files were not modified", "kit-new"} {
+	for _, want := range []string{"mode: APPLY", "rollback: remove newly written file(s):", "existing local and preserved files were not modified", "kit-new"} {
 		if !strings.Contains(textOut, want) {
 			t.Fatalf("text output missing %q:\n%s", want, textOut)
 		}
@@ -463,5 +463,93 @@ func TestWorksFromUnrelatedCwd(t *testing.T) {
 	a := actionFor(t, rep, ".golangci.yml")
 	if !strings.Contains(a.Diff, "+"+strings.Split(embedded(t, "standard", ".golangci.yml"), "\n")[0]) || strings.Contains(a.Diff, "+decoy") {
 		t.Fatalf("diff came from CWD instead of embedded assets:\n%s", a.Diff)
+	}
+}
+
+// TestDiffFailureWritesNothing pins evaluation order: every diff is computed
+// before ApplyPlan, so a diff failure exits 2 without writing any file.
+func TestDiffFailureWritesNothing(t *testing.T) {
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	target := t.TempDir()
+	_, code, err := Run(context.Background(), Options{Target: target, Profile: "standard", Apply: true})
+	if err == nil || code != 2 {
+		t.Fatalf("code=%d err=%v, want exit 2 diff failure", code, err)
+	}
+	if files := listFiles(t, target); len(files) != 0 {
+		t.Fatalf("files written despite diff failure: %v", files)
+	}
+}
+
+// TestRollbackHintStandardToStrictAndExactRestore pins the exact written-path
+// rollback hint and that removing only those paths restores the pre-upgrade tree.
+func TestRollbackHintStandardToStrictAndExactRestore(t *testing.T) {
+	target := t.TempDir()
+	if _, code, err := Run(context.Background(), Options{Target: target, Profile: "standard", Apply: true}); err != nil || code != 0 {
+		t.Fatalf("init standard code=%d err=%v", code, err)
+	}
+	// Pre-upgrade state: preserved edited .kit-new for .golangci.yml, local
+	// edit needing a fresh stage for Makefile.kit, identical AGENTS.md, and
+	// archcheck.yaml absent (will be created by strict).
+	preserved := "my preserved merge\n"
+	files := map[string]string{
+		".golangci.yml":         "local: cfg\n",
+		".golangci.yml.kit-new": preserved,
+		"Makefile.kit":          "local: make\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(target, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := listFiles(t, target)
+	rep, code, err := runJSON(t, Options{Target: target, Profile: "strict", Apply: true})
+	if err != nil || code != 1 {
+		t.Fatalf("apply strict code=%d err=%v, want 1 (preserved)", code, err)
+	}
+	wantHint := "remove newly written file(s): archcheck.yaml, Makefile.kit.kit-new (existing local and preserved files were not modified)"
+	if rep.RollbackHint != wantHint {
+		t.Fatalf("rollback_hint = %q, want %q", rep.RollbackHint, wantHint)
+	}
+	if strings.Contains(rep.RollbackHint, ".golangci.yml.kit-new") || strings.Contains(rep.RollbackHint, "*.kit-new") {
+		t.Fatalf("hint must not mention preserved/globbed kit-new files: %q", rep.RollbackHint)
+	}
+	if data, _ := os.ReadFile(filepath.Join(target, ".golangci.yml.kit-new")); string(data) != preserved {
+		t.Fatal("preserved .golangci.yml.kit-new was modified")
+	}
+	paths := strings.Split(strings.TrimSuffix(strings.TrimPrefix(wantHint, "remove newly written file(s): "), " (existing local and preserved files were not modified)"), ", ")
+	for _, rel := range paths {
+		if err := os.Remove(filepath.Join(target, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("remove hinted path %s: %v", rel, err)
+		}
+	}
+	if !reflectEqual(before, listFiles(t, target)) {
+		t.Fatalf("removing only hinted paths did not restore pre-upgrade tree\nbefore=%v\nafter=%v", before, listFiles(t, target))
+	}
+}
+
+func TestRollbackHintNoFilesWritten(t *testing.T) {
+	target := t.TempDir()
+	if _, code, err := Run(context.Background(), Options{Target: target, Profile: "standard", Apply: true}); err != nil || code != 0 {
+		t.Fatalf("init code=%d err=%v", code, err)
+	}
+	rep, code, err := runJSON(t, Options{Target: target, Profile: "standard", Apply: true})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if rep.RollbackHint != "no files written" {
+		t.Fatalf("rollback_hint = %q, want %q", rep.RollbackHint, "no files written")
+	}
+	out, code, err := Run(context.Background(), Options{Target: target, Profile: "standard", Apply: true})
+	if err != nil || code != 0 {
+		t.Fatalf("text apply code=%d err=%v", code, err)
+	}
+	if !strings.Contains(out, "rollback: no files written") {
+		t.Fatalf("text missing no-files rollback:\n%s", out)
 	}
 }
