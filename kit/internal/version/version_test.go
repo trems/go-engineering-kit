@@ -85,6 +85,21 @@ func TestCurrentPopulated(t *testing.T) {
 	}
 }
 
+func TestRunHelp(t *testing.T) {
+	for _, arg := range []string{"-h", "--help", "-help", "--h"} {
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{arg}, &stdout, &stderr); code != 0 {
+			t.Fatalf("Run(%q) = %d, want 0", arg, code)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("Run(%q) wrote stdout: %q", arg, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "Usage: gek version [-format=text|json]") {
+			t.Errorf("Run(%q) stderr missing usage: %q", arg, stderr.String())
+		}
+	}
+}
+
 func TestRun(t *testing.T) {
 	cases := []struct {
 		name       string

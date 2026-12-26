@@ -243,6 +243,33 @@ func TestSumsFormatAndVerify(t *testing.T) {
 	if err := verifySums(outDir, sums); err != nil {
 		t.Fatalf("verifySums after restore: %v", err)
 	}
+	// Unrelated files are ignored, but stale kit-named archives fail verify.
+	unrelated := filepath.Join(outDir, "foo.tar.gz")
+	if err := os.WriteFile(unrelated, []byte("unrelated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, sums); err != nil {
+		t.Fatalf("verifySums with unrelated foo.tar.gz: %v", err)
+	}
+	if got := string(readArchive(t, unrelated)); got != "unrelated" {
+		t.Fatalf("verifySums modified unrelated foo.tar.gz: %q", got)
+	}
+	stale := filepath.Join(outDir, "go-engineering-kit_old.tar.gz")
+	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "unexpected archive") {
+		t.Fatalf("verifySums with stale kit archive = %v, want unexpected-archive error", err)
+	}
+	if got := string(readArchive(t, stale)); got != "stale" {
+		t.Fatalf("verifySums modified stale archive: %q", got)
+	}
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(unrelated); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(sumsPath, []byte("deadbeef  "+darwin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

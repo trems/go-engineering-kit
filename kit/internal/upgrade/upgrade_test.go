@@ -160,6 +160,29 @@ func TestUnifiedDiffCRLFPreservesCR(t *testing.T) {
 	}
 }
 
+func TestUnifiedDiffHostileAttributesPreservesCR(t *testing.T) {
+	dir := t.TempDir()
+	attrs := filepath.Join(dir, "attributes")
+	if err := os.WriteFile(attrs, []byte("* text=auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[core]\n\tattributesFile = "+attrs+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	got, err := unifiedDiff(context.Background(), "a/f", "b/f", []byte("a\r\nb\r\n"), []byte("c\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-a\r\n", "-b\r\n", "+c\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("hostile-attributes CRLF diff missing %q:\n%q", want, got)
+		}
+	}
+}
+
 func TestUnifiedDiffBinary(t *testing.T) {
 	want := "--- a/f\n+++ b/f\nBinary files a/f and b/f differ\n"
 	got, err := unifiedDiff(context.Background(), "a/f", "b/f", []byte("local\x00binary\n"), []byte("new\n"))

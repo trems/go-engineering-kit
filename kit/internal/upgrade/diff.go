@@ -56,9 +56,11 @@ func unifiedDiff(ctx context.Context, oldLabel, newLabel string, oldContent, new
 // runGitDiff runs read-only git diff --no-index. started is false only when
 // git could not be exec'd at all; exitCode 0 means identical, 1 differs.
 func runGitDiff(ctx context.Context, dir, oldPath, newPath string) (stdout string, exitCode int, started bool, err error) {
-	// Pin EOL conversion off: core.autocrlf from the user's config otherwise
-	// strips CR from CRLF local lines in the diff output.
-	cmd := diff.NewReadOnlyGitCmd(ctx, dir, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+	// Pin EOL conversion off: core.autocrlf and global attributes
+	// (* text=auto) otherwise strip CR from CRLF local lines in the diff output.
+	cmd := diff.NewReadOnlyGitCmd(ctx, dir,
+		"-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+		"-c", "core.attributesFile="+os.DevNull,
 		"--no-pager", "diff", "--no-index", "-u",
 		"--no-color", "--no-ext-diff", "--no-textconv", "--", oldPath, newPath)
 	var out, errBuf bytes.Buffer
@@ -115,8 +117,9 @@ func rewriteDiffHeaders(raw, oldLabel, newLabel string) string {
 	return truncateDiff(b.String())
 }
 
-// truncateDiff bounds a diff at maxDiffBytes and marks the cut explicitly,
-// backtracking to a UTF-8 rune boundary if no newline fits.
+// truncateDiff bounds a diff body at maxDiffBytes and appends an explicit
+// truncation notice (24 bytes over the limit), backtracking to a UTF-8 rune
+// boundary if no newline fits.
 func truncateDiff(out string) string {
 	if len(out) <= maxDiffBytes {
 		return out

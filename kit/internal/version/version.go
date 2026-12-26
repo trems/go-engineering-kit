@@ -81,13 +81,18 @@ func Render(format string) (string, error) {
 	}
 }
 
+const versionUsage = "Usage: gek version [-format=text|json]\n\nFlags:\n  -format string\n        text | json (default \"text\")\n"
+
 // Run prints version info for args (-format=text|json) and returns the
-// process exit code: 0 on success, 2 on usage or format errors.
+// process exit code: 0 on success or help, 2 on usage or format errors.
 func Run(args []string, stdout, stderr io.Writer) int {
 	format := "text"
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "-h" || arg == "-help" || arg == "--h" || arg == "--help":
+			fmt.Fprint(stderr, versionUsage)
+			return 0
 		case arg == "-format" || arg == "--format":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "gek version: -format requires a value (text|json)")

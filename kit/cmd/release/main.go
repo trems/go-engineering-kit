@@ -428,7 +428,8 @@ func writeSums(outDir string, sums map[string]string) error {
 // verifySums re-reads the on-disk SHA256SUMS (not the in-memory map) and
 // verifies every listed archive against both the file and the expected sums,
 // so tampering with the archives or SHA256SUMS is detected even if both are
-// replaced coherently.
+// replaced coherently. Stale go-engineering-kit_*.tar.gz cohabitants in outDir
+// also fail verify; unrelated files are ignored.
 func verifySums(outDir string, expected map[string]string) error {
 	data, err := os.ReadFile(filepath.Join(outDir, "SHA256SUMS"))
 	if err != nil {
@@ -456,6 +457,18 @@ func verifySums(outDir string, expected map[string]string) error {
 		got := sha256.Sum256(archive)
 		if hex.EncodeToString(got[:]) != want || want != exp {
 			return fmt.Errorf("checksum mismatch for %s (archive or SHA256SUMS modified after writing?)", name)
+		}
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return fmt.Errorf("read output directory: %w", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "go-engineering-kit_") && strings.HasSuffix(name, ".tar.gz") {
+			if _, ok := expected[name]; !ok {
+				return fmt.Errorf("unexpected archive %q in output directory (stale file from another run?)", name)
+			}
 		}
 	}
 	return nil
