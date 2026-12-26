@@ -8,7 +8,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Nothing is published yet: the entries below describe work **implemented and
 accepted locally on this repository's working tree — no release binaries have
-been published and no git tags exist**.
+been published, and nothing after the released `v0.2.0` baseline is tagged**.
 
 ### v0.3.0 (M6) — one CLI before the first pilot (local, not published)
 
