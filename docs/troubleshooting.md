@@ -206,7 +206,7 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
 - **Exit 1, unknown YAML key or invalid YAML:** `KnownFields(true)` rejects
   typos (for example `protected_package` or `boundary`). Compare keys against
   the template/schema and re-run.
-- **Exit 3, findings:** diagnostics start with `[ARCH001]`–`[ARCH004]` and
+- **Exit 3, findings:** diagnostics start with `[ARCH001]`–`[ARCH005]` and
   include remediation. Exit 3 is "findings reported", not a tool crash.
 - **`go vet -vettool=$(which archcheck) ./...`:** requires `ARCHCHECK_CONFIG` or
   auto-discovery from the package directory upward; it writes findings through
@@ -266,17 +266,17 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
   run per module (each has its own `go.mod`, optional `archcheck.yaml`).
 - Build `archcheck` once (from `tools/archcheck/` or a pinned release); run it
   per module with `-config` pointing to the applicable config.
-- In CI, compute changed files per module and loop:
+- With the engine, run `scripts/check-changes.sh --base "$MERGE_BASE" --multi-module on`
+  from the repository root. Without it, list every module explicitly.
+  Changes to Go source often leave `go.mod` untouched.
 
   ```sh
-  for mod in $(git diff --name-only "$MERGE_BASE"...HEAD -- '**/go.mod' | xargs -n1 dirname | sort -u); do
-    (cd "$mod" && golangci-lint run --new-from-rev="$MERGE_BASE" ./... && archcheck ./...)
+  # Replace the example directories with your complete module list.
+  for mod in services/api services/worker; do
+    scripts/check-changes.sh --dir "$mod" --base "$MERGE_BASE" || exit "$?"
   done
   ```
 
-  Ensure modules with changed `.go` files but unchanged `go.mod` are also
-  included (map changed files to their nearest `go.mod`). `scripts/check-changes.sh`
-  handles this for the kit's layout; adapt the module list to your workspace.
 - `templates/arch_dep_test.go.tmpl` finds the nearest `go.mod` by walking upward
   and checking `internalRoot` relative to it; for non-standard layouts edit
   `internalRoot`/`modulePath`.

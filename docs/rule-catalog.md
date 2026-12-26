@@ -135,7 +135,7 @@ type aliases and generics; the config schema is in
 ## Three-Tier Severity Model
 
 Every rule resolves to one of four levels (default `blocking` for enabled
-rules, `off` for disabled ones):
+rules except ARCH005, which defaults to `audit` when enabled, and `off` for disabled rules):
 
 | Level | Gate behavior | Output |
 |---|---|---|
@@ -197,7 +197,7 @@ and a built-in Review Radar:
   from the Go SSOT (`kit/internal/metrics/spec.go`) and exits `0` without
   needing a Go module or git repo.
 
-All three flags fail closed with exit `2` in shell wrappers when `kit-engine`
+Both metric flags fail closed with exit `2` in shell wrappers when `kit-engine`
 is unavailable. `design_metrics` and `design_metrics_delta` are omitted when
 `--design-metrics` is not passed, and they **never** affect `DecideExit` or
 exit codes. Treat them as a human-review radar, not a pass/fail gate.

@@ -18,6 +18,10 @@ The two contract files in a consuming repo are:
 
 ## 1. Command Interface
 
+The full workflow assumes a clean baseline. For [brownfield](brownfield.md)
+projects, use incremental checks, race tests and gate integrity for the MR.
+Keep full lint and architecture debt visible in a report-only audit.
+
 All checks are exposed through one shell interface,
 [`scripts/kit-check.sh`](../scripts/kit-check.sh), and wrapped by `make` (via
 [`templates/Makefile.kit`](../templates/Makefile.kit)):
@@ -26,7 +30,7 @@ All checks are exposed through one shell interface,
 |---|---|---|
 | `check-fast` | `gofmt` + `go vet` + configured `golangci-lint` profile (quick local loop) | yes |
 | `check` | `gofmt` + `go vet` + configured `golangci-lint` profile + unit tests | yes |
-| `check-architecture` | `archcheck` (`[ARCH001]`–`[ARCH004]`) + dependency/architecture tests | yes |
+| `check-architecture` | configured `archcheck` rules + dependency/architecture tests | yes |
 | `check-changes` | Brownfield incremental check on changed/new code against base/merge-base ([Brownfield](brownfield.md)); fails closed if base missing | yes |
 | `audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
 | `test` | `go test ./...` | yes |

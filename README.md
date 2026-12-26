@@ -1,4 +1,4 @@
-# go-engineering-kit
+# Go Engineering Kit
 
 A standalone toolkit for keeping Go services structurally sound while humans
 and coding agents edit them together. It gives a repository three things:
@@ -15,12 +15,14 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-Since v0.2.0 the incremental core is a small Go binary (`kit/`, built to
-`bin/kit-engine`): hunk-level `archcheck` diff filtering, multi-module
-discovery, build-tag propagation, three-tier severities (`blocking`,
-`advisory`, `audit`, `off`), and JSON/Markdown reports. The shell scripts in
-`scripts/` delegate to it when present and fall back to plain POSIX shell
-when it is not — shell-only repos keep working.
+**Release status.** [v0.2.0](CHANGELOG.md) includes the Go engine and
+ARCH001–004. Current master also includes experimental ARCH005 and design
+metrics. Before the first pilot, the [roadmap](ROADMAP.md) proposes replacing
+`kit-engine` and the shell entry points with `gek`. The commands below apply
+to the current checkout and may change before adoption.
+
+**Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
+to see an existing lint issue pass and a newly introduced one fail.
 
 ## Quick Start — Greenfield
 
@@ -28,12 +30,13 @@ when it is not — shell-only repos keep working.
 # Preview (dry run; never overwrites existing files)
 scripts/preview-adopt.sh --target /path/to/your-repo --profile standard
 
-# Apply after reviewing the preview
+# Apply after reviewing the plan and checking that scripts/ is not a symlink
 scripts/preview-adopt.sh --target /path/to/your-repo --profile standard --apply
 ```
 
-The preview creates `.golangci.yml`, `archcheck.yaml` (strict profile),
-`Makefile.kit`, and `AGENTS.md` without overwriting existing files. Then in
+With `--apply`, the script copies `.golangci.yml`, `Makefile.kit`, `AGENTS.md`
+and three gate scripts. Only `strict` adds `archcheck.yaml` and requires an
+[archcheck build](docs/adoption.md). Then in
 your repo, copy and fill
 [`project-specific-rules.md`](templates/project-specific-rules.md) to
 `docs/project-specific-rules.md`, copy
@@ -57,25 +60,21 @@ profile from [`profiles/`](profiles/). Full steps:
 
 ## Quick Start — Brownfield Microservice
 
-Do not stop for a cleanup sprint. Measure, then gate only changed code:
+From an [adopted repository](docs/adoption.md), substitute your target branch
+for `origin/main`. Fetch its history first.
 
 ```sh
-# 1. Read-only audit of the legacy baseline (prints counts, does not fail)
 scripts/kit-check.sh audit --report-only
-
-# 2. During development / locally: check changed code against a base rev
 scripts/check-changes.sh --base origin/main
-
-# 3. Before opening an MR: verify + gate integrity
-make verify
+scripts/kit-check.sh test-race
 scripts/check-gate-integrity.sh --base origin/main
 ```
 
-CI runs incremental checks against the MR merge-base, fails closed when the base
-revision is unavailable (shallow clones), and runs full verification on the
-default branch. See [Brownfield Adoption](docs/brownfield.md) and the
-[GitLab pipeline example](ci/gitlab/.gitlab-ci.yml) /
-[GitHub workflow example](ci/github/go-quality.yml).
+[GitLab](ci/gitlab/.gitlab-ci.yml) defaults to incremental MR checks and
+race tests, with a report-only audit on the default branch. The
+[GitHub example](ci/github/go-quality.yml) runs full checks on PRs too.
+Adapt it before requiring it on a legacy project. See
+[Brownfield Adoption](docs/brownfield.md).
 
 ## Profiles
 
@@ -100,20 +99,31 @@ Details and trade-offs: [`profiles/README.md`](profiles/README.md) and the
 |---|---|
 | `check-fast` | `gofmt` + `go vet` + configured lint profile (same lint scope as `check`, minus tests) — every edit iteration |
 | `check` | full configured lint profile + unit tests — before declaring done |
-| `check-architecture` | `archcheck` `[ARCH001]`–`[ARCH004]` + package dependency tests |
+| `check-architecture` | configured `archcheck` rules + package dependency tests |
 | `check-changes` | incremental check on changed/new code against a base rev/merge-base; fails closed if base is missing |
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` |
 | `verify` | `check` + `check-architecture` + `test-race` — pre-MR gate |
 
-Common options across subcommands: `--tags <list>` (or `KIT_GO_TAGS`),
-`--format <text|json|markdown>`, `--severity-config <file>`,
-`--rule-severity <rule>=<level>` (repeatable: `blocking`/`advisory`/`audit`/
-`off`), `--fail-on-advisory`, `--multi-module <auto|on|off>`, `--kit-root
-<path>` (kit root for profiles/binaries), and `--kit-engine-bin <path>`. `check-changes`, `audit`, and
-`check-architecture` delegate to `bin/kit-engine` when available (hunk-level
-`archcheck` filtering, multi-module discovery, severity tiers, structured
-reports) and fall back to the POSIX-shell implementations otherwise.
+Use `--tags` or `KIT_GO_TAGS` for build tags. With `kit-engine`,
+`check-changes`, `audit` and `check-architecture` support structured reports,
+module discovery and rule overrides. See the [capability matrix](docs/adoption.md#execution-modes).
+
+### Design review on master
+
+Build `kit-engine` from master and put it on PATH or in the adopted repo's
+`bin/`. From that repo, run the matching scripts from master.
+
+```sh
+scripts/kit-check.sh audit --explain-metrics
+scripts/kit-check.sh audit --design-metrics --report-only
+scripts/check-changes.sh --base origin/main --design-metrics --format markdown
+```
+
+Review Radar highlights shallow APIs, wide interfaces, high fan-out and long
+functions. The last command compares touched packages with the merge-base.
+[Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
+are informational. Ordinary blocking findings still fail the incremental check.
 
 Supporting scripts:
 [`check-changes.sh`](scripts/check-changes.sh),
@@ -131,6 +141,7 @@ stable rule ID and include remediation.
 | `[ARCH002]` | `crossconv` | No conversions between protected named types and raw/basic/other named types outside the declaring package (`allow_to_basic` brownfield mode available) |
 | `[ARCH003]` | `domainfields` | Exported fields on constructor-backed domain structs require an explicit `// archcheck:dto <reason>` marker |
 | `[ARCH004]` | `domainboundary` | Configurable import boundaries (exact/prefix/`*`/`**` globs) with `allow_imports` and reasons |
+| `[ARCH005]` | `passthrough` (experimental, master) | Flags simple forwarding wrappers. Disabled by default, audit severity when enabled unless overridden. |
 
 Config schema and starter: [`templates/archcheck.yaml`](templates/archcheck.yaml).
 Exit codes: `0` clean, `1` config/load/analysis error, `3` findings.
@@ -143,7 +154,7 @@ docs/                 philosophy, architecture, adoption, brownfield,
                       agent-workflow, rule-catalog, troubleshooting, research
 kit/                  kit-engine Go core (hunk diff, multi-module, tags,
                       severity, reporting) -> bin/kit-engine
-archcheck/            standalone go/analysis module (ARCH001..ARCH004)
+archcheck/            standalone go/analysis module (ARCH001..ARCH005)
 profiles/             minimal, standard, strict golangci-lint v2 profiles
 templates/            AGENTS.md, project-specific-rules.md, archcheck.yaml,
                       Makefile.kit, arch_dep_test.go.tmpl
@@ -166,8 +177,8 @@ Makefile              kit development/test entry points (build-kit-engine,
   good/bad snippets, sealed interfaces, and "When Primitives Win".
 - [Adoption and Distribution](docs/adoption.md) — greenfield workflow and
   evaluation of five distribution strategies.
-- [Brownfield Adoption](docs/brownfield.md) — incremental rollout, native
-  `golangci-lint` diff filtering, git edge cases, shallow clones, multi-module.
+- [Brownfield Adoption](docs/brownfield.md) — incremental rollout, changed-line
+  filtering, git edge cases, shallow clones, multi-module.
 - [Agent Workflow](docs/agent-workflow.md) — cross-agent cadence, 12 anti-gaming
   patterns, gate integrity, independent review checklist.
 - [Rule Catalog](docs/rule-catalog.md) — every linter and rule, remediation,

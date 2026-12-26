@@ -25,17 +25,21 @@ runner, the wrapper scripts automatically delegate to it for hunk-level
 `archcheck` diff filtering, multi-module discovery, build tags
 (`--tags` / `KIT_GO_TAGS`), severity tiers (`--rule-severity`,
 `--severity-config`, `--fail-on-advisory`), and JSON/Markdown reports.
-Building it in `prepare-tools` and passing `bin/kit-engine` as an artifact
-is an **optional adapter change** — the example pipeline in
-`.gitlab-ci.yml` does not do it; add it in your own adapter if you want the
-engine path in CI. Without the binary, jobs fall back to the POSIX-shell
-behavior (single module, text output).
+`prepare-tools` builds the engine when `KIT_DIR` exists and passes it in
+the `bin/` artifact. For the [adoption layout](../../docs/adoption.md), set
+`KIT_DIR: "tools/kit"` and `ARCHCHECK_DIR: "tools/archcheck"`. Without the
+engine the scripts fall back to one module and text output.
+
+Validate the pipeline with CI Lint on the target instance. The example uses
+five `cache:key:files` entries. On instances with a two-entry limit, reduce
+the list to `go.sum` and `"tools/*/go.sum"` for this layout. See
+[GitLab cache key limits](https://docs.gitlab.com/ci/yaml/#cachekeyfiles).
 
 ## What the Pipeline Runs
 
 | Job | Stage | When | What |
 |---|---|---|---|
-| `prepare-tools` | prepare | every pipeline | Installs pinned `golangci-lint` v2.16.0 and builds `archcheck` from `ARCHCHECK_DIR` into `bin/` artifacts; verifies `.golangci.yml` |
+| `prepare-tools` | prepare | every pipeline | Installs pinned `golangci-lint` v2.16.0 and builds available tools from `ARCHCHECK_DIR` and `KIT_DIR` into `bin/` artifacts; verifies `.golangci.yml` |
 | `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `scripts/check-changes.sh --base "$MERGE_BASE"` (changed code only — never full-repo lint) |
 | `mr-incremental-whole-files` | fast | MR with `KIT_WHOLE_FILES=1` | Same with `--whole-files` (strict "clean modified files" mode) |
 | `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `scripts/kit-check.sh test-race` — runs tests without blocking on historical lint debt in untouched files |

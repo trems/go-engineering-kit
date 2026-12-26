@@ -1,10 +1,6 @@
-# Brownfield Adoption for Legacy Go Services
-
-Legacy Go microservices cannot stop for a lint-cleanup sprint. The goal is to
-stop the bleeding first — no new violations in new or modified code — then
-shrink existing debt deliberately. This guide is practical: audit read-only,
-use `golangci-lint`'s native diff filters before building any baseline, fail
-closed on incomplete Git data, and make every exception explicit and reviewable.
+# Brownfield Adoption for Use a Git merge-base to keep new violations out of a service while existing
+findings remain visible in a full audit. Missing history or a failed analysis
+must stop the check.
 
 Walkthrough fixture: [`fixtures/brownfield-legacy/`](../fixtures/brownfield-legacy/).
 Incremental command implementation: [`scripts/check-changes.sh`](../scripts/check-changes.sh).
@@ -17,8 +13,8 @@ Measure before changing anything. Use the kit's `audit` command or run the
 configured checks without mutating files:
 
 ```sh
-scripts/kit-check.sh audit --report-only   # prints counts, exits 0
-scripts/kit-check.sh audit                 # exits non-zero if findings exist
+scripts/kit-check.sh audit --report-only   # findings do not fail the audit
+scripts/kit-check.sh audit                 # blocking findings fail the audit
 ```
 
 Record per-category counts (linter, rule, package) in the MR or an issue. Do
@@ -29,21 +25,9 @@ phased profiles rather than mass-rewrites.
 
 ### Step 1 — Baseline the current state
 
-Two baselines are useful, in this order:
-
-1. **Native Git revision baseline (preferred).** Record the commit SHA of the
-   default branch before adopting the kit (for example `git rev-parse HEAD >
-   .kit-baseline-rev` or simply use the MR merge-base in CI). All incremental
-   checks compare against this revision or the MR merge-base. No file to maintain.
-2. **Existing config suppressions (only where native diff filtering cannot
-   decide).** Existing `//nolint` comments and `issues.exclude-rules` stay as
-   they are; do not delete them. If a rule fires on untouched legacy code, leave
-   it for the burn-down list — do not expand exclusions project-wide.
-
-Do **not** create a custom baseline file of line numbers or a formatter that
-records current findings by file hash. `golangci-lint --new-from-rev` already
-handles changed lines; a custom baseline becomes stale on renames, moves, and
-line shifts and silently hides new code inserted next to old lines.
+Use the MR merge-base as the baseline. Keep existing justified suppressions
+under review. Avoid storing finding line numbers or hashes in a second
+baseline file, because moves and edits make those records stale.
 
 ### Step 2 — Enforce on new and changed code
 
@@ -57,18 +41,10 @@ stable) in **incremental mode**:
 
 ### Step 3 — Detect regressions in modified code
 
-Two scopes:
-
-- **Changed lines** (default): `--new-from-rev` / `--new-from-patch` catches a
-  violation on a line added or modified in this MR. Cheap, low noise.
-- **Whole modified files** (`--whole-files`): any issue anywhere in a file you
-  touched. Stricter; useful for teams that want "leave a file cleaner than you
-  found it" or when `golangci-lint` line mapping is noisy. Trade-off: touching a
-  2,000-line legacy file for one typo demands fixing every finding in it. Offer
-  it as a package-level opt-in or apply it to critical directories only.
-
-Use changed lines by default; enable `--whole-files` when the MR already
-rewrites most of a file or for protected packages (`protected_packages`).
+By default the engine matches lint and archcheck diagnostics to changed
+lines. Use `--whole-files` to include existing issues anywhere in touched
+files. This applies to the entire invocation. Without the engine, archcheck
+already checks touched files in full. See [execution modes](adoption.md#execution-modes).
 
 ### Step 4 — Gradual debt burn-down
 
@@ -143,51 +119,18 @@ path to `exclude_paths`/exclude rules with a comment naming the generator.
 - Pin `golangci-lint` to the same v2 version locally and in CI; config drift
   between versions changes findings.
 
-## 2. Native `golangci-lint` Diff Filtering (Preferred Over Custom Baselines)
+## 2. How the kit filters findings
 
-`golangci-lint` v2 natively filters findings to changed code. Use these before
-inventing any baseline format.
+`scripts/check-changes.sh` resolves the merge-base and includes staged,
+unstaged and untracked Go changes. It runs lint over the affected module
+and filters diagnostics itself. The native golangci-lint flags
+`--new-from-rev` and `--new-from-patch` are alternatives for standalone
+lint runs. They do not handle archcheck.
 
-| Flag | What it selects | When to use |
-|---|---|---|
-| `--new-from-rev=REV` | Issues on lines added/changed relative to Git revision `REV` (raw `golangci-lint` compares `REV..working tree` for tracked files only; `scripts/check-changes.sh` additionally runs a filtered pass over untracked new `.go` files so local uncommitted files are never silently skipped) | Local loop and CI after computing an explicit base revision/merge-base |
-| `--new-from-merge-base=REF` | Same, using the merge-base of `HEAD` and `REF` | MR CI where the target branch ref is available locally (`origin/main`), but you want the tool to compute the merge-base |
-| `--new-from-patch=PATH` | Issues on lines added/changed in a unified patch file | CI pipelines that already have the MR diff patch (e.g. downloaded artifact), or non-Git review flows |
-| `--whole-files` | Expands `--new-from-rev`/`--new-from-patch` to the **entire** contents of any file touched by the diff; requires one of the new-from flags | "Clean file on touch" enforcement, or when line mapping around moves is unreliable |
-| `--new` | Issues in newly added/modified code relative to staged/default state; discouraged for CI | Only ad-hoc local use; its help text warns it can skip unstaged changes |
-
-Practical notes:
-
-- For CI, prefer an **explicit revision**: compute `MERGE_BASE` (or use the
-  pipeline-provided diff base SHA) and run
-  `golangci-lint run --new-from-rev="$MERGE_BASE" ./...`. This is
-  deterministic and raises a clear error if the revision is missing.
-- `--new-from-merge-base=origin/main` is convenient when the ref is fetched,
-  but it recomputes the best common ancestor; in shallow clones the merge-base
-  can be wrong or absent. Fail closed if the required ref/commit is not present.
-- A finding counts as "new" if its line overlaps an added/modified line in the
-  diff. That is why `--whole-files` exists for strict modes.
-- `--new-from-rev` can miss issues when a file is **renamed without content
-  changes** or **moved**: Git diff may treat it as a pure rename with no added
-  lines. Combine with an explicit new-package/full-check step (below) and
-  `--whole-files` for protected directories.
-
-### Where `archcheck` Diff Filtering Complements Native Filtering
-
-`archcheck` is a `go/analysis` binary, not a `golangci-lint` linter, so it does
-not implement `--new-from-rev`. `scripts/check-changes.sh` bridges this:
-
-- Computes and verifies the same merge-base/base SHA used by golangci-lint.
-- With the kit-engine Go core (`bin/kit-engine`), `archcheck` findings are
-  filtered at **hunk level**: a legacy `[ARCH001]` on an untouched line of a
-  file you edited does not block; the same rule on a line you added or
-  modified does. The POSIX-shell fallback filters at file level (any
-  `archcheck` finding in a changed file or new package is reported), so
-  shell-only repos are stricter, never looser.
-- Findings on untouched files stay out of the MR gate either way. Use
-  `--whole-files` for `golangci-lint` when you want every finding in every
-  touched file.
-- Build tags are honored everywhere: pass `--tags integration` (or set
+- With the engine, an old ARCH001 on an untouched line in an edited file
+  stays out of the default gate. The same violation on a new line blocks
+  when configured as blocking. Without the engine the old finding can block.
+- For incremental checks, pass `--tags integration` (or set
   `KIT_GO_TAGS`) so violations inside `//go:build integration` files are
   caught; without the tag those files are not compiled and are silently
   out of scope — the same is true for `golangci-lint` and `go test`.
@@ -202,8 +145,9 @@ not implement `--new-from-rev`. `scripts/check-changes.sh` bridges this:
 
 ### Severity tiers in incremental mode
 
-By default every new finding is blocking. When a rule is too noisy for a
-legacy area, downgrade it explicitly instead of disabling it:
+Most rules default to blocking. ARCH005 defaults to audit when enabled.
+The engine supports `--rule-severity` and `--severity-config`. Without it,
+these overrides exit 2. For a noisy rule, try
 `--rule-severity errcheck=advisory` (exit 0 + warning, exit 1 with
 `--fail-on-advisory`) or `--rule-severity errcheck=audit` (summarized, never
 blocks). See the [Rule Catalog](rule-catalog.md#three-tier-severity-model).
@@ -212,11 +156,9 @@ blocks). See the [Rule Catalog](rule-catalog.md#three-tier-severity-model).
 
 | Case | Effect on diff-based filtering | Mitigation |
 |---|---|---|
-| **File rename, no content change** | Git's rename detection yields no added lines; new/changed-line filters report nothing in that file | Treat renamed files as changed files: compute changed paths with `git diff --name-status -M` and run full-file checks for renamed Go files (or enable `--whole-files`). New package paths still get full-package checks. |
-| **File rename plus edits** | Only edited lines count as new; unchanged legacy lines in the new path stay hidden | Same as above: check whole renamed files for protected packages; `archcheck` filters by changed file and line, so review the rename explicitly. |
-| **Code moved between files/packages** | Moved lines may appear as additions in the target and deletions in the source; context can shift line numbers | Moved code is treated as new, which is usually desirable (revalidates invariants at the new location). If Git maps poorly, `--whole-files` or `--new-from-patch` with a consistent diff gives stable results. |
-| **Changed line numbers** | Diff hunks are mapped to current-file line numbers by golangci-lint | Use an explicit `--new-from-rev` base; do not cache line-number baselines across commits. |
-| **Deleted files** | No findings possible; diff may still list path as deleted | Ensure scripts ignore deleted files when collecting changed Go files, and never treat "no files matched" as an error unless the diff genuinely is empty. |
+| **Same-directory rename** | A pure rename has no changed lines. With edits, the engine matches changed lines. | Use `--whole-files` to review the entire destination. |
+| **Move between directories** | The engine checks the entire destination, even for an unchanged file. | Review package boundaries at the new location. |
+| **Deletion** | The deleted path has no current lines. Removing a declaration can break its callers. | Keep type checking enabled and run tests. |
 | **New packages / directories** | All lines are added, so all issues are "new" | Desired. Also run the dependency test and `archcheck` on the whole new package; confirm it is listed in the layer table (`templates/arch_dep_test.go.tmpl`) and `protected_packages`/`boundaries` as appropriate. |
 | **Shallow clone / missing base** | `git merge-base` or `git cat-file -e <rev>` fails; tools may report zero findings or error | Fail closed. Fetch the base explicitly and verify the commit exists before running checks (see below). |
 | **Multi-module repo** | Root `./...` does not cross module boundaries; changed files may belong to several modules | See [Multi-module repositories](#5-multi-module-repositories). |
@@ -272,13 +214,20 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
   explicitly before checks:
 
   ```sh
-  git fetch --no-tags --depth=1 origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" || \
-    git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+  set -eu
+  BASE_REV=${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}
+  if [ -n "$BASE_REV" ]; then
+    git fetch --no-tags origin "$BASE_REV"
+  else
+    target=${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:?missing MR target}
+    git fetch --no-tags origin "refs/heads/$target:refs/remotes/origin/$target"
+    BASE_REV="origin/$target"
+  fi
   git cat-file -e "${BASE_REV}^{commit}"
   git merge-base HEAD "$BASE_REV"
   ```
 
-  Fetching a shallow base and computing merge-base can still fail if the common
+  Fetching a base and computing merge-base can still fail if the common
   ancestor is beyond fetched history; if `merge-base` fails, deepen or fail
   closed. `GIT_DEPTH: 0` is simpler and recommended for MR jobs; cache Go
   modules and lint caches separately so full history does not slow builds.
@@ -308,52 +257,43 @@ in `.gitlab-ci.yml`, project settings, or runner config). In a shallow clone:
   than copying it into every service module; reference it with `-config` paths
   and build it once in CI.
 
-## 6. Walkthrough: `fixtures/brownfield-legacy/`
+## 6. Walkthrough: brownfield legacy
 
-The fixture [`fixtures/brownfield-legacy/`](../fixtures/brownfield-legacy/) is a
-small legacy-style Go module with intentional pre-existing debt: raw string
-conversions, exported fields on a constructor-backed type, ignored errors,
-non-exhaustive switches, and a domain package importing infrastructure. It also
-contains a clean package and tests that must keep passing.
+The [fixture](../fixtures/brownfield-legacy/) contains legacy code with
+unchecked errors and a raw type assertion. Its tests pass.
 
-Typical local rehearsal:
+Run this from the kit checkout on master with Git, Go and golangci-lint
+installed. The example uses a temporary copy and the standard lint profile.
+The fixture has no archcheck config.
 
 ```sh
-cd fixtures/brownfield-legacy
-git init && git add -A && git commit -m 'baseline legacy'   # in a scratch copy
+make build-kit-engine
+kit=$PWD
+demo=$(mktemp -d)
+cp -R fixtures/brownfield-legacy/. "$demo/"
+cd "$demo" || exit 1
+git init -q
+git add .
+git -c user.name=Demo -c user.email=demo@example.org commit -qm baseline
 
-# 1. Audit the legacy baseline read-only (full tree, expect findings)
-../../scripts/kit-check.sh audit --report-only
+# Full audit shows existing debt. A comment-only change passes.
+"$kit/scripts/kit-check.sh" audit --report-only
+printf '\n// Review example.\n' >> internal/legacy/legacy.go
+"$kit/scripts/check-changes.sh" --base HEAD
 
-# 2. Make a small MR-like change on a new branch (new file or modified func)
-git checkout -b feature/new-handler
-# ... add a handler that follows the rules, plus intentionally violate one rule
+# Introduce a new unchecked error. Expect exit 1 and errcheck.
+printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) { f.Close() }\n' > internal/legacy/close.go
+"$kit/scripts/check-changes.sh" --base HEAD --design-metrics
 
-# 3. Incremental gate: only new/changed code is blocked
-../../scripts/check-changes.sh --base main
-
-# 4. Full legacy code is still reported by audit, not by the MR gate
+# Return the error to the caller. Expect exit 0.
+printf 'package legacy\n\nimport "os"\n\nfunc CloseFile(f *os.File) error { return f.Close() }\n' > internal/legacy/close.go
+"$kit/scripts/check-changes.sh" --base HEAD
+cd "$kit"
 ```
 
-What to observe:
-
-- `scripts/check-changes.sh` resolves the merge-base, runs `golangci-lint` with
-  `--new-from-rev`, and runs `archcheck` filtered to changed files and new
-  packages.
-- A violation introduced on a changed line fails with a rule ID/remediation.
-- Pre-existing `golangci-lint` findings in untouched lines of the same legacy
-  file do not block the MR (unless `--whole-files` is enabled). `archcheck`
-  filters by changed file/new package, so a legacy file you touch is checked
-  as a whole by `archcheck`.
-- Deleting the base commit or running in a shallow clone without it causes a
-  non-zero exit and an explicit error — never a green build.
-- Renaming a legacy file: confirm the script treats the renamed file as changed
-  and checks it (or warns to review with whole-file scope).
-
-If you do not have `golangci-lint`/`archcheck` installed locally, the fixture
-still demonstrates the workflow with the fallbacks documented in
-[Troubleshooting](troubleshooting.md) and the CI pipeline in
-[`ci/gitlab/.gitlab-ci.yml`](../ci/gitlab/.gitlab-ci.yml).
+The second check fails on the new unchecked call. The design report shows
+the touched package for review and has no effect on the exit code. The final
+check passes while a full audit still reports the original debt.
 
 ## 7. Rollout Checklist
 
@@ -367,4 +307,4 @@ still demonstrates the workflow with the fallbacks documented in
 - [ ] Generated files excluded by header/path, never hand-edited
 - [ ] Gate files protected by CODEOWNERS + `check-gate-integrity.sh`
 - [ ] Burn-down plan with one package/category per iteration
-- [ ] Multi-module: per-module loop verified for changed modules
+- [ ] Multi-module coverage verified for changed modules
