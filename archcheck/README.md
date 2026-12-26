@@ -34,8 +34,11 @@ Exit codes follow the `go/analysis` multichecker contract:
 
 - `0` — no findings (text mode); with `-json`, also reported when findings
   exist (the multichecker `-json` mode exits `0`; that is what `gek` parses)
-- `1` — config error, package load error, or analyzer error
-- `2` — usage or flag parse error (unknown flag, bad flag value)
+- `1` — config error, package load error, or analyzer error, including
+  top-level `-config` / `-min-severity` validation errors (missing argument,
+  invalid value)
+- `2` — multichecker flag parse error (for example an unknown flag, or mixed
+  `-version` usage)
 - `3` — findings were reported (text mode)
 
 When invoked through `gek` (`check-architecture`, `verify`, `diff`, `audit`),

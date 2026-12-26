@@ -120,9 +120,9 @@ disappears. `gek gate-integrity` (and `gek diff`) reports
 `GITIGNORE-HIDDEN <file>` for the **root-level** gate-file candidates:
 `.golangci.yml`, `.golangci.yaml`, `.archcheck.yaml`, `archcheck.yaml`,
 `kit-severity.y(a)ml`, `.go-kit-version`, `Makefile.kit`, `AGENTS.md`,
-`.gitlab-ci.yml`, and `docs/project-specific-rules.md`. The check is
-root-only: CI configs or gate configs nested in subdirectories are not part
-of this candidate set. `gek init` warns before adoption.
+`.gitlab-ci.yml`, `.github/workflows`, `ci/`, and
+`docs/project-specific-rules.md`. Nested CI configs or gate configs in
+subdirectories are not checked. `gek init` warns before adoption.
 Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
 `git add` the file.
 
@@ -209,7 +209,8 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
   typos (for example `protected_package` or `boundary`). Compare keys against
   the template/schema and re-run.
 - **Exit 3, findings:** diagnostics start with `[ARCH001]`–`[ARCH005]` and
-  include remediation. Exit 3 is "findings reported", not a tool crash.
+  include remediation. Exit 3 is "findings reported", not a tool crash
+  (text mode; with `-json`, findings are reported with exit `0`).
 - **`go vet -vettool=$(which archcheck) ./...`:** requires `ARCHCHECK_CONFIG` or
   auto-discovery from the package directory upward; it writes findings through
   the vet protocol. If it behaves differently from direct `archcheck ./...`,

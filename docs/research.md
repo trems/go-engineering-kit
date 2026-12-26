@@ -131,8 +131,10 @@ golangci-lint 2.16.0):
   `analysistest` suite covering positive and negative cases, including
   error-path returns, aliases, generics, generated-file skipping, and YAML
   boundary globs.
-- `archcheck` fails closed (exit 1) on missing config, unknown YAML keys, or
-  invalid config; usage/flag parse errors exit 2; findings are reported with
+- `archcheck` fails closed (exit 1) on missing config, unknown YAML keys,
+  invalid config, and top-level `-config`/`-min-severity` validation errors;
+  multichecker flag parse errors (unknown flag) exit 2; findings are reported
+  with
   exit 3 in text mode (with `-json`, findings are reported with exit 0) and
   the `[ARCH00X]` prefix.
 - `gek diff` fails closed (exit 2) when the base revision or merge-base

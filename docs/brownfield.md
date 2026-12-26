@@ -336,7 +336,8 @@ gek compare --baseline before.json --current after.json
 ```
 
 `gek compare` only counts when the two reports carry matching comparability
-evidence (same effective configs, severity policy, tool versions, and module
+evidence (same effective configs, severity policy, tool versions including
+`gek_commit` and `go_platform`, and module
 plan — see the
 [Rule Catalog](rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare));
 otherwise it returns exit `0` with `comparable: false` and the reasons instead
@@ -352,6 +353,12 @@ Known limitations — keep them in mind when presenting replay numbers:
   effort; those require a real pilot with reviewers.
 - Unmapped file renames appear as `fixed` + `new` pairs; use `--rename
   old=new` to keep them `existing` when you know the mapping.
+- `gek_commit` and `go_platform` must be non-empty and identical for reports
+  to compare. Source builds without `-ldflags -X` stamping report
+  `gek_commit: "unknown"`, so two unstamped builds from different commits
+  still compare as comparable; stamp release and pilot builds with
+  `RELEASE_COMMIT=<sha>` (or `-ldflags -X` of the commit SHA) and never
+  compare a stamped report against an unstamped one.
 - External pilot evidence (sample size, versions, per-rule false blocks and
   confirmed problems) is still pending real repository inputs; M8/M9 and
   v1.0 stay blocked on it. Do not present replay counts as pilot results.

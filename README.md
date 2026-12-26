@@ -286,8 +286,10 @@ stable rule ID and include remediation.
 | `[ARCH005]` | `passthrough` (experimental) | Flags simple forwarding wrappers. Disabled by default, audit severity when enabled unless overridden. |
 
 Config schema and starter: [`templates/archcheck.yaml`](templates/archcheck.yaml).
-Exit codes: `0` clean, `1` config/load/analysis error, `2` usage/flag parse
-error, `3` findings in text mode (with `-json`, findings are reported with exit
+Exit codes: `0` clean, `1` config/load/analysis error (including top-level
+`-config`/`-min-severity` validation errors), `2` multichecker flag parse
+error (for example an unknown flag), `3` findings in text mode (with `-json`,
+findings are reported with exit
 `0`; that is the mode `gek` parses).
 `gek explain --list` / `gek explain <RULE_ID>` prints the offline rationale,
 examples, fix, and verified config keys of each rule (see the

@@ -104,8 +104,10 @@ ARCHCHECK_CONFIG="$PWD/archcheck.yaml" go vet -vettool="$(which archcheck)" ./..
 
 Config discovery walks upward from the package/CWD to `go.mod` looking for
 `archcheck.yaml` or `.archcheck.yaml`; missing config, invalid YAML, or unknown
-keys fail with exit `1`. Unknown flags or bad flag values exit `2` (multichecker
-usage error). Findings report exit `3` in text mode and clean exits `0`; with
+keys fail with exit `1`, as do top-level `-config`/`-min-severity` validation
+errors (missing argument, invalid value). Multichecker flag parse errors (an
+unknown flag, mixed `-version` usage) exit `2`. Findings report exit `3` in
+text mode and clean exits `0`; with
 `-json`, findings are reported in the JSON document with exit `0` (the mode
 `gek` parses). Under `go vet -vettool`, the vettool runs from each package's
 directory, so a relative `ARCHCHECK_CONFIG` resolves per package — use an
@@ -256,8 +258,10 @@ Comparability is verified before any counts are produced:
   bytes (including embedded defaults) must match;
 - `policy_digest` — profile, multi-module setting, tags, fail-on-advisory,
   severity config bytes, and sorted rule overrides must match;
-- `versions` — `gek`, `go`, and `golangci-lint` (plus `archcheck` when
-  configured) must match;
+- `versions` — `gek`, `gek_commit`, `go`, `go_platform`, and `golangci-lint`
+  (plus `archcheck` when configured) must match. Audit reports produced by
+  `gek` builds without these keys (pre-`gek_commit`/`go_platform` versions)
+  fail closed as not comparable;
 - `module_plan.discovered`/modules must match, and both reports must carry
   `tool_stats` with the same set of tools having run.
 

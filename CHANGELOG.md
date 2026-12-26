@@ -6,9 +6,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing is published yet: the entries below describe work **implemented and
-accepted locally on this repository's working tree — no release binaries have
-been published, and nothing after the released `v0.2.0` baseline is tagged**.
+No release binaries are published yet; nothing after the released `v0.2.0`
+baseline is tagged. The entries below describe work **implemented and
+accepted locally on this repository's working tree**.
 
 ### v0.3.0 (M6) — one CLI before the first pilot (local, not published)
 

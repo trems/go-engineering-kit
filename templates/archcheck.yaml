@@ -8,9 +8,11 @@
 # or set ARCHCHECK_CONFIG=/absolute/path/to/archcheck.yaml (also for
 # `go vet -vettool`, where relative paths resolve per package directory).
 #
-# Exit codes follow multichecker: 0 clean, 1 config/load/analysis error,
-# 2 usage/flag parse error, 3 findings reported in text mode (-json reports
-# findings with exit 0). Every finding starts with [ARCH00X] and a remediation.
+# Exit codes follow multichecker: 0 clean, 1 config/load/analysis error
+# (including -config/-min-severity validation errors), 2 multichecker flag
+# parse error (e.g. unknown flag), 3 findings reported in text mode (-json
+# reports findings with exit 0). Every finding starts with [ARCH00X] and a
+# remediation.
 version: 1
 
 # Skip generated files (// Code generated ... DO NOT EDIT.) in all analyzers.
