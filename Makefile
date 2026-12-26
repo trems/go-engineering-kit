@@ -8,10 +8,14 @@ GEK_BIN ?= bin/gek
 ARCHCHECK_BIN ?= bin/archcheck
 PROFILES := minimal standard strict
 FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
+RELEASE_VERSION ?= 0.4.0-dev
+RELEASE_OUT ?= dist
+RELEASE_COMMIT ?= unknown
+RELEASE_DATE ?= 1970-01-01T00:00:00Z
 
 .PHONY: help build-gek test-gek build-archcheck test-archcheck \
 	verify-profiles dogfood test-examples test-fixtures test-brownfield test-negative \
-	test-gate-integrity test-s38 test-makefile-ci verify-all clean
+	test-gate-integrity test-s38 test-makefile-ci release-artifacts verify-all clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -63,6 +67,9 @@ test-s38: ## Run S38 semantic contract suite
 
 test-makefile-ci: ## Run Makefile.kit, CI YAML, and verify_all skip tests
 	sh tests/test_makefile_and_ci.sh
+
+release-artifacts: ## Build reproducible release archives + SHA256SUMS into $(RELEASE_OUT)
+	$(GO) run ./kit/cmd/release --version "$(RELEASE_VERSION)" --commit "$(RELEASE_COMMIT)" --date "$(RELEASE_DATE)" --out "$(RELEASE_OUT)" --verify
 
 verify-all: ## Run every suite with timing summary
 	sh tests/verify_all.sh

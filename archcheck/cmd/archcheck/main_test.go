@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -508,6 +509,120 @@ var _ = domain.Task{}
 					t.Errorf("output missing %q:\n%s", tc.want, out)
 				}
 			})
+		}
+	})
+}
+
+func TestIsVersionRequest(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"bare flag", []string{"-version"}, true},
+		{"double dash", []string{"--version"}, true},
+		{"with packages", []string{"-version", "./..."}, false},
+		{"config plus version must fail closed", []string{"-config", "missing.yaml", "--version", "./..."}, false},
+		{"version plus config", []string{"--version", "-config", "a.yaml"}, false},
+		{"no flag", []string{"./..."}, false},
+		{"analyzer flag untouched", []string{"-ctorbypass.config", "a.yaml", "./..."}, false},
+		{"prefix not matched", []string{"-versioned"}, false},
+		{"no dash not matched", []string{"version"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isVersionRequest(tc.args); got != tc.want {
+				t.Errorf("isVersionRequest(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrintVersion(t *testing.T) {
+	var buf bytes.Buffer
+	printVersion(&buf)
+	out := buf.String()
+	want := "archcheck " + version + " (commit " + commit + ", built " + date + ", "
+	if !strings.HasPrefix(out, want) || !strings.HasSuffix(out, ")\n") {
+		t.Errorf("printVersion output = %q, want prefix %q and trailing )\\n", out, want)
+	}
+	// No redundant "go " literal before runtime.Version() (which is "goX.Y.Z").
+	if strings.Contains(out, " go go") {
+		t.Errorf("printVersion output contains redundant 'go go': %q", out)
+	}
+}
+
+func TestBinaryVersionFlag(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test builds archcheck")
+	}
+	moduleRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "archcheck")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/archcheck")
+	build.Dir = moduleRoot
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build archcheck: %v\n%s", err, out)
+	}
+
+	t.Run("-version exits 0 with no config or packages", func(t *testing.T) {
+		// Run from an empty directory with no archcheck.yaml anywhere: the
+		// version path must short-circuit before config discovery.
+		cmd := exec.CommandContext(t.Context(), bin, "-version")
+		cmd.Dir = t.TempDir()
+		cmd.Env = cleanEnv()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("-version failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		if !strings.HasPrefix(text, "archcheck ") || !strings.Contains(text, "(commit unknown") {
+			t.Errorf("unexpected version output:\n%s", text)
+		}
+	})
+
+	t.Run("--version also exits 0", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), bin, "--version")
+		cmd.Dir = t.TempDir()
+		cmd.Env = cleanEnv()
+		if out, err := cmd.Output(); err != nil {
+			t.Fatalf("--version failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("-config missing --version mixed args fail closed with exit 1", func(t *testing.T) {
+		// Regression: --version among other args must NOT bypass config
+		// validation; only a standalone -version exits 0 early.
+		cmd := exec.CommandContext(t.Context(), bin, "-config", filepath.Join(t.TempDir(), "nope.yaml"), "--version", "./...")
+		cmd.Dir = t.TempDir()
+		cmd.Env = cleanEnv()
+		out, err := cmd.CombinedOutput()
+		if !isExitCode(err, 1) {
+			t.Fatalf("exit = %v, want 1 (fail closed)\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "cannot read config") {
+			t.Errorf("output not actionable:\n%s", out)
+		}
+	})
+
+	t.Run("go vet -vettool does not trigger version output", func(t *testing.T) {
+		cfg := "version: 1\nprotected_packages:\n  - \"**/domain\"\n  - \"**/domain/**\"\nctorbypass:\n  enabled: true\n  constructor_prefixes: [\"New\"]\ncrossconv:\n  enabled: false\ndomainfields:\n  enabled: false\nboundaries: []\n"
+		dir := writeModule(t, cfg, map[string]string{
+			"domain/domain.go":   "package domain\n\ntype Task struct{ id string }\n",
+			"service/service.go": "package service\n",
+		})
+		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
+		cmd.Dir = dir
+		cmd.Env = cleanEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go vet -vettool broke after -version support: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), "archcheck ") && strings.Contains(string(out), "(commit") {
+			t.Errorf("version banner leaked into vet output:\n%s", out)
 		}
 	})
 }
