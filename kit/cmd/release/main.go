@@ -94,7 +94,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *verifyFlag {
-		if err := verifySums(outDir, len(sums)); err != nil {
+		if err := verifySums(outDir, sums); err != nil {
 			fmt.Fprintf(stderr, "release: %v\n", err)
 			return 2
 		}
@@ -267,19 +267,22 @@ func isRepoRoot(dir string) bool {
 }
 
 func buildEnv(goos, goarch string) []string {
-	env := make([]string, 0, len(os.Environ())+4)
+	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
 		case "GOOS", "GOARCH", "CGO_ENABLED", "GOWORK", "GOFLAGS",
 			// Architecture/experiment and toolchain selectors change codegen
 			// or trigger network downloads; strip them and pin local.
-			"GOAMD64", "GOARM64", "GOARM", "GOEXPERIMENT", "GOTOOLCHAIN":
+			"GOAMD64", "GOARM64", "GOARM", "GOEXPERIMENT", "GOTOOLCHAIN",
+			// GOENV points at a user config file whose GOFLAGS/GOEXPERIMENT
+			// would leak into builds; disable it instead.
+			"GOENV":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=off", "GOTOOLCHAIN=local")
+	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off")
 }
 
 func ldflagsKit(ver, commit, date string) string {
@@ -423,28 +426,35 @@ func writeSums(outDir string, sums map[string]string) error {
 }
 
 // verifySums re-reads the on-disk SHA256SUMS (not the in-memory map) and
-// verifies every listed archive against it, so tampering with either the
-// archives or the checksum file itself is detected.
-func verifySums(outDir string, wantCount int) error {
+// verifies every listed archive against both the file and the expected sums,
+// so tampering with the archives or SHA256SUMS is detected even if both are
+// replaced coherently.
+func verifySums(outDir string, expected map[string]string) error {
 	data, err := os.ReadFile(filepath.Join(outDir, "SHA256SUMS"))
 	if err != nil {
 		return fmt.Errorf("read SHA256SUMS: %w", err)
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if len(lines) != wantCount {
-		return fmt.Errorf("SHA256SUMS has %d entries, want %d (file truncated or modified?)", len(lines), wantCount)
+	if len(lines) != len(expected) {
+		return fmt.Errorf("SHA256SUMS has %d entries, want %d (file truncated or modified?)", len(lines), len(expected))
 	}
+	seen := make(map[string]bool, len(expected))
 	for _, line := range lines {
 		want, name, ok := strings.Cut(line, "  ")
 		if !ok || want == "" || name == "" || strings.Contains(name, "/") {
 			return fmt.Errorf("malformed SHA256SUMS line %q", line)
 		}
+		exp, known := expected[name]
+		if !known || seen[name] {
+			return fmt.Errorf("SHA256SUMS lists unexpected or duplicate archive %q", name)
+		}
+		seen[name] = true
 		archive, err := os.ReadFile(filepath.Join(outDir, name))
 		if err != nil {
 			return fmt.Errorf("verify %s: %w", name, err)
 		}
 		got := sha256.Sum256(archive)
-		if hex.EncodeToString(got[:]) != want {
+		if hex.EncodeToString(got[:]) != want || want != exp {
 			return fmt.Errorf("checksum mismatch for %s (archive or SHA256SUMS modified after writing?)", name)
 		}
 	}

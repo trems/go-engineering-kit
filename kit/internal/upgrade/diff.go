@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"go-engineering-kit/kit/internal/diff"
 )
@@ -55,7 +56,10 @@ func unifiedDiff(ctx context.Context, oldLabel, newLabel string, oldContent, new
 // runGitDiff runs read-only git diff --no-index. started is false only when
 // git could not be exec'd at all; exitCode 0 means identical, 1 differs.
 func runGitDiff(ctx context.Context, dir, oldPath, newPath string) (stdout string, exitCode int, started bool, err error) {
-	cmd := diff.NewReadOnlyGitCmd(ctx, dir, "--no-pager", "diff", "--no-index", "-u",
+	// Pin EOL conversion off: core.autocrlf from the user's config otherwise
+	// strips CR from CRLF local lines in the diff output.
+	cmd := diff.NewReadOnlyGitCmd(ctx, dir, "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+		"--no-pager", "diff", "--no-index", "-u",
 		"--no-color", "--no-ext-diff", "--no-textconv", "--", oldPath, newPath)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
@@ -89,28 +93,43 @@ func runGitDiff(ctx context.Context, dir, oldPath, newPath string) (stdout strin
 func rewriteDiffHeaders(raw, oldLabel, newLabel string) string {
 	lines := strings.SplitAfter(raw, "\n")
 	start := -1
-	for i := 0; i < len(lines)-1; i++ {
-		if strings.HasPrefix(lines[i], "--- ") && strings.HasPrefix(lines[i+1], "+++ ") {
+	binary := false
+	for i, l := range lines {
+		if strings.HasPrefix(l, "Binary files ") && strings.HasSuffix(strings.TrimSpace(l), " differ") {
+			binary = true
+		}
+		if start < 0 && i < len(lines)-1 && strings.HasPrefix(l, "--- ") && strings.HasPrefix(lines[i+1], "+++ ") {
 			start = i + 2
-			break
 		}
 	}
 	var b strings.Builder
 	b.WriteString("--- " + oldLabel + "\n")
 	b.WriteString("+++ " + newLabel + "\n")
 	if start < 0 {
+		if binary {
+			b.WriteString("Binary files " + oldLabel + " and " + newLabel + " differ\n")
+		}
 		return b.String()
 	}
 	b.WriteString(strings.Join(lines[start:], ""))
-	out := b.String()
-	if len(out) > maxDiffBytes {
-		cut := strings.LastIndexByte(out[:maxDiffBytes], '\n')
-		if cut < 0 {
-			cut = maxDiffBytes
-		}
-		out = out[:cut+1] + "... diff truncated ...\n"
+	return truncateDiff(b.String())
+}
+
+// truncateDiff bounds a diff at maxDiffBytes and marks the cut explicitly,
+// backtracking to a UTF-8 rune boundary if no newline fits.
+func truncateDiff(out string) string {
+	if len(out) <= maxDiffBytes {
+		return out
 	}
-	return out
+	cut := strings.LastIndexByte(out[:maxDiffBytes], '\n')
+	if cut < 0 {
+		cut = maxDiffBytes
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		return out[:cut] + "\n... diff truncated ...\n"
+	}
+	return out[:cut+1] + "... diff truncated ...\n"
 }
 
 // fullReplaceDiff is the no-git fallback: every old line removed, every new
@@ -119,6 +138,10 @@ func fullReplaceDiff(oldLabel, newLabel string, oldContent, newContent []byte) s
 	var b strings.Builder
 	b.WriteString("--- " + oldLabel + "\n")
 	b.WriteString("+++ " + newLabel + "\n")
+	if bytes.IndexByte(oldContent, 0) >= 0 || bytes.IndexByte(newContent, 0) >= 0 {
+		b.WriteString("Binary files " + oldLabel + " and " + newLabel + " differ\n")
+		return b.String()
+	}
 	oldLines := splitKeepNewline(oldContent)
 	newLines := splitKeepNewline(newContent)
 	fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", startLine(oldLines), len(oldLines), startLine(newLines), len(newLines))
@@ -134,7 +157,7 @@ func fullReplaceDiff(oldLabel, newLabel string, oldContent, newContent []byte) s
 			b.WriteString("\n\\ No newline at end of file\n")
 		}
 	}
-	return b.String()
+	return truncateDiff(b.String())
 }
 
 func splitKeepNewline(data []byte) []string {

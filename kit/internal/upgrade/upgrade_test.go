@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	kitassets "go-engineering-kit"
 	"go-engineering-kit/kit/internal/adopt"
@@ -144,6 +145,86 @@ func TestUnifiedDiffNoTrailingNewline(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("diff missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestUnifiedDiffCRLFPreservesCR(t *testing.T) {
+	got, err := unifiedDiff(context.Background(), "a/f", "b/f", []byte("a\r\nb\r\n"), []byte("c\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-a\r\n", "-b\r\n", "+c\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("CRLF diff missing %q:\n%q", want, got)
+		}
+	}
+}
+
+func TestUnifiedDiffBinary(t *testing.T) {
+	want := "--- a/f\n+++ b/f\nBinary files a/f and b/f differ\n"
+	got, err := unifiedDiff(context.Background(), "a/f", "b/f", []byte("local\x00binary\n"), []byte("new\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("git binary diff = %q, want %q", got, want)
+	}
+	if fallback := fullReplaceDiff("a/f", "b/f", []byte("local\x00binary\n"), []byte("new\n")); fallback != want {
+		t.Fatalf("fallback binary diff = %q, want %q", fallback, want)
+	}
+}
+
+func TestTruncateDiffBoundsOutputAndUTF8(t *testing.T) {
+	if got := truncateDiff("small\n"); got != "small\n" {
+		t.Fatalf("small diff changed: %q", got)
+	}
+	// No newline in the first maxDiffBytes: the cut must land on a rune
+	// boundary (prefix "x" shifts the two-byte runes onto odd offsets).
+	huge := "x" + strings.Repeat("\u00e9", maxDiffBytes)
+	got := truncateDiff(huge)
+	if !utf8.ValidString(got) {
+		t.Fatal("truncated diff is not valid UTF-8")
+	}
+	if !strings.HasSuffix(got, "\n... diff truncated ...\n") {
+		t.Fatalf("missing truncation notice: %q", got[len(got)-60:])
+	}
+	if len(got) > maxDiffBytes+len("\n... diff truncated ...\n") {
+		t.Fatalf("truncated diff too large: %d bytes", len(got))
+	}
+}
+
+func TestUnifiedDiffNoGitFallbackTruncated(t *testing.T) {
+	emptyBin := t.TempDir()
+	t.Setenv("PATH", emptyBin)
+	big := []byte(strings.Repeat("line with enough text to exceed the limit\n", 4000))
+	got, err := unifiedDiff(context.Background(), "a/f", "b/f", big, []byte("new\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got, "... diff truncated ...\n") {
+		t.Fatalf("fallback diff missing truncation notice (len=%d)", len(got))
+	}
+	if len(got) > maxDiffBytes+len("... diff truncated ...\n") {
+		t.Fatalf("fallback diff not bounded: %d bytes", len(got))
+	}
+	if !strings.HasPrefix(got, "--- a/f\n+++ b/f\n@@ ") {
+		t.Fatalf("fallback diff headers wrong:\n%s", got[:80])
+	}
+}
+
+func TestDryRunBinaryLocalEditShowsBinaryNotice(t *testing.T) {
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, ".golangci.yml"), []byte("local\x00binary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, code, err := runJSON(t, Options{Target: target, Profile: "standard", DryRun: true, DryRunSet: true})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	a := actionFor(t, rep, ".golangci.yml")
+	wantDiff := "--- a/.golangci.yml\n+++ b/.golangci.yml\nBinary files a/.golangci.yml and b/.golangci.yml differ\n"
+	if a.Diff != wantDiff {
+		t.Fatalf("binary local edit diff = %q, want %q", a.Diff, wantDiff)
 	}
 }
 

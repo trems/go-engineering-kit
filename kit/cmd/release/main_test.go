@@ -170,7 +170,7 @@ func TestSumsFormatAndVerify(t *testing.T) {
 		t.Fatalf("SHA256SUMS =\n%s\nwant:\n%s", data, want)
 	}
 
-	if err := verifySums(outDir, len(sums)); err != nil {
+	if err := verifySums(outDir, sums); err != nil {
 		t.Fatalf("verifySums on untouched archives: %v", err)
 	}
 
@@ -179,7 +179,7 @@ func TestSumsFormatAndVerify(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("tampered"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("verifySums on tampered archive = %v, want checksum mismatch error", err)
 	}
 
@@ -192,14 +192,61 @@ func TestSumsFormatAndVerify(t *testing.T) {
 	if err := os.WriteFile(sumsPath, []byte(forged), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("verifySums on forged SHA256SUMS = %v, want checksum mismatch error", err)
 	}
-	// Truncated SHA256SUMS must also fail.
+	// A coherent forgery replacing both archive and SHA256SUMS must still fail
+	// against the expected in-memory sums.
+	if err := writeSums(outDir, sums); err != nil {
+		t.Fatal(err)
+	}
+	coherent := []byte("coherently forged archive")
+	if err := os.WriteFile(victim, coherent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	coherentSum := sha256.Sum256(coherent)
+	lines := strings.Split(strings.TrimRight(string(readArchive(t, sumsPath)), "\n"), "\n")
+	for i, line := range lines {
+		if strings.HasSuffix(line, "  "+filepath.Base(victim)) {
+			lines[i] = hex.EncodeToString(coherentSum[:]) + "  " + filepath.Base(victim)
+		}
+	}
+	if err := os.WriteFile(sumsPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("verifySums on coherent forgery = %v, want checksum mismatch error", err)
+	}
+	// Unexpected archive names with a matching entry count must fail too.
+	other := filepath.Join(outDir, "other.tar.gz")
+	if err := os.WriteFile(other, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherSum := sha256.Sum256([]byte("other"))
+	wrongNames := hexOf(t, darwin) + "  " + darwin + "\n" + hex.EncodeToString(otherSum[:]) + "  other.tar.gz\n"
+	if err := os.WriteFile(sumsPath, []byte(wrongNames), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("verifySums on unexpected archive name = %v, want unexpected-archive error", err)
+	}
+	// Restore original archives/sums, then check truncated SHA256SUMS.
+	if err := os.WriteFile(victim, []byte("go-engineering-kit_0.4.0-test_linux_amd64.tar.gz"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSums(outDir, sums); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySums(outDir, sums); err != nil {
+		t.Fatalf("verifySums after restore: %v", err)
+	}
 	if err := os.WriteFile(sumsPath, []byte("deadbeef  "+darwin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySums(outDir, len(sums)); err == nil || !strings.Contains(err.Error(), "want 2") {
+	if err := verifySums(outDir, sums); err == nil || !strings.Contains(err.Error(), "want 2") {
 		t.Fatalf("verifySums on truncated SHA256SUMS = %v, want entry-count error", err)
 	}
 }
@@ -286,6 +333,60 @@ func TestWriteFileAtomic(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".release-stage-") {
 			t.Errorf("staging file left behind: %s", e.Name())
 		}
+	}
+}
+
+// TestBuildEnvDisablesGoEnvConfig pins that caller env and `go env -w`
+// settings (GOFLAGS/GOEXPERIMENT in GOENV) cannot leak into release builds.
+func TestBuildEnvDisablesGoEnvConfig(t *testing.T) {
+	goenv := filepath.Join(t.TempDir(), "goenv")
+	if err := os.WriteFile(goenv, []byte("GOFLAGS=-tags=hostile\nGOEXPERIMENT=fieldtrack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", goenv)
+	t.Setenv("GOFLAGS", "-tags=hostile")
+	t.Setenv("GOEXPERIMENT", "fieldtrack")
+	t.Setenv("GOOS", "windows")
+	t.Setenv("GOARCH", "386")
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("GOWORK", "/tmp/forbidden.work")
+	t.Setenv("GOTOOLCHAIN", "go1.99.0")
+
+	env := buildEnv("linux", "amd64")
+	want := map[string]string{
+		"GOENV": "off", "GOFLAGS": "", "GOEXPERIMENT": "", "GOOS": "linux", "GOARCH": "amd64",
+		"CGO_ENABLED": "0", "GOWORK": "off", "GOTOOLCHAIN": "local",
+	}
+	seen := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if _, dup := seen[k]; dup && (k == "GOENV" || k == "GOFLAGS" || k == "GOEXPERIMENT" || k == "GOOS" || k == "GOARCH" || k == "CGO_ENABLED" || k == "GOWORK" || k == "GOTOOLCHAIN") {
+			t.Errorf("duplicate env key %s in buildEnv", k)
+		}
+		seen[k] = v
+	}
+	for k, v := range want {
+		got, ok := seen[k]
+		if k == "GOFLAGS" || k == "GOEXPERIMENT" {
+			if ok {
+				t.Errorf("buildEnv inherited %s=%q, want it absent", k, got)
+			}
+			continue
+		}
+		if !ok || got != v {
+			t.Errorf("buildEnv[%s] = %q (present=%v), want %q", k, got, ok, v)
+		}
+	}
+
+	// Prove the pinned env actually neutralizes the GOENV file for the go tool.
+	cmd := exec.CommandContext(t.Context(), "go", "env", "GOFLAGS", "GOEXPERIMENT")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go env with buildEnv: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("go env leaked GOENV settings through buildEnv:\n%s", out)
 	}
 }
 
