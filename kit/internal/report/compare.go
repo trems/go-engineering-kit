@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,7 +261,36 @@ func contextReasons(b, c *Report) []string {
 	if b.Context.MultiModule != c.Context.MultiModule {
 		out = append(out, fmt.Sprintf("context.multi_module mismatch: baseline %q vs current %q", b.Context.MultiModule, c.Context.MultiModule))
 	}
+	if bd, cd := dirScope(b.Context), dirScope(c.Context); bd != cd {
+		out = append(out, fmt.Sprintf("context.dir mismatch: baseline %q vs current %q", bd, cd))
+	}
 	return out
+}
+
+// dirScope normalizes the invocation target directory to a cleaned POSIX path
+// relative to the git root, so two checkouts of the same repo with the same
+// relative --dir stay comparable while different subtrees fail closed. Falls
+// back to the cleaned dir when there is no git root or the dir lies outside it.
+func dirScope(ctx *ReportContext) string {
+	if ctx == nil || strings.TrimSpace(ctx.Dir) == "" {
+		return ""
+	}
+	raw := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(ctx.Dir, "\\", "/")))
+	abs := ctx.Dir
+	if !filepath.IsAbs(abs) {
+		if cwd, err := os.Getwd(); err == nil {
+			abs = filepath.Join(cwd, abs)
+		}
+	}
+	if ctx.GitRoot != "" {
+		if rel, err := filepath.Rel(ctx.GitRoot, abs); err == nil {
+			rel = filepath.ToSlash(filepath.Clean(rel))
+			if rel == "." || (!strings.HasPrefix(rel, "../") && rel != "..") {
+				return rel
+			}
+		}
+	}
+	return raw
 }
 
 func evidenceReasons(side string, meta ComparableMeta) []string {

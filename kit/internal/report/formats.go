@@ -398,9 +398,20 @@ type sarifTool struct {
 	Driver sarifDriver `json:"driver"`
 }
 
+type sarifNotification struct {
+	Level   string       `json:"level"`
+	Message sarifMessage `json:"message"`
+}
+
+type sarifInvocation struct {
+	ExecutionSuccessful        bool                `json:"executionSuccessful"`
+	ToolExecutionNotifications []sarifNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
 type sarifRun struct {
-	Tool    sarifTool     `json:"tool"`
-	Results []sarifResult `json:"results"`
+	Tool        sarifTool         `json:"tool"`
+	Invocations []sarifInvocation `json:"invocations,omitempty"`
+	Results     []sarifResult     `json:"results"`
 }
 
 type sarifLog struct {
@@ -430,11 +441,11 @@ func RenderSARIF(r *Report) ([]byte, error) {
 			} else {
 				res.Level = "warning"
 			}
+		}
+		if f.Tool == "gate-integrity" && strings.TrimSpace(f.Message) == "" {
 			// Gate findings from gate.Collect carry no linter text; mirror
-			// the GitLab renderer so message.text is never empty.
-			if f.Message == "" {
-				res.Message.Text = "gate integrity finding"
-			}
+			// the GitLab renderer so message.text is never blank.
+			res.Message.Text = "gate integrity finding"
 		}
 		if p := findingPath(r, f); p != "" {
 			loc := sarifLocation{
@@ -480,15 +491,52 @@ func RenderSARIF(r *Report) ([]byte, error) {
 	if r != nil {
 		version = r.Versions["gek"]
 	}
+	run := sarifRun{
+		Tool:        sarifTool{Driver: sarifDriver{Name: "gek", Version: version, Rules: rules}},
+		Invocations: sarifInvocations(r.Notes),
+		Results:     results,
+	}
 	log := sarifLog{
 		Version: "2.1.0",
 		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
-		Runs: []sarifRun{{
-			Tool:    sarifTool{Driver: sarifDriver{Name: "gek", Version: version, Rules: rules}},
-			Results: results,
-		}},
+		Runs:    []sarifRun{run},
 	}
 	return json.MarshalIndent(log, "", "  ")
+}
+
+// errorNotes returns notes indicating the run was not fully successful (a
+// failed or incomplete tool step), mirroring compare's non-comparability
+// signals; informational design-metrics notes are exempt.
+func errorNotes(notes []string) []string {
+	var out []string
+	for _, note := range notes {
+		low := strings.ToLower(strings.TrimSpace(note))
+		if low == "" || strings.HasPrefix(low, "design metrics") || strings.Contains(low, "explain-metrics") {
+			continue
+		}
+		if strings.Contains(low, "error:") || strings.Contains(low, "incomplete") || strings.Contains(low, "fatal") {
+			out = append(out, note)
+		}
+	}
+	return out
+}
+
+// sarifInvocations marks a run whose tool steps failed (error notes attached by
+// devSession.finish before the report is rendered) so SARIF consumers cannot
+// mistake a partial run for a successful one; clean runs return nil.
+func sarifInvocations(notes []string) []sarifInvocation {
+	bad := errorNotes(notes)
+	if len(bad) == 0 {
+		return nil
+	}
+	notifs := make([]sarifNotification, 0, len(bad))
+	for _, note := range bad {
+		notifs = append(notifs, sarifNotification{Level: "error", Message: sarifMessage{Text: note}})
+	}
+	return []sarifInvocation{{
+		ExecutionSuccessful:        false,
+		ToolExecutionNotifications: notifs,
+	}}
 }
 
 func sarifLevelRank(level string) int {
@@ -541,6 +589,14 @@ func RenderSummary(r *Report) string {
 	}
 	fmt.Fprintf(&b, "**Findings:** %d total — %d blocking, %d advisory, %d audit\n\n",
 		r.Summary.Total, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit)
+	// A zero-finding count with a failed tool step is not a clean pass.
+	if bad := errorNotes(r.Notes); len(bad) > 0 {
+		b.WriteString("**Run errors:**\n\n")
+		for _, note := range bad {
+			fmt.Fprintf(&b, "- %s\n", mdEscape(note))
+		}
+		b.WriteByte('\n')
+	}
 	if r.GateChecked {
 		writeSummaryGate(&b, r.GateFindings)
 	}

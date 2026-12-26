@@ -279,6 +279,27 @@ func TestCompareReportsFailsClosedOnMissingEvidence(t *testing.T) {
 	}
 }
 
+// Two checkouts of the same repo with the same relative --dir stay comparable;
+// only the repo-relative target matters, not the absolute checkout path.
+func TestCompareSameRelativeDirInDifferentCheckoutsComparable(t *testing.T) {
+	b := comparableReportWith(compareTestFinding("golangci-lint", "errcheck", "a.go", "unchecked", 1))
+	c := comparableReportWith(compareTestFinding("golangci-lint", "errcheck", "a.go", "unchecked", 9))
+	b.Report.Context.GitRoot = "/worktrees/one"
+	b.Report.Context.Dir = "/worktrees/one/sub"
+	c.Report.Context.GitRoot = "/worktrees/two"
+	c.Report.Context.Dir = "/worktrees/two/sub"
+	ok, reasons := CheckComparableReports(b, c)
+	if !ok {
+		t.Fatalf("same relative --dir across checkouts must stay comparable: %v", reasons)
+	}
+	// A different subtree in the same repo fails closed with a concrete reason.
+	c.Report.Context.Dir = "/worktrees/two/other"
+	ok, reasons = CheckComparableReports(b, c)
+	if ok || !hasReason(reasons, "context.dir mismatch") {
+		t.Fatalf("different subtrees must be non-comparable with a dir reason: ok=%v reasons=%v", ok, reasons)
+	}
+}
+
 func TestCheckComparableRejectsNonAuditCommands(t *testing.T) {
 	commands := []string{"diff", "check", "verify", "check-architecture", "test", "test-race", "unknown"}
 	for _, cmd := range commands {
@@ -348,6 +369,16 @@ func TestCompareNonComparableReasons(t *testing.T) {
 			name:   "different multi_module",
 			mutate: func(_, c *ComparableReport) { c.Report.Context.MultiModule = "off" },
 			want:   "context.multi_module mismatch",
+		},
+		{
+			name: "different --dir target",
+			mutate: func(b, c *ComparableReport) {
+				b.Report.Context.GitRoot = "/repo"
+				b.Report.Context.Dir = "/repo/a"
+				c.Report.Context.GitRoot = "/repo"
+				c.Report.Context.Dir = "/repo/b"
+			},
+			want: "context.dir mismatch",
 		},
 		{
 			name:   "baseline context missing",

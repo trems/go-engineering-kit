@@ -267,7 +267,10 @@ func TestRenderSARIF(t *testing.T) {
 func TestGateFindingWithoutTextHasNonEmptyMessage(t *testing.T) {
 	r := NewReport("diff", nil, nil, nil)
 	r.GateChecked = true
-	r.GateFindings = []GateFinding{{Tag: "GATE-CONFIG", File: ".golangci.yml", High: true}}
+	r.GateFindings = []GateFinding{
+		{Tag: "GATE-CONFIG", File: ".golangci.yml", High: true},
+		{Tag: "GATE-FILE", File: "AGENTS.md", High: true, Text: "   "},
+	}
 
 	sdata, err := RenderSARIF(r)
 	if err != nil {
@@ -285,8 +288,13 @@ func TestGateFindingWithoutTextHasNonEmptyMessage(t *testing.T) {
 	if err := json.Unmarshal(sdata, &log); err != nil {
 		t.Fatalf("invalid SARIF JSON: %v", err)
 	}
-	if msg := log.Runs[0].Results[0].Message.Text; strings.TrimSpace(msg) == "" {
-		t.Fatalf("SARIF message.text must not be empty for a gate finding without Text")
+	if len(log.Runs) != 1 || len(log.Runs[0].Results) != 2 {
+		t.Fatalf("expected 2 SARIF results, got %+v", log.Runs)
+	}
+	for i, res := range log.Runs[0].Results {
+		if msg := res.Message.Text; strings.TrimSpace(msg) == "" {
+			t.Fatalf("SARIF message.text must not be empty for gate result %d", i)
+		}
 	}
 
 	gdata, err := RenderGitLabCodeQuality(r)
@@ -299,8 +307,108 @@ func TestGateFindingWithoutTextHasNonEmptyMessage(t *testing.T) {
 	if err := json.Unmarshal(gdata, &issues); err != nil {
 		t.Fatalf("invalid GitLab JSON: %v", err)
 	}
-	if desc := issues[0].Description; strings.TrimSpace(desc) == "" {
-		t.Fatalf("GitLab description must not be empty for a gate finding without Text")
+	if len(issues) != 2 {
+		t.Fatalf("expected 2 GitLab issues, got %d", len(issues))
+	}
+	for i, is := range issues {
+		if desc := is.Description; strings.TrimSpace(desc) == "" {
+			t.Fatalf("GitLab description must not be empty for gate issue %d", i)
+		}
+	}
+}
+
+// A gate-integrity finding carried with a non-empty severity (no severity
+// fallback path) must still get the textless-message fallback in SARIF.
+func TestSARIFGateFallbackIndependentOfSeverity(t *testing.T) {
+	r := NewReport("diff", nil, nil, []Finding{
+		{Tool: "gate-integrity", Rule: "GATE-FILE", Severity: "advisory", File: "AGENTS.md", Message: " "},
+	})
+	data, err := RenderSARIF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &log); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	if msg := log.Runs[0].Results[0].Message.Text; strings.TrimSpace(msg) == "" {
+		t.Fatal("textless gate finding with non-empty severity must still get a fallback message")
+	}
+}
+
+// check/verify/test render SARIF even when a tool step failed, so the failure
+// notes must appear as invocations[].executionSuccessful=false.
+func TestSARIFInvocationsOnToolErrorNotes(t *testing.T) {
+	render := func(t *testing.T, r *Report) map[string]any {
+		t.Helper()
+		data, err := RenderSARIF(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log map[string]any
+		if err := json.Unmarshal(data, &log); err != nil {
+			t.Fatalf("invalid SARIF JSON: %v", err)
+		}
+		return log
+	}
+	run := func(t *testing.T, r *Report) map[string]any {
+		t.Helper()
+		return render(t, r)["runs"].([]any)[0].(map[string]any)
+	}
+
+	failed := NewReport("check", nil, nil, nil)
+	failed.Notes = []string{"error: go-test: package broken: exit 2"}
+	failedRun := run(t, failed)
+	inv, ok := failedRun["invocations"].([]any)
+	if !ok || len(inv) != 1 {
+		t.Fatalf("failed run must carry one invocation, got %v", failedRun["invocations"])
+	}
+	inv0 := inv[0].(map[string]any)
+	if inv0["executionSuccessful"] != false {
+		t.Fatalf("executionSuccessful must be false, got %v", inv0["executionSuccessful"])
+	}
+	notifs := inv0["toolExecutionNotifications"].([]any)
+	if len(notifs) != 1 {
+		t.Fatalf("expected 1 notification, got %v", notifs)
+	}
+	n := notifs[0].(map[string]any)
+	if n["level"] != "error" ||
+		n["message"].(map[string]any)["text"] != "error: go-test: package broken: exit 2" {
+		t.Fatalf("notification must carry the error note, got %v", n)
+	}
+
+	// Informational design-metrics notes must not mark the run failed.
+	info := NewReport("check", nil, nil, nil)
+	info.Notes = []string{"design metrics skipped: telemetry unavailable"}
+	if _, ok := run(t, info)["invocations"]; ok {
+		t.Fatal("informational notes must not produce invocations")
+	}
+
+	// A clean run omits invocations entirely.
+	if _, ok := run(t, NewReport("check", nil, nil, nil))["invocations"]; ok {
+		t.Fatal("clean run must not carry invocations")
+	}
+}
+
+// The summary must surface failed-tool notes instead of looking like a clean
+// pass with zero findings.
+func TestSummarySurfacesErrorNotes(t *testing.T) {
+	r := NewReport("check", nil, nil, nil)
+	r.Notes = []string{"error: go-test: package broken: exit 2", "design metrics skipped: telemetry unavailable"}
+	out := RenderSummary(r)
+	if !strings.Contains(out, "**Run errors:**") || !strings.Contains(out, "error: go-test: package broken: exit 2") {
+		t.Fatalf("error note missing from summary:\n%s", out)
+	}
+	if strings.Contains(out, "design metrics skipped") {
+		t.Fatalf("informational note must not surface as a run error:\n%s", out)
 	}
 }
 
