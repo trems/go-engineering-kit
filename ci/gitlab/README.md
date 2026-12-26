@@ -6,11 +6,11 @@
 sets up cached tools).
 
 > **Test status:** `gek` subcommands and gate-integrity logic are tested
-> locally by the kit's Go and shell test suites. The GitLab YAML is
-> YAML-validated and schema-reviewed (every job has a `script:`,
-> stages/needs/rules/artifacts use standard GitLab keywords), but it has **not**
-> been executed on a live GitLab instance. Expect to adjust image names, runner
-> tags, proxy settings, and artifact policies.
+> locally by the kit's Go and shell test suites. Both CI examples (GitLab
+> `ci/gitlab/.gitlab-ci.yml` and GitHub `ci/github/go-quality.yml`) are
+> syntax-validated and schema-reviewed, but have **not** been executed on live
+> remote runners. Expect to adjust image names, runner tags, proxy settings,
+> and artifact policies.
 
 > **Corporate CI adapter boundary:** this pipeline is a standalone example.
 > Keep organization-specific runner tags, registry images, proxy mirrors,
@@ -23,8 +23,14 @@ sets up cached tools).
 `archcheck` diff filtering, multi-module discovery, build tags
 (`--tags` / `KIT_GO_TAGS`), severity tiers (`--rule-severity`,
 `--severity-config`, `--fail-on-advisory`), integrated gate-integrity checks,
-and JSON/Markdown reports — no copied shell scripts or kit source checkout
-needed in the consuming repo.
+and JSON/Markdown reports — no copied shell scripts and no default kit source
+checkout inside the consuming repository root.
+
+The pipeline uses a **preinstalled-binary model**: jobs expect `gek` (and
+optional `archcheck`) to be preinstalled on the runner image or on `PATH`.
+Optional out-of-tree source directories (`GEK_SRC_DIR`, `ARCHCHECK_SRC_DIR`)
+may be set to build from source outside the consumer repo root when not
+preinstalled.
 
 Validate the pipeline with CI Lint on the target instance. Keep
 `cache:key:files` within your instance's entry limit (e.g. `go.sum` on
@@ -35,7 +41,7 @@ instances with a two-entry limit). See
 
 | Job | Stage | When | What |
 |---|---|---|---|
-| `prepare-tools` | prepare | every pipeline | Ensures pinned `golangci-lint` v2.16.0, `gek` (offline `CGO_ENABLED=0 GOPROXY=off` build), and optional `archcheck` are available in `bin/` artifacts; verifies `.golangci.yml` |
+| `prepare-tools` | prepare | every pipeline | Verifies preinstalled `golangci-lint` v2.16.0, `gek`, and optional `archcheck` (building from optional out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` only if configured) into `bin/` artifacts; verifies `.golangci.yml` |
 | `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `gek diff --base "$MERGE_BASE"` (changed code only + gate integrity — never full-repo lint) |
 | `mr-incremental-whole-files` | fast | MR with `KIT_WHOLE_FILES=1` | Same with `--whole-files` (strict "clean modified files" mode) |
 | `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `gek test-race` — runs race tests (in a CGO-enabled job where platform/packages require it) without blocking on historical lint debt in untouched files |
@@ -52,7 +58,9 @@ instances with a two-entry limit). See
   present at the pinned version. If your runners are offline or use an internal
   proxy, preinstall/mirror `golangci-lint`, `gek`, and `archcheck` in an
   internal image (keep versions pinned).
-- **CGO and race tests:** `gek` builds cleanly with `CGO_ENABLED=0 GOPROXY=off`.
+- **CGO and race tests:** `gek` builds with `go build -o bin/gek ./kit/cmd/gek`
+  (offline with `CGO_ENABLED=0 GOPROXY=off` given a warm module cache after
+  `go mod download` for `yaml.v3`).
   For `gek test-race` and `gek verify`, `-race` may require `CGO_ENABLED=1` and
   a C compiler depending on platform and packages (e.g. on Linux with
   `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4 `darwin/arm64`

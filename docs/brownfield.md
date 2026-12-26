@@ -269,8 +269,9 @@ and run **with no kit checkout in scope**. The fixture has no `archcheck` config
 and uses the embedded `standard` profile.
 
 ```sh
-# From the kit checkout once:
-CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek-walk/gek ./kit/cmd/gek
+# From the kit checkout once (offline variant requires a warm module cache after `go mod download`):
+go build -o /tmp/gek-walk/gek ./kit/cmd/gek
+# Offline: CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek-walk/gek ./kit/cmd/gek
 export PATH="/tmp/gek-walk:$PATH"
 
 # Copy fixture to an unrelated temp dir (no kit checkout needed after this):

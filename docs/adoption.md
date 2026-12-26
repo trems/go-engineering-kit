@@ -10,7 +10,8 @@ version kit files.
 
 Prerequisites: Go toolchain, `golangci-lint` v2.16.0 (matching the profiles'
 schema; another v2 release works after `config verify`), `git`, and the `gek`
-binary (built offline with `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
+binary (`go build -o bin/gek ./kit/cmd/gek`; offline variant with a warm
+module cache after `go mod download`: `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
 Optional: `archcheck` (built from `archcheck/cmd/archcheck` and placed beside
 `gek` or on `PATH`) for architecture rules, including experimental ARCH005.
 Race tests (`gek test-race` and `gek verify`) may require `CGO_ENABLED=1` and a
@@ -112,6 +113,8 @@ detector is unavailable.
 
 6. **Wire CI.** Copy or merge the pipeline example for your platform:
    [GitLab](../ci/gitlab/.gitlab-ci.yml), [GitHub](../ci/github/go-quality.yml).
+   Both CI examples are syntax-validated only and have **not** been executed on
+   live remote runners.
    If your main build uses `CGO_ENABLED=0`, run `gek test-race` / `gek verify`
    in a separate `CGO_ENABLED=1` job with a C compiler when your platform or
    packages require it (e.g. Linux with `CGO_ENABLED=0`). When the race detector
@@ -139,7 +142,9 @@ gek verify --dir services/billing
 ```
 
 `gek init` writes only embedded configs inside `--target`. `gek` itself builds
-cleanly offline with `CGO_ENABLED=0 GOPROXY=off`. For `gek check` / `gek diff`,
+with `go build -o bin/gek ./kit/cmd/gek` (and offline with
+`CGO_ENABLED=0 GOPROXY=off` given a warm module cache after `go mod download`).
+For `gek check` / `gek diff`,
 CGO requirements depend on whether your packages import C. For `gek test-race`
 and `gek verify`, `-race` may require `CGO_ENABLED=1` and a C compiler depending
 on platform and packages (e.g. Linux with `CGO_ENABLED=0` fails with

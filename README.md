@@ -18,12 +18,14 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.2.0](CHANGELOG.md) shipped the earlier engine,
-profiles, and ARCH001–004. **v0.3.0 (M6)** replaces `kit-engine` and the shell
-wrappers with the unified `gek` CLI (implemented in this working tree, pending
-acceptance; see [roadmap](ROADMAP.md)). Versioned release binaries are planned
-for v0.4.0 at `github.com/trems/go-engineering-kit` (`main`); until then build
-`gek` and `archcheck` from source.
+**Release status.** [v0.2.0](CHANGELOG.md) is the latest released baseline
+(profiles, earlier engine, ARCH001–004). **M5–M5.5** (experimental ARCH005 and
+design metrics) are **unreleased**. **v0.3.0 (M6)** replaces `kit-engine` and
+the shell wrappers with the unified `gek` CLI (implemented in this working tree,
+pending acceptance / not yet released; see [roadmap](ROADMAP.md)). Versioned
+release binaries are planned for v0.4.0 at
+`github.com/trems/go-engineering-kit` (`main`); until then build `gek` and
+`archcheck` from source.
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
 using only `gek` to see an existing lint issue pass and a newly introduced one
@@ -31,13 +33,16 @@ fail.
 
 ## Build `gek` (and optional `archcheck`)
 
-`gek` builds offline with zero CGO dependency and embeds all canonical profiles
-and templates:
+`gek` embeds all canonical profiles and templates and builds cleanly without
+CGO:
 
 ```sh
-CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
+go build -o bin/gek ./kit/cmd/gek
 # Optional: needed for archcheck rules / strict profile
 (cd archcheck && go build -o ../bin/archcheck ./cmd/archcheck)
+
+# Offline variant (requires a warm module cache, e.g. after `go mod download` for yaml.v3):
+CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 ```
 
 Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
@@ -105,8 +110,9 @@ valid JSON document with `--format json`, including on gate-only changes).
 [GitLab](ci/gitlab/.gitlab-ci.yml) defaults to incremental MR checks and
 race tests, with a report-only audit on the default branch. The
 [GitHub example](ci/github/go-quality.yml) runs full checks on PRs too.
-Adapt it before requiring it on a legacy project. See
-[Brownfield Adoption](docs/brownfield.md).
+Both CI examples are syntax-validated examples only and have **not** been
+executed on live remote runners — adapt them before requiring them on a legacy
+project. See [Brownfield Adoption](docs/brownfield.md).
 
 ## Profiles
 

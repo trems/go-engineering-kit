@@ -260,7 +260,9 @@ verify the resolved `MERGE_BASE` is non-empty and points to a real commit.
 
 ## `gek test-race` / `gek verify` Fails Closed When `-race` Is Unavailable
 
-`gek` itself builds cleanly with `CGO_ENABLED=0 GOPROXY=off`. For
+`gek` itself builds with `go build -o bin/gek ./kit/cmd/gek` (and offline with
+`CGO_ENABLED=0 GOPROXY=off` once the module cache is warm, e.g. after
+`go mod download` for `yaml.v3`). For
 `go test -race`, requirements depend on platform and packages: for example, on
 Linux with `CGO_ENABLED=0` it fails with `requires cgo`, whereas on Go 1.27.4
 `darwin/arm64` `CGO_ENABLED=0 go test -race` succeeded. (Whether `gek check` or

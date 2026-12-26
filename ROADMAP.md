@@ -10,19 +10,21 @@ understand. Future distribution is targeted at
 `github.com/trems/go-engineering-kit` (`main`); no release binaries are
 published yet.
 
-## Released baseline
+## Released baseline and unreleased work
 
-- **v0.2.0 (M0–M4)** — three lint profiles, ARCH001–004, incremental checks,
-  module discovery, build tags, severity policy, adoption scripts, CI examples
-  and design guidance. See the [changelog](CHANGELOG.md).
-- **M5–M5.5** — experimental ARCH005, package metrics, Review Radar, metric
-  definitions and merge-base comparisons. Metrics inform review and never
-  decide the gate.
+- **v0.2.0 (M0–M4, released)** — three lint profiles, ARCH001–004, incremental
+  checks, module discovery, build tags, severity policy, adoption scripts, CI
+  examples and design guidance. See the [changelog](CHANGELOG.md).
+- **M5–M5.5 (unreleased)** — experimental ARCH005, package metrics, Review
+  Radar, metric definitions and merge-base comparisons. Metrics inform review
+  and never decide the gate.
 
-## v0.3.0 — M6, one CLI before the first pilot (implemented in working tree, pending acceptance)
+## v0.3.0 — M6, one CLI before the first pilot (implemented in working tree, pending acceptance / not yet released)
 
 No published release or prebuilt binaries yet; build `gek` (and optional
-`archcheck`) from source with `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`.
+`archcheck`) from source with `go build -o bin/gek ./kit/cmd/gek` (offline
+variant with a warm module cache after `go mod download`:
+`CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
 
 1. Replaced `kit-engine` with `gek` (`kit/cmd/gek`, root `go.mod`, single-source
    embedded `assets.go`). Reused the Go packages for diff handling, module
@@ -61,8 +63,8 @@ No published release or prebuilt binaries yet; build `gek` (and optional
   `gek` and sibling `archcheck` from an unrelated temp directory (zero kit
   checkout).
 - **Pending acceptance** — full integration run across migrated CI examples,
-  templates, and test suites; GitLab CI YAML remains unexecuted on a live
-  runner.
+  templates, and test suites; both GitLab and GitHub CI examples are
+  syntax-validated only and remain unexecuted on live remote runners.
 
 ## v0.4.0 — distribution and upgrades
 

@@ -101,6 +101,8 @@ golangci-lint config verify -c profiles/strict/.golangci.yml
 
 # Root module (gek + embedded assets)
 go vet ./... && go test -race -count=1 ./...
+go build -o /tmp/gek ./kit/cmd/gek
+# Offline variant (warm module cache after `go mod download` for yaml.v3):
 CGO_ENABLED=0 GOPROXY=off go build -o /tmp/gek ./kit/cmd/gek
 
 # archcheck module
