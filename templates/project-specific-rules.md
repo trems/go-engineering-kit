@@ -41,7 +41,7 @@ Keep it under ~150 lines.
 make check-fast          # every edit loop: gofmt + go vet + configured lint profile
 make check               # before declaring done: lint profile + unit tests
 make check-architecture  # archcheck + package dependency test
-make check-changes       # brownfield MR: only changed/new code against base rev
+make diff                # brownfield MR: only changed/new code against base rev
 make test-race           # concurrency-sensitive packages, or full repo
 make verify              # full pre-MR gate: check + check-architecture + test-race
 ```
@@ -76,7 +76,7 @@ Request human or cross-family review when a change:
   `ignore-package-globs`, `exclude-rules`, `ignore_tests`, `exclude_tests`) or
   downgrades a rule severity to `advisory`, `audit`, or `off`;
 - hides a gate file (`.golangci.yml`, `archcheck.yaml`, `Makefile.kit`,
-  `AGENTS.md`, `scripts/`) behind `.gitignore`;
+  `AGENTS.md`) behind `.gitignore`;
 - changes a domain constructor, validation rule, state transition, error classification, or public contract;
 - adds a new top-level package, layer, or external dependency;
 - touches serialization / projections across a privacy boundary.

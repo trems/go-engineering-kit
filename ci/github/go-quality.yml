@@ -6,8 +6,12 @@
 #   - require CODEOWNERS review when enforcement files change
 #
 # Copy to .github/workflows/go-quality.yml.
-# Assumes scripts/*.sh, `.golangci.yml`, `archcheck.yaml`, and archcheck source
-# under `tools/archcheck/` (override ARCHCHECK_DIR).
+# All checks run through the `gek` CLI, built from the gek source
+# ($GEK_DIR: go.mod + kit/cmd/gek — the repo root here, or a vendored kit
+# such as `tools/go-engineering-kit`). Race jobs need CGO_ENABLED=1 and a C
+# compiler; keep them separate from offline CGO_ENABLED=0 builds. A future
+# release may publish gek binaries (github.com/trems/go-engineering-kit);
+# none exist yet, so this builds from source.
 
 name: go-quality
 
@@ -34,9 +38,11 @@ concurrency:
 env:
   GO_VERSION: "1.27.4"
   GOLANGCI_LINT_VERSION: "v2.16.0"
+  # "brownfield" runs race tests on PRs; "greenfield" runs full `gek verify`.
+  KIT_MODE: "brownfield"
+  # Directory containing the gek CLI source (go.mod + kit/cmd/gek).
+  GEK_DIR: "."
   ARCHCHECK_DIR: "tools/archcheck"
-  KIT_DIR: "tools/kit"
-  GIT_DEPTH: "0"
 
 jobs:
   # Fast incremental gate for pull requests: only changed/new code.
@@ -65,11 +71,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
           if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
-          fi
-          if [ -d "$KIT_DIR" ]; then
-            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
+            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
@@ -87,16 +93,16 @@ jobs:
           echo "MERGE_BASE=$MERGE_BASE" >> "$GITHUB_ENV"
 
       - name: Incremental change checks (hunk-filtered lint + archcheck)
-        run: scripts/check-changes.sh --base "$MERGE_BASE"
+        run: gek diff --base "$MERGE_BASE"
 
       - name: Fast checks
-        run: scripts/kit-check.sh check-fast
+        run: gek check --fast
 
       - name: Enforcement-rule-change review gate
-        run: scripts/check-gate-integrity.sh --base "$MERGE_BASE" --strict
+        run: gek gate-integrity --base "$MERGE_BASE" --strict
 
-  # Full validation: lint profile, architecture checks, unit + race tests.
-  verify:
+  # Full validation: race tests (brownfield) or full gate (greenfield).
+  validate:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     steps:
@@ -121,17 +127,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
           if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
-          fi
-          if [ -d "$KIT_DIR" ]; then
-            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
+            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/bin/golangci-lint" config verify -c .golangci.yml
 
-      - name: Verify (check + architecture + race tests)
-        run: scripts/kit-check.sh verify
+      - name: Race tests (brownfield) or full verify (greenfield)
+        run: |
+          set -eu
+          if [ "${KIT_MODE:-brownfield}" = "greenfield" ]; then
+            CGO_ENABLED=1 gek verify
+          else
+            CGO_ENABLED=1 gek test-race
+          fi
 
   # Weekly or manual report-only audit (never blocks).
   audit:
@@ -154,13 +166,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install \
             "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          test -f "$GEK_DIR/go.mod" || { echo "ERROR: gek source not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          test -f "$GEK_DIR/kit/cmd/gek/main.go" || { echo "ERROR: kit/cmd/gek not found under GEK_DIR='$GEK_DIR'" >&2; exit 1; }
+          (cd "$GEK_DIR" && CGO_ENABLED=0 GOPROXY=off go build -o "$RUNNER_TEMP/bin/gek" ./kit/cmd/gek)
           if [ -d "$ARCHCHECK_DIR" ]; then
-            (cd "$ARCHCHECK_DIR" && go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
-          fi
-          if [ -d "$KIT_DIR" ]; then
-            (cd "$KIT_DIR" && go build -o "$RUNNER_TEMP/bin/kit-engine" ./cmd/kit-engine)
+            (cd "$ARCHCHECK_DIR" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/bin/archcheck" ./cmd/archcheck)
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Audit (report-only)
-        run: scripts/kit-check.sh audit --report-only
+        run: gek audit --report-only

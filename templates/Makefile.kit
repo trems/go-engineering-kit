@@ -5,147 +5,76 @@
 #   include Makefile.kit
 #
 # This fragment is additive: it does not define `all`, does not touch your
-# `SHELL` (recipes are POSIX-sh safe regardless of your SHELL setting), and
-# does not alter existing targets — except the `test`/`test-race` aliases:
-# if your Makefile already defines `test:`, the alias adds `kit-test` as an
-# extra prerequisite (your recipe still runs, after the kit tests). To skip
-# the aliases entirely, set:
+# `SHELL`, and does not alter existing targets — except the `test`/`test-race`
+# aliases: if your Makefile already defines `test:`, the alias adds `kit-test`
+# as an extra prerequisite (your recipe still runs, after the kit tests). To
+# skip the aliases entirely, set:
 #
 #   KIT_NO_TEST_ALIAS := 1
 #
-# Every target delegates to scripts/kit-check.sh when present and executable,
-# and falls back to plain Go tooling otherwise. Every fallback recipe runs
-# under `set -eu` so intermediate failures are never swallowed. Override
-# variables on the command line or `?=`.
+# Every target calls the `gek` CLI directly; there are NO shell-script or
+# tool fallbacks. If `gek` is missing or not executable, targets fail with a
+# clear error — install gek and make sure it is on PATH, or point `GEK` at
+# the binary. `gek template --list` / `gek template <name>` prints the
+# embedded configs (archcheck.yaml, AGENTS.md, ...) without a kit checkout.
+#
+# NOTE: `make verify` and `make test-race` need CGO_ENABLED=1 and a C
+# compiler (race detector). Keep them separate from offline CGO_ENABLED=0
+# builds.
 #
 #   make check-fast
 #   make check
 #   make check-architecture
-#   make check-changes KIT_BASE=origin/main
+#   make diff KIT_BASE=origin/main
 #   make audit KIT_AUDIT_ARGS=--report-only
+#   make doctor
 #   make test                        # or: make kit-test (always available)
 #   make test-race                   # or: make kit-test-race
 #   make verify
 #   make kit-test KIT_GO_TAGS=integration
 
-KIT_SCRIPTS           ?= scripts
-KIT_GOLANGCI_CONFIG   ?= .golangci.yml
-KIT_ARCHCHECK_CONFIG  ?= archcheck.yaml
-KIT_BASE              ?= origin/main
-KIT_CHANGES_ARGS      ?=
-KIT_AUDIT_ARGS        ?=
-KIT_GO_TAGS           ?=
-# audit = emit all non-off severities (archcheck's own default); set to
-# blocking to gate on blockers only in the standalone-archcheck fallback.
-KIT_ARCHCHECK_MIN_SEVERITY ?= audit
-GO                    ?= go
-GOLANGCI_LINT         ?= golangci-lint
-ARCHCHECK             ?= archcheck
+GEK ?= gek
+KIT_BASE ?= origin/main
+KIT_GO_TAGS ?=
+KIT_DIFF_ARGS ?=
+KIT_AUDIT_ARGS ?=
+KIT_DIR ?=
+KIT_PROFILE ?=
 
-# Forwarded to kit-check.sh / check-changes.sh when build tags are set.
-KIT_TAG_ARGS := $(if $(strip $(KIT_GO_TAGS)),--tags "$(KIT_GO_TAGS)",)
-KIT_TAG_GO   := $(if $(strip $(KIT_GO_TAGS)),-tags "$(KIT_GO_TAGS)",)
-KIT_TAG_LINT := $(if $(strip $(KIT_GO_TAGS)),--build-tags "$(KIT_GO_TAGS)",)
+KIT_DIR_ARGS     := $(if $(strip $(KIT_DIR)),--dir "$(KIT_DIR)",)
+KIT_TAG_ARGS     := $(if $(strip $(KIT_GO_TAGS)),--tags "$(KIT_GO_TAGS)",)
+KIT_PROFILE_ARGS := $(if $(strip $(KIT_PROFILE)),--profile "$(KIT_PROFILE)",)
 
-KIT_CHECK_SH := $(KIT_SCRIPTS)/kit-check.sh
-
-.PHONY: kit-require-go check-fast check check-architecture check-changes audit \
+.PHONY: gek-require check-fast check check-architecture diff audit doctor \
 	kit-test kit-test-race test test-race verify
 
-kit-require-go:
-	@command -v "$(GO)" >/dev/null 2>&1 || { echo "error: go toolchain not found" >&2; exit 1; }
+gek-require:
+	@command -v "$(GEK)" >/dev/null 2>&1 || { echo "error: gek not found or not executable; install it, or set GEK=<path>" >&2; exit 1; }
 
-check-fast: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" check-fast $(KIT_TAG_ARGS); \
-	else \
-		echo ">> gofmt + go vet + golangci-lint (kit fallback)"; \
-		files="$$(gofmt -l .)"; \
-		if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi; \
-		"$(GO)" vet $(KIT_TAG_GO) ./...; \
-		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
-			GIT_OPTIONAL_LOCKS=0 "$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" --fix=false --issues-exit-code=1 --new=false --new-from-rev= --new-from-patch= --new-from-merge-base= --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false --show-stats=false --output.text.path=stdout --output.json.path=/dev/null --output.tab.path=/dev/null --output.html.path=/dev/null --output.checkstyle.path=/dev/null --output.code-climate.path=/dev/null --output.junit-xml.path=/dev/null --output.teamcity.path=/dev/null --output.sarif.path=/dev/null $(KIT_TAG_LINT) ./...; \
-		else \
-			echo "warning: no $(KIT_GOLANGCI_CONFIG); skipping golangci-lint" >&2; \
-		fi; \
-	fi
+check-fast: gek-require
+	$(GEK) check --fast $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
-check: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" check $(KIT_TAG_ARGS); \
-	else \
-		echo ">> gofmt + go vet + golangci-lint + unit tests (kit fallback)"; \
-		files="$$(gofmt -l .)"; \
-		if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi; \
-		"$(GO)" vet $(KIT_TAG_GO) ./...; \
-		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
-			GIT_OPTIONAL_LOCKS=0 "$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" --fix=false --issues-exit-code=1 --new=false --new-from-rev= --new-from-patch= --new-from-merge-base= --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false --show-stats=false --output.text.path=stdout --output.json.path=/dev/null --output.tab.path=/dev/null --output.html.path=/dev/null --output.checkstyle.path=/dev/null --output.code-climate.path=/dev/null --output.junit-xml.path=/dev/null --output.teamcity.path=/dev/null --output.sarif.path=/dev/null $(KIT_TAG_LINT) ./...; \
-		else \
-			echo "warning: no $(KIT_GOLANGCI_CONFIG); skipping golangci-lint" >&2; \
-		fi; \
-		"$(GO)" test $(KIT_TAG_GO) ./...; \
-	fi
+check: gek-require
+	$(GEK) check $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
-check-architecture: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" check-architecture $(KIT_TAG_ARGS); \
-	else \
-		echo ">> archcheck + package dependency tests (kit fallback)"; \
-		if [ -f "$(KIT_ARCHCHECK_CONFIG)" ]; then \
-			if command -v "$(ARCHCHECK)" >/dev/null 2>&1 || [ -x "$(ARCHCHECK)" ]; then \
-				"$(ARCHCHECK)" -config "$(KIT_ARCHCHECK_CONFIG)" -min-severity="$(KIT_ARCHCHECK_MIN_SEVERITY)" ./...; \
-			else \
-				echo "error: $(KIT_ARCHCHECK_CONFIG) present but archcheck is not installed;" >&2; \
-				echo "       install it or run: go test -run TestArchitectureInternalPackageDependencies ./..." >&2; \
-				exit 1; \
-			fi; \
-		fi; \
-		"$(GO)" test $(KIT_TAG_GO) -run 'TestArchitectureInternalPackageDependencies|Test.*Arch|TestPackageDependencies|TestEveryInternalPackage' ./...; \
-	fi
+check-architecture: gek-require
+	$(GEK) check-architecture $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
-check-changes: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_SCRIPTS)/check-changes.sh" ]; then \
-		"$(KIT_SCRIPTS)/check-changes.sh" --base "$(KIT_BASE)" $(KIT_TAG_ARGS) $(KIT_CHANGES_ARGS); \
-	elif [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" check-changes --base "$(KIT_BASE)" $(KIT_TAG_ARGS) $(KIT_CHANGES_ARGS); \
-	else \
-		echo "error: $(KIT_SCRIPTS)/check-changes.sh is required for incremental checks" >&2; \
-		exit 1; \
-	fi
+diff: gek-require
+	$(GEK) diff --base "$(KIT_BASE)" $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_DIFF_ARGS)
 
-audit: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" audit $(KIT_TAG_ARGS) $(KIT_AUDIT_ARGS); \
-	else \
-		echo ">> audit fallback: full golangci-lint + go vet + tests"; \
-		"$(GO)" vet $(KIT_TAG_GO) ./...; \
-		if [ -f "$(KIT_GOLANGCI_CONFIG)" ]; then \
-			GIT_OPTIONAL_LOCKS=0 "$(GOLANGCI_LINT)" run -c "$(KIT_GOLANGCI_CONFIG)" --fix=false --issues-exit-code=1 --new=false --new-from-rev= --new-from-patch= --new-from-merge-base= --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false --show-stats=false --output.text.path=stdout --output.json.path=/dev/null --output.tab.path=/dev/null --output.html.path=/dev/null --output.checkstyle.path=/dev/null --output.code-climate.path=/dev/null --output.junit-xml.path=/dev/null --output.teamcity.path=/dev/null --output.sarif.path=/dev/null $(KIT_TAG_LINT) ./...; \
-		fi; \
-		"$(GO)" test $(KIT_TAG_GO) ./...; \
-	fi
+audit: gek-require
+	$(GEK) audit $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS) $(KIT_AUDIT_ARGS)
+
+doctor: gek-require
+	$(GEK) doctor $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 # Canonical kit test targets never collide with a repo's own `test:`.
-kit-test: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" test $(KIT_TAG_ARGS); \
-	else \
-		"$(GO)" test $(KIT_TAG_GO) ./...; \
-	fi
+kit-test: gek-require
+	$(GEK) test $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
-kit-test-race: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" test-race $(KIT_TAG_ARGS); \
-	else \
-		"$(GO)" test $(KIT_TAG_GO) -race ./...; \
-	fi
+kit-test-race: gek-require
+	$(GEK) test-race $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
 
 ifneq ($(strip $(KIT_NO_TEST_ALIAS)),1)
 test: kit-test
@@ -153,13 +82,5 @@ test: kit-test
 test-race: kit-test-race
 endif
 
-verify: kit-require-go
-	@set -eu; \
-	if [ -x "$(KIT_CHECK_SH)" ]; then \
-		"$(KIT_CHECK_SH)" verify $(KIT_TAG_ARGS); \
-	else \
-		echo ">> verify fallback: check + architecture + race tests"; \
-		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" KIT_GO_TAGS="$(KIT_GO_TAGS)" check; \
-		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" KIT_GO_TAGS="$(KIT_GO_TAGS)" check-architecture; \
-		$(MAKE) --no-print-directory -f "$(firstword $(MAKEFILE_LIST))" KIT_GO_TAGS="$(KIT_GO_TAGS)" kit-test-race; \
-	fi
+verify: gek-require
+	$(GEK) verify $(KIT_PROFILE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)

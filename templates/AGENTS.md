@@ -85,10 +85,13 @@ Run fast checks during every edit loop, and the full gate before declaring done:
 make check-fast          # every iteration: gofmt + go vet + configured lint profile
 make check               # before done: configured lint profile + unit tests
 make check-architecture  # archcheck + package dependency test
-make check-changes       # brownfield/MR: only changed code against base rev
+make diff                # brownfield/MR: only changed code against KIT_BASE
 make test-race           # concurrency-sensitive packages, or full repo
 make verify              # full pre-MR gate
 ```
+
+These targets call the `gek` CLI; used directly: `gek check --fast`, `gek check`, `gek verify`, `gek diff --base origin/main`,
+`gek doctor`, `gek audit --report-only`, `gek template --list`, `gek template arch_dep_test.go.tmpl` (embedded templates).
 
 If a command is missing, use the raw fallbacks in `docs/project-specific-rules.md`.
 Run checks yourself and paste the exact result in your final message. Never claim
@@ -100,8 +103,8 @@ a test passed without running it. If a check fails, fix the cause; do not disabl
   a false positive or unavoidable exception; never add a bare `//nolint`.
 - `// archcheck:dto` requires a reason. Do not add exclusions, `t.Skip`, or new
   ignores to hide a real finding.
-- Do not edit `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, CI configs,
-  `docs/project-specific-rules.md`, or enforcement scripts unless the task
-  explicitly asks for it. Call out such changes in your final message for review.
+- Do not edit `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, CI configs, or
+  `docs/project-specific-rules.md` unless the task explicitly asks for it.
+  Call out such changes in your final message for review.
 - Do not modify generated files by hand; fix the generator and regenerate.
 - Keep diffs focused. Report what changed, what you verified, and any unverified risk.
