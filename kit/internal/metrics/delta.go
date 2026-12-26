@@ -51,7 +51,26 @@ func CollectDeltaScoped(ctx context.Context, gitRoot, mergeBase, scopeRoot strin
 	if err != nil {
 		return nil, err
 	}
-	touches := touchedPackages(gitRoot, newModuleResolver(gitRoot, mods, baseline), changes)
+	return CollectDeltaWithBaseline(ctx, gitRoot, mergeBase, scopeRoot, mods, baseline, true, tags, changes)
+}
+
+// CollectDeltaWithBaseline computes per-package before/after design metrics
+// using a pre-fetched BaselineModules slice so callers can share a single
+// baseline discovery across filtering and delta collection. When
+// includeBaselineNested is false (--multi-module off), baseline-only nested
+// modules are excluded from attribution and reporting.
+func CollectDeltaWithBaseline(ctx context.Context, gitRoot, mergeBase, scopeRoot string, mods, baselineMods []modules.Module, includeBaselineNested bool, tags []string, changes *diff.Set) (*report.DesignMetricsDelta, error) {
+	out := &report.DesignMetricsDelta{Packages: []report.PackageMetricsDelta{}}
+	if changes == nil || len(changes.Files) == 0 || len(mods) == 0 {
+		return out, nil
+	}
+	gitRoot = modules.EvalSymlinks(gitRoot)
+	scopeRoot = modules.EvalSymlinks(scopeRoot)
+	resolver := newModuleResolver(gitRoot, scopeRoot, mods, baselineMods, includeBaselineNested)
+	touches, err := touchedPackages(ctx, gitRoot, mergeBase, resolver, changes)
+	if err != nil {
+		return nil, err
+	}
 	for _, group := range groupByModule(touches) {
 		pkgs, signals, err := collectModuleDelta(ctx, gitRoot, mergeBase, group.mod, group.touches, tags)
 		if err != nil {
@@ -156,23 +175,29 @@ func inferScopeRoot(gitRoot string, mods []modules.Module) string {
 	return root
 }
 
-// moduleResolver attributes changed paths to working-tree modules or, for
-// baseline paths and deleted files, to the modules present at mergeBase.
+// moduleResolver attributes changed paths to working-tree modules and/or
+// baseline modules present at mergeBase.
 type moduleResolver struct {
-	gitRoot  string
-	working  []modules.Module
-	baseline []modules.Module
-	byAbs    map[string]modules.Module
-	active   map[string]bool
+	gitRoot               string
+	scopeRoot             string
+	working               []modules.Module
+	baseline              []modules.Module
+	byAbs                 map[string]modules.Module
+	active                map[string]bool
+	inBaseline            map[string]bool
+	includeBaselineNested bool
 }
 
-func newModuleResolver(gitRoot string, working, baseline []modules.Module) moduleResolver {
+func newModuleResolver(gitRoot, scopeRoot string, working, baseline []modules.Module, includeBaselineNested bool) moduleResolver {
 	r := moduleResolver{
-		gitRoot:  gitRoot,
-		working:  working,
-		baseline: baseline,
-		byAbs:    map[string]modules.Module{},
-		active:   map[string]bool{},
+		gitRoot:               gitRoot,
+		scopeRoot:             scopeRoot,
+		working:               make([]modules.Module, 0, len(working)),
+		baseline:              make([]modules.Module, 0, len(baseline)),
+		byAbs:                 map[string]modules.Module{},
+		active:                map[string]bool{},
+		inBaseline:            map[string]bool{},
+		includeBaselineNested: includeBaselineNested,
 	}
 	normalize := func(m modules.Module) modules.Module {
 		m.AbsDir = modules.EvalSymlinks(m.AbsDir)
@@ -180,14 +205,24 @@ func newModuleResolver(gitRoot string, working, baseline []modules.Module) modul
 	}
 	for _, m := range baseline {
 		m = normalize(m)
+		r.baseline = append(r.baseline, m)
 		r.byAbs[m.AbsDir] = m
+		r.inBaseline[m.AbsDir] = true
 	}
 	for _, m := range working {
 		m = normalize(m)
+		r.working = append(r.working, m)
 		r.byAbs[m.AbsDir] = m
 		r.active[m.AbsDir] = true
 	}
 	return r
+}
+
+func (r moduleResolver) isBaselineActive(m *modules.Module) bool {
+	if m == nil {
+		return false
+	}
+	return r.includeBaselineNested || r.active[modules.EvalSymlinks(m.AbsDir)]
 }
 
 func (r moduleResolver) canonical(m *modules.Module) *modules.Module {
@@ -201,43 +236,74 @@ func (r moduleResolver) canonical(m *modules.Module) *modules.Module {
 }
 
 // workingOwner resolves a working-tree path to its active module, rejecting
-// paths that sit under an inactive nested module still present on disk.
+// paths that sit under an inactive nested module present on disk.
 func (r moduleResolver) workingOwner(rel string) *modules.Module {
 	abs := filepath.Join(r.gitRoot, filepath.FromSlash(rel))
 	m := modules.ForFile(r.working, r.gitRoot, abs)
 	if m == nil {
 		return nil
 	}
-	if b := modules.ForFile(r.baseline, r.gitRoot, abs); b != nil {
-		bKey := modules.EvalSymlinks(b.AbsDir)
-		mKey := modules.EvalSymlinks(m.AbsDir)
-		if len(bKey) > len(mKey) && !r.active[bKey] && hasGoMod(b.AbsDir) {
-			return nil
-		}
+	if hasNestedGoModBetween(m.AbsDir, abs) {
+		return nil
 	}
 	return r.canonical(m)
 }
 
-// baselineOwner resolves a baseline path (deleted file or rename source) to
-// its original module at mergeBase, falling back to the working tree.
+// baselineOwner resolves a baseline path to its original module at mergeBase
+// when that module is active under the current multi-module setting.
 func (r moduleResolver) baselineOwner(rel string) *modules.Module {
 	abs := filepath.Join(r.gitRoot, filepath.FromSlash(rel))
 	if b := modules.ForFile(r.baseline, r.gitRoot, abs); b != nil {
+		if !r.isBaselineActive(b) {
+			return nil
+		}
 		return r.canonical(b)
 	}
-	return r.workingOwner(rel)
+	return nil
 }
 
 func hasGoMod(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, "go.mod"))
-	return err == nil
+	info, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil && !info.IsDir()
+}
+
+// hasNestedGoModBetween reports whether any directory strictly below modAbs
+// containing abs carries a go.mod file on disk.
+func hasNestedGoModBetween(modAbs, abs string) bool {
+	rel, err := filepath.Rel(modAbs, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	dir := path.Dir(filepath.ToSlash(rel))
+	for dir != "." && dir != "" {
+		if hasGoMod(filepath.Join(modAbs, filepath.FromSlash(dir))) {
+			return true
+		}
+		dir = path.Dir(dir)
+	}
+	return false
+}
+
+func inScope(scopeRoot, abs string) bool {
+	rel, err := filepath.Rel(scopeRoot, abs)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func joinGitRel(dir, rel string) string {
+	if dir == "." || dir == "" {
+		return rel
+	}
+	return dir + "/" + rel
 }
 
 // touchedPackages maps every changed non-test .go path (including OldPath of
-// renames) to its owning module's package dir, sorted by (module, package).
-// Rename sources and deletions use the baseline owner; destinations use the
-// working-tree owner.
-func touchedPackages(gitRoot string, r moduleResolver, changes *diff.Set) []pkgTouch {
+// renames) and any untouched files whose owning module changed due to a
+// deleted/added go.mod to both their baseline and working-tree owners, sorted
+// by (module, package) and deduplicated.
+func touchedPackages(ctx context.Context, gitRoot, mergeBase string, r moduleResolver, changes *diff.Set) ([]pkgTouch, error) {
 	seen := map[string]bool{}
 	var out []pkgTouch
 	add := func(p string, mod *modules.Module) {
@@ -257,9 +323,10 @@ func touchedPackages(gitRoot string, r moduleResolver, changes *diff.Set) []pkgT
 		out = append(out, pkgTouch{mod: *mod, pkgDir: pkgDir})
 	}
 	for p, fc := range changes.Files {
-		if fc != nil && fc.IsDeleted {
+		if fc == nil || (!fc.IsNewFile && !fc.IsUntracked) {
 			add(p, r.baselineOwner(p))
-		} else {
+		}
+		if fc == nil || !fc.IsDeleted {
 			add(p, r.workingOwner(p))
 		}
 		// Rename sources are touched; copy sources are not.
@@ -267,13 +334,106 @@ func touchedPackages(gitRoot string, r moduleResolver, changes *diff.Set) []pkgT
 			add(fc.OldPath, r.baselineOwner(fc.OldPath))
 		}
 	}
+	if err := addBoundaryTouches(ctx, gitRoot, mergeBase, r, changes, add); err != nil {
+		return nil, err
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].mod.RelDir != out[j].mod.RelDir {
 			return out[i].mod.RelDir < out[j].mod.RelDir
 		}
 		return out[i].pkgDir < out[j].pkgDir
 	})
-	return out
+	return out, nil
+}
+
+// addBoundaryTouches covers .go files that are not in changes.Files when a
+// nested go.mod is deleted (dissolution) or added (module split).
+func addBoundaryTouches(ctx context.Context, gitRoot, mergeBase string, r moduleResolver, changes *diff.Set, add func(string, *modules.Module)) error {
+	for _, bm := range r.baseline {
+		if hasGoMod(bm.AbsDir) {
+			continue
+		}
+		modGitRel, err := moduleGitRel(gitRoot, bm)
+		if err != nil {
+			return err
+		}
+		bfiles, _, err := baselineFiles(ctx, gitRoot, mergeBase, modGitRel)
+		if err != nil {
+			return err
+		}
+		for rel := range bfiles {
+			gitPath := joinGitRel(modGitRel, rel)
+			add(gitPath, r.baselineOwner(gitPath))
+			if fc, ok := changes.Files[gitPath]; !ok || !fc.IsDeleted {
+				add(gitPath, r.workingOwner(gitPath))
+			}
+		}
+	}
+	addedDirs, err := addedModuleDirs(gitRoot, r, changes)
+	if err != nil {
+		return err
+	}
+	for _, dir := range addedDirs {
+		absDir := filepath.Join(gitRoot, filepath.FromSlash(dir))
+		if !hasGoMod(absDir) {
+			continue
+		}
+		wfiles, err := workingTreeFiles(modules.Module{AbsDir: absDir})
+		if err != nil {
+			return err
+		}
+		for rel := range wfiles {
+			gitPath := joinGitRel(dir, rel)
+			if fc, ok := changes.Files[gitPath]; ok && (fc.IsNewFile || fc.IsUntracked) {
+				continue
+			}
+			add(gitPath, r.baselineOwner(gitPath))
+			add(gitPath, r.workingOwner(gitPath))
+		}
+	}
+	return nil
+}
+
+// addedModuleDirs returns sorted git-root-relative dirs of go.mod files
+// inside scopeRoot that did not exist at mergeBase.
+func addedModuleDirs(gitRoot string, r moduleResolver, changes *diff.Set) ([]string, error) {
+	seen := map[string]bool{}
+	var dirs []string
+	record := func(dir string) {
+		if dir == "" {
+			dir = "."
+		}
+		if seen[dir] {
+			return
+		}
+		absDir := modules.EvalSymlinks(filepath.Join(gitRoot, filepath.FromSlash(dir)))
+		if !inScope(r.scopeRoot, absDir) || r.inBaseline[absDir] {
+			return
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	for _, wm := range r.working {
+		if r.inBaseline[wm.AbsDir] {
+			continue
+		}
+		dir, err := moduleGitRel(gitRoot, wm)
+		if err != nil {
+			return nil, err
+		}
+		record(dir)
+	}
+	for p, fc := range changes.Files {
+		if fc == nil || (!fc.IsNewFile && !fc.IsUntracked) {
+			continue
+		}
+		if p != "go.mod" && !strings.HasSuffix(p, "/go.mod") {
+			continue
+		}
+		record(path.Dir(p))
+	}
+	sort.Strings(dirs)
+	return dirs, nil
 }
 
 type moduleGroup struct {
