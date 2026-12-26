@@ -1,4 +1,4 @@
-// Command kit-engine is the Go core of go-engineering-kit's quality gate.
+// Command gek is the unified quality-gate CLI of go-engineering-kit.
 package main
 
 import (

@@ -1,4 +1,4 @@
-module go-engineering-kit/kit
+module go-engineering-kit
 
 go 1.26.0
 

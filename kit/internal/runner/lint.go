@@ -6,9 +6,20 @@ import (
 	"path/filepath"
 	"strings"
 
+	kitassets "go-engineering-kit"
 	"go-engineering-kit/kit/internal/modules"
 	"go-engineering-kit/kit/internal/report"
 )
+
+// embeddedConfigPrefix marks a golangci config path as the profile embedded
+// in the gek binary (no on-disk kit checkout); the suffix is the profile name.
+const embeddedConfigPrefix = "embedded:"
+
+// embeddedConfigPath returns the sentinel config path for an embedded
+// profile.
+func embeddedConfigPath(profile string) string {
+	return embeddedConfigPrefix + profile
+}
 
 type lintRun struct {
 	findings []report.Finding
@@ -16,12 +27,24 @@ type lintRun struct {
 	ran      bool
 }
 
-// tempProfileConfig copies a kit profile config (profiles/<name>/.golangci.yml
-// under kitRoot — never a user's local .golangci.yml) into os.TempDir with
-// relative-path-mode switched to gitroot (gomod outside git), so path-based
-// exclusions match repo/module-relative paths and can never fire on a /cmd/
-// or /cli/ segment of the repo's absolute location.
-func (p *prepared) tempProfileConfig(config string) (tmpPath string, ok bool, err error) {
+// rewriteProfilePaths switches a kit profile's relative-path-mode so
+// path-based exclusions match repo/module-relative paths at the lint
+// location instead of the repo's absolute location.
+func (p *prepared) rewriteProfilePaths(content string) string {
+	if p.gitRoot != "" {
+		content = strings.ReplaceAll(content, "relative-path-mode: gomod", "relative-path-mode: gitroot")
+		content = strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gitroot")
+		return content
+	}
+	// No git root: gomod keeps paths module-relative, so exclusions like
+	// (^|/)(cmd|cli)(/|$) cannot match the repo's absolute location.
+	return strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gomod")
+}
+
+// diskProfileContent loads a kit profile config from disk under kitRoot
+// (never a user's local .golangci.yml); handled is false when config is a
+// plain on-disk config that must be passed through unrewritten.
+func (p *prepared) diskProfileContent(config string) (content string, handled bool, err error) {
 	if config == "" || p.kitRoot == "" {
 		return "", false, nil
 	}
@@ -42,15 +65,32 @@ func (p *prepared) tempProfileConfig(config string) (tmpPath string, ok bool, er
 	if err != nil {
 		return "", false, err
 	}
-	content := string(data)
-	if p.gitRoot != "" {
-		content = strings.ReplaceAll(content, "relative-path-mode: gomod", "relative-path-mode: gitroot")
-		content = strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gitroot")
+	return string(data), true, nil
+}
+
+// tempProfileConfig copies a kit profile config into os.TempDir with its
+// relative-path-mode rewritten (see rewriteProfilePaths), so path-based
+// exclusions can never fire on a /cmd/ or /cli/ segment of the repo's
+// absolute location. config is either a disk profile under kitRoot/profiles
+// or the embedded-profile sentinel (embeddedConfigPrefix + profile). ok is
+// false when config is a plain on-disk config that must be passed through
+// unrewritten.
+func (p *prepared) tempProfileConfig(config string) (tmpPath string, ok bool, err error) {
+	var content string
+	if profile, isEmbedded := strings.CutPrefix(config, embeddedConfigPrefix); isEmbedded {
+		data, err := kitassets.ProfileConfig(profile)
+		if err != nil {
+			return "", false, err
+		}
+		content = string(data)
 	} else {
-		// No git root: gomod keeps paths module-relative, so exclusions like
-		// (^|/)(cmd|cli)(/|$) cannot match the repo's absolute location.
-		content = strings.ReplaceAll(content, "relative-path-mode: cfg", "relative-path-mode: gomod")
+		disk, handled, err := p.diskProfileContent(config)
+		if err != nil || !handled {
+			return "", handled, err
+		}
+		content = disk
 	}
+	content = p.rewriteProfilePaths(content)
 	f, err := os.CreateTemp("", "kit-profile-*.golangci.yml")
 	if err != nil {
 		return "", false, fmt.Errorf("create temp kit profile config: %w", err)

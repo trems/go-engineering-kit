@@ -500,12 +500,18 @@ func TestMultimoduleAuditAndConfigErrors(t *testing.T) {
 	if code != 2 || err == nil || !strings.Contains(err.Error(), "severity") {
 		t.Fatalf("bad severity code=%d err=%v", code, err)
 	}
-	// Missing golangci config -> exit 2.
+	// No local .golangci.yml and no kitRoot: the embedded profile resolves
+	// (fallback, not exit 2).
 	noCfg := t.TempDir()
 	write(t, filepath.Join(noCfg, "go.mod"), "module example.com/nocfg\n\ngo 1.26.0\n")
-	_, code, err = Audit(Options{Dir: noCfg, Profile: "strict", Format: "text", Exec: fe})
+	out, code, err = Audit(Options{Dir: noCfg, Profile: "strict", Format: "text", Exec: fe})
+	if code != 0 || err != nil {
+		t.Fatalf("embedded profile fallback code=%d err=%v\n%s", code, err, out)
+	}
+	// Unknown profiles still fail validation with exit 2.
+	_, code, err = Audit(Options{Dir: noCfg, Profile: "bogus", Format: "text", Exec: fe})
 	if code != 2 || err == nil {
-		t.Fatalf("missing config code=%d err=%v", code, err)
+		t.Fatalf("bad profile code=%d err=%v", code, err)
 	}
 }
 

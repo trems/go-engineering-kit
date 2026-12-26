@@ -232,7 +232,7 @@ func EnvWithGOFLAGSTags(env []string, tags []string) []string {
 	}
 	existing := envValue(env, "GOFLAGS")
 	var kept []string
-	tokens := splitShellish(existing)
+	tokens := splitShellishKeepQuotes(existing)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 		if strings.HasPrefix(tok, "-tags=") || strings.HasPrefix(tok, "--tags=") {
@@ -406,7 +406,9 @@ func (p *prepared) resolveGolangciConfig(m modules.Module) (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("golangci-lint config not found for module %s (looked for .golangci.yml and kit profile %q); pass --config or --kit-root", m.RelDir, p.opts.Profile)
+	// No kit checkout: the profile embedded in the gek binary is the final
+	// fallback (runGolangci materializes it into a temp file).
+	return embeddedConfigPath(p.opts.Profile), nil
 }
 
 func (p *prepared) resolveArchcheckConfig(m modules.Module) string {
@@ -422,6 +424,15 @@ func (p *prepared) resolveArchcheckBin() (string, error) {
 	}
 	if p.kitRoot != "" {
 		candidate := filepath.Join(p.kitRoot, "bin", "archcheck")
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	// A sibling archcheck next to the trusted gek binary wins over PATH;
+	// cwd/bin/archcheck is deliberately never consulted (no implicit CWD
+	// discovery).
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "archcheck")
 		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
 			return candidate, nil
 		}
@@ -545,11 +556,12 @@ func (p *prepared) validateInputPaths() error {
 	return nil
 }
 
-// resolveKitRoot pins the kit root: explicit --kit-root or an automatic
-// lookup next to the working directory / executable.
+// resolveKitRoot pins the kit root: only an explicit --kit-root. There is no
+// implicit CWD/exe discovery: an arbitrary repo's cwd/profiles tree must
+// never shadow the embedded assets, and cwd/bin/archcheck must never
+// silently execute over the installed tool.
 func (p *prepared) resolveKitRoot() error {
 	if p.opts.KitRoot == "" {
-		p.kitRoot = findKitRoot(p.opts.Profile)
 		return nil
 	}
 	fi, err := os.Stat(p.opts.KitRoot)
@@ -664,28 +676,6 @@ func (p *prepared) prepareInputPaths() {
 		}
 		*item.val = v
 	}
-}
-
-func findKitRoot(profile string) string {
-	check := func(dir string) bool {
-		if dir == "" {
-			return false
-		}
-		fi, err := os.Stat(filepath.Join(dir, "profiles", profile, ".golangci.yml"))
-		return err == nil && !fi.IsDir()
-	}
-	if wd, err := os.Getwd(); err == nil && check(wd) {
-		return diff.EvalSymlinks(wd)
-	}
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(diff.EvalSymlinks(exe))
-		for _, dir := range []string{filepath.Dir(exeDir), exeDir} {
-			if check(dir) {
-				return dir
-			}
-		}
-	}
-	return ""
 }
 
 // formatGoWorkError renders go.work coverage problems (missing or invalid
