@@ -96,7 +96,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	if rep.Counts.Written != 0 || rep.Counts.Created != 3 {
 		t.Fatalf("counts: %+v", rep.Counts)
 	}
-	if actionOf(t, rep, ".golangci.yml") != actionCreate {
+	if actionOf(t, rep, ".golangci.yml") != ActionCreate {
 		t.Fatalf("want create, got %s", actionOf(t, rep, ".golangci.yml"))
 	}
 }
@@ -160,7 +160,7 @@ func TestSecondRunIdempotent(t *testing.T) {
 		t.Fatalf("second run code=%d", code)
 	}
 	for _, name := range []string{".golangci.yml", "Makefile.kit", "AGENTS.md"} {
-		if got := actionOf(t, rep, name); got != actionIdentical {
+		if got := actionOf(t, rep, name); got != ActionIdentical {
 			t.Fatalf("%s: want identical, got %s", name, got)
 		}
 	}
@@ -185,7 +185,7 @@ func TestModifiedFileStagedAsKitNew(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d", code)
 	}
-	if actionOf(t, rep, ".golangci.yml") != actionKitNew {
+	if actionOf(t, rep, ".golangci.yml") != ActionKitNew {
 		t.Fatalf("want kit-new, got %s", actionOf(t, rep, ".golangci.yml"))
 	}
 	if data, _ := os.ReadFile(filepath.Join(target, ".golangci.yml")); string(data) != original {
@@ -210,7 +210,7 @@ func TestModifiedKitNewPreserved(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("dry run code=%d\n%s", code, out)
 	}
-	if actionOf(t, rep, ".golangci.yml") != actionKitNewPreserve {
+	if actionOf(t, rep, ".golangci.yml") != ActionKitNewPreserve {
 		t.Fatalf("want kit-new-preserve, got %s", actionOf(t, rep, ".golangci.yml"))
 	}
 	staged := filepath.Join(target, ".golangci.yml.kit-new")
@@ -234,7 +234,7 @@ func TestAlternateConfigShadowing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d", code)
 	}
-	if actionOf(t, rep, ".golangci.yml") != actionAltKitNew {
+	if actionOf(t, rep, ".golangci.yml") != ActionAltKitNew {
 		t.Fatalf("want alt-kit-new, got %s", actionOf(t, rep, ".golangci.yml"))
 	}
 	if _, err := os.Stat(filepath.Join(target, ".golangci.yml")); err == nil {
@@ -300,9 +300,9 @@ func TestLinkedParentFailsClosedBeforeAnyWrite(t *testing.T) {
 	if err := os.Symlink(escape, filepath.Join(target, "sub")); err != nil {
 		t.Fatal(err)
 	}
-	items := []planned{
-		{dest: ".golangci.yml", action: actionCreate},
-		{dest: "sub/AGENTS.md"}, // linked parent strictly inside the target
+	items := []PlanItem{
+		{Dest: ".golangci.yml", Action: ActionCreate},
+		{Dest: "sub/AGENTS.md"}, // linked parent strictly inside the target
 	}
 	err := preflight(target, items)
 	if err == nil || !strings.Contains(err.Error(), "linked parent") {
@@ -329,7 +329,7 @@ func TestSymlinkDestinationSkipped(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d", code)
 	}
-	if actionOf(t, rep, "AGENTS.md") != actionSkip {
+	if actionOf(t, rep, "AGENTS.md") != ActionSkip {
 		t.Fatalf("want skip, got %s", actionOf(t, rep, "AGENTS.md"))
 	}
 	if _, err := os.Lstat(outside); err == nil {

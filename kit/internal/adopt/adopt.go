@@ -29,25 +29,39 @@ type Options struct {
 
 // Plan actions, mirroring the retired scripts/preview-adopt.sh semantics.
 const (
-	actionCreate             = "create"
-	actionIdentical          = "identical"
-	actionKitNew             = "kit-new"
-	actionKitNewIdentical    = "kit-new-identical"
-	actionKitNewPreserve     = "kit-new-preserve"
-	actionAltKitNew          = "alt-kit-new"
-	actionAltKitNewIdentical = "alt-kit-new-identical"
-	actionAltKitNewPreserve  = "alt-kit-new-preserve"
-	actionSkip               = "skip"
+	ActionCreate             = "create"
+	ActionIdentical          = "identical"
+	ActionKitNew             = "kit-new"
+	ActionKitNewIdentical    = "kit-new-identical"
+	ActionKitNewPreserve     = "kit-new-preserve"
+	ActionAltKitNew          = "alt-kit-new"
+	ActionAltKitNewIdentical = "alt-kit-new-identical"
+	ActionAltKitNewPreserve  = "alt-kit-new-preserve"
+	ActionSkip               = "skip"
 )
 
-// planned is one adoption entry: the embedded content, its destination
-// (slash-separated, relative to target), and the classified action.
-type planned struct {
-	dest    string
-	content []byte
-	alt     string // competing auto-discovered config name, "" when none
-	action  string
-	staging string // dest+".kit-new" when the plan stages, "" otherwise
+// PlanItem is one adoption entry: the embedded content, its destination
+// (slash-separated, relative to target), and the classified action. Existing
+// holds the current bytes of ExistingPath (never through a symlink), for
+// callers that need to show local-vs-embedded diffs. Staging is dest+".kit-new"
+// when the plan stages, "" otherwise.
+type PlanItem struct {
+	Dest         string
+	Alt          string // competing auto-discovered config name, "" when none
+	Action       string
+	Content      []byte
+	ExistingPath string // target-relative existing file, "" when none
+	Existing     []byte
+	Staging      string
+}
+
+// Plan is the classified, preflighted set of changes for one target.
+type Plan struct {
+	Target      string
+	Profile     string
+	Items       []PlanItem
+	Warnings    []string
+	MultiModule bool
 }
 
 type actionEntry struct {
@@ -95,28 +109,9 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	default:
 		return "", 2, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", opts.Profile)
 	}
-	items, err := buildPlan(opts.Profile)
+	p, err := BuildPlan(ctx, opts.Target, opts.Profile)
 	if err != nil {
 		return "", 2, err
-	}
-	target, err := filepath.Abs(opts.Target)
-	if err != nil {
-		return "", 2, err
-	}
-	// Atomic preflight: one bad path anywhere in the plan aborts the whole
-	// run before a single byte is written.
-	if err := preflight(target, items); err != nil {
-		return "", 2, err
-	}
-	classify(target, items)
-
-	if err := ctx.Err(); err != nil {
-		return "", 2, err
-	}
-	warnings := bothSpellings(target, items)
-	warnings = append(warnings, gitignoreWarnings(ctx, target, items)...)
-	if note, ok := nestedModuleNote(target); ok {
-		warnings = append(warnings, note)
 	}
 
 	written := 0
@@ -124,14 +119,11 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 		if err := ctx.Err(); err != nil {
 			return "", 2, err
 		}
-		if written, err = writePlan(target, items); err != nil {
+		if written, _, _, err = ApplyPlan(ctx, p); err != nil {
 			return "", 2, err
 		}
 	}
-	for i := range items {
-		items[i].content = nil // not rendered into any report
-	}
-	c := summarize(items, written)
+	c := summarize(p.Items, written)
 	code := 0
 	if opts.Apply && c.Preserved > 0 {
 		code = 1
@@ -140,34 +132,98 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 2, err
 	}
-	out, err := render(opts, target, items, warnings, c)
+	out, err := render(opts, p.Target, p.Items, p.Warnings, c)
 	if err != nil {
 		return "", 2, err
 	}
 	return out, code, nil
 }
 
+// BuildPlan loads the embedded assets, validates the target, runs the atomic
+// symlink-ancestor preflight, classifies every destination and collects
+// preflight warnings. It never writes to disk.
+func BuildPlan(ctx context.Context, target, profile string) (*Plan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if target == "" {
+		target = "."
+	}
+	switch profile {
+	case "minimal", "standard", "strict":
+	default:
+		return nil, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", profile)
+	}
+	items, err := buildPlan(profile)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return nil, err
+	}
+	// Atomic preflight: one bad path anywhere in the plan aborts the whole
+	// run before a single byte is written.
+	if err := preflight(abs, items); err != nil {
+		return nil, err
+	}
+	classify(abs, items)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	warnings := bothSpellings(abs, items)
+	warnings = append(warnings, gitignoreWarnings(ctx, abs, items)...)
+	multiModule := false
+	if note, ok := nestedModuleNote(abs); ok {
+		warnings = append(warnings, note)
+		multiModule = true
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &Plan{Target: abs, Profile: profile, Items: items, Warnings: warnings, MultiModule: multiModule}, nil
+}
+
+// ApplyPlan writes the creates and .kit-new staging files of a plan with
+// O_EXCL, never overwriting existing files. It returns the number of files
+// written, the conflict count and how many edited .kit-new files were
+// preserved.
+func ApplyPlan(ctx context.Context, p *Plan) (created, conflicts, preserved int, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, 0, err
+	}
+	if p == nil {
+		return 0, 0, 0, errors.New("nil plan")
+	}
+	written, err := writePlan(p.Target, p.Items)
+	c := summarize(p.Items, written)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return c.Written, c.Conflicts, c.Preserved, nil
+}
+
 // buildPlan loads the embedded adoption payloads. scripts/*.sh are retired:
 // only profiles and templates ship.
-func buildPlan(profile string) ([]planned, error) {
+func buildPlan(profile string) ([]PlanItem, error) {
 	golangci, err := kitassets.ProfileConfig(profile)
 	if err != nil {
 		return nil, err
 	}
-	items := []planned{{dest: ".golangci.yml", content: golangci, alt: ".golangci.yaml"}}
+	items := []PlanItem{{Dest: ".golangci.yml", Content: golangci, Alt: ".golangci.yaml"}}
 	if profile == "strict" {
 		archcheck, err := kitassets.StrictArchcheckConfig()
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, planned{dest: "archcheck.yaml", content: archcheck, alt: ".archcheck.yaml"})
+		items = append(items, PlanItem{Dest: "archcheck.yaml", Content: archcheck, Alt: ".archcheck.yaml"})
 	}
 	for _, name := range []string{"Makefile.kit", "AGENTS.md"} {
 		data, err := kitassets.Template(name)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, planned{dest: name, content: data})
+		items = append(items, PlanItem{Dest: name, Content: data})
 	}
 	return items, nil
 }
@@ -176,7 +232,7 @@ func buildPlan(profile string) ([]planned, error) {
 // before anything is written. A symlinked target — or any symlink component
 // strictly inside the target leading to a write — fails closed, so adopt
 // never writes through a linked parent directory.
-func preflight(target string, items []planned) error {
+func preflight(target string, items []PlanItem) error {
 	fi, err := os.Lstat(target)
 	if err != nil {
 		return fmt.Errorf("target directory not found: %s", target)
@@ -189,7 +245,7 @@ func preflight(target string, items []planned) error {
 	}
 	seen := map[string]bool{}
 	for _, it := range items {
-		for _, rel := range []string{it.dest, it.staging} {
+		for _, rel := range []string{it.Dest, it.Staging} {
 			if rel == "" || seen[rel] {
 				continue
 			}
@@ -232,32 +288,41 @@ func checkRelPath(target, rel string) error {
 
 // classify assigns the action per entry using Lstat semantics, so dangling
 // symlinks are detected and never written through.
-func classify(target string, items []planned) {
+func classify(target string, items []PlanItem) {
 	for i := range items {
 		it := &items[i]
-		dst := filepath.Join(target, filepath.FromSlash(it.dest))
+		dst := filepath.Join(target, filepath.FromSlash(it.Dest))
 		fi, err := os.Lstat(dst)
 		switch {
 		case err != nil:
-			if it.alt != "" {
-				if _, altErr := os.Lstat(filepath.Join(target, it.alt)); altErr == nil {
-					it.staging = it.dest + ".kit-new"
-					it.action = stagingAction(dst+".kit-new", it.content,
-						actionAltKitNew, actionAltKitNewIdentical, actionAltKitNewPreserve)
+			if it.Alt != "" {
+				altPath := filepath.Join(target, it.Alt)
+				if afi, altErr := os.Lstat(altPath); altErr == nil {
+					it.Staging = it.Dest + ".kit-new"
+					it.Action = stagingAction(dst+".kit-new", it.Content,
+						ActionAltKitNew, ActionAltKitNewIdentical, ActionAltKitNewPreserve)
+					it.ExistingPath = it.Alt
+					if afi.Mode().IsRegular() {
+						it.Existing, _ = os.ReadFile(altPath)
+					}
 					continue
 				}
 			}
-			it.action = actionCreate
+			it.Action = ActionCreate
 		case fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular():
 			// Never write through a symlink (dangling or not) — it could
 			// point outside the target.
-			it.action = actionSkip
-		case sameBytes(dst, it.content):
-			it.action = actionIdentical
+			it.Action = ActionSkip
+		case sameBytes(dst, it.Content):
+			it.Action = ActionIdentical
+			it.ExistingPath = it.Dest
+			it.Existing, _ = os.ReadFile(dst)
 		default:
-			it.staging = it.dest + ".kit-new"
-			it.action = stagingAction(dst+".kit-new", it.content,
-				actionKitNew, actionKitNewIdentical, actionKitNewPreserve)
+			it.Staging = it.Dest + ".kit-new"
+			it.Action = stagingAction(dst+".kit-new", it.Content,
+				ActionKitNew, ActionKitNewIdentical, ActionKitNewPreserve)
+			it.ExistingPath = it.Dest
+			it.Existing, _ = os.ReadFile(dst)
 		}
 	}
 }
@@ -284,16 +349,16 @@ func sameBytes(path string, want []byte) bool {
 // bothSpellings warns loudly when duplicate auto-discovered config names
 // exist: golangci-lint/archcheck pick one and the configs can silently
 // disagree.
-func bothSpellings(target string, items []planned) []string {
+func bothSpellings(target string, items []PlanItem) []string {
 	var out []string
 	for _, it := range items {
-		if it.alt == "" {
+		if it.Alt == "" {
 			continue
 		}
-		_, dstErr := os.Lstat(filepath.Join(target, filepath.FromSlash(it.dest)))
-		_, altErr := os.Lstat(filepath.Join(target, it.alt))
+		_, dstErr := os.Lstat(filepath.Join(target, filepath.FromSlash(it.Dest)))
+		_, altErr := os.Lstat(filepath.Join(target, it.Alt))
 		if dstErr == nil && altErr == nil {
-			out = append(out, fmt.Sprintf("both %s and %s exist in the target — duplicate configs; golangci-lint/archcheck pick one, remove the other", it.dest, it.alt))
+			out = append(out, fmt.Sprintf("both %s and %s exist in the target — duplicate configs; golangci-lint/archcheck pick one, remove the other", it.Dest, it.Alt))
 		}
 	}
 	return out
@@ -302,14 +367,14 @@ func bothSpellings(target string, items []planned) []string {
 // gitignoreWarnings is a best-effort preflight: dotfiles ignored by the
 // target repo would be created but never committed, so the gate silently
 // disappears after adoption.
-func gitignoreWarnings(ctx context.Context, target string, items []planned) []string {
+func gitignoreWarnings(ctx context.Context, target string, items []PlanItem) []string {
 	if err := diff.NewReadOnlyGitCmd(ctx, target, "rev-parse", "--is-inside-work-tree").Run(); err != nil {
 		return nil
 	}
 	var out []string
 	for _, it := range items {
-		if err := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "--no-index", "-q", it.dest).Run(); err == nil {
-			out = append(out, fmt.Sprintf(".gitignore ignores %s — adopted file will not be committed/reviewed; un-ignore it or the gate silently disappears", it.dest))
+		if err := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "--no-index", "-q", it.Dest).Run(); err == nil {
+			out = append(out, fmt.Sprintf(".gitignore ignores %s — adopted file will not be committed/reviewed; un-ignore it or the gate silently disappears", it.Dest))
 		}
 	}
 	return out
@@ -343,15 +408,15 @@ func nestedModuleNote(target string) (string, bool) {
 
 // writePlan creates the planned files. O_EXCL fails closed if a race
 // created the path after the preflight.
-func writePlan(target string, items []planned) (int, error) {
+func writePlan(target string, items []PlanItem) (int, error) {
 	written := 0
 	for _, it := range items {
 		var rel string
-		switch it.action {
-		case actionCreate:
-			rel = it.dest
-		case actionKitNew, actionAltKitNew:
-			rel = it.staging
+		switch it.Action {
+		case ActionCreate:
+			rel = it.Dest
+		case ActionKitNew, ActionAltKitNew:
+			rel = it.Staging
 		default:
 			continue
 		}
@@ -360,7 +425,7 @@ func writePlan(target string, items []planned) (int, error) {
 		if err != nil {
 			return written, fmt.Errorf("create %s: %w", rel, err)
 		}
-		_, err = f.Write(it.content)
+		_, err = f.Write(it.Content)
 		if closeErr := f.Close(); err == nil {
 			err = closeErr
 		}
@@ -372,24 +437,24 @@ func writePlan(target string, items []planned) (int, error) {
 	return written, nil
 }
 
-func summarize(items []planned, written int) counts {
+func summarize(items []PlanItem, written int) counts {
 	c := counts{Written: written}
 	for _, it := range items {
-		switch it.action {
-		case actionCreate:
+		switch it.Action {
+		case ActionCreate:
 			c.Created++
-		case actionKitNew, actionKitNewIdentical, actionKitNewPreserve,
-			actionAltKitNew, actionAltKitNewIdentical, actionAltKitNewPreserve, actionSkip:
+		case ActionKitNew, ActionKitNewIdentical, ActionKitNewPreserve,
+			ActionAltKitNew, ActionAltKitNewIdentical, ActionAltKitNewPreserve, ActionSkip:
 			c.Conflicts++
 		}
-		if it.action == actionKitNewPreserve || it.action == actionAltKitNewPreserve {
+		if it.Action == ActionKitNewPreserve || it.Action == ActionAltKitNewPreserve {
 			c.Preserved++
 		}
 	}
 	return c
 }
 
-func render(opts Options, target string, items []planned, warnings []string, c counts) (string, error) {
+func render(opts Options, target string, items []PlanItem, warnings []string, c counts) (string, error) {
 	if opts.Format == "json" {
 		rep := report{
 			Target:   target,
@@ -400,7 +465,7 @@ func render(opts Options, target string, items []planned, warnings []string, c c
 			Counts:   c,
 		}
 		for _, it := range items {
-			rep.Actions = append(rep.Actions, actionEntry{File: it.dest, Action: it.action, Staging: it.staging})
+			rep.Actions = append(rep.Actions, actionEntry{File: it.Dest, Action: it.Action, Staging: it.Staging})
 		}
 		data, err := json.MarshalIndent(rep, "", "  ")
 		if err != nil {
@@ -416,37 +481,37 @@ func render(opts Options, target string, items []planned, warnings []string, c c
 	}
 	fmt.Fprintf(&b, "Adoption preview for %s (profile: %s, mode: %s)\n\n", target, opts.Profile, mode)
 	for _, it := range items {
-		switch it.action {
-		case actionCreate:
-			fmt.Fprintf(&b, "  create        %s\n", it.dest)
-		case actionIdentical:
-			fmt.Fprintf(&b, "  identical     %s (already up to date, nothing to do)\n", it.dest)
-		case actionKitNew:
-			fmt.Fprintf(&b, "  CONFLICT      %s exists and differs — NEVER overwritten\n", it.dest)
+		switch it.Action {
+		case ActionCreate:
+			fmt.Fprintf(&b, "  create        %s\n", it.Dest)
+		case ActionIdentical:
+			fmt.Fprintf(&b, "  identical     %s (already up to date, nothing to do)\n", it.Dest)
+		case ActionKitNew:
+			fmt.Fprintf(&b, "  CONFLICT      %s exists and differs — NEVER overwritten\n", it.Dest)
 			if opts.Apply {
-				fmt.Fprintf(&b, "                  wrote %s; merge manually, then remove the .kit-new file\n", it.staging)
+				fmt.Fprintf(&b, "                  wrote %s; merge manually, then remove the .kit-new file\n", it.Staging)
 			} else {
-				fmt.Fprintf(&b, "                  (with --apply: written as %s for manual merge)\n", it.staging)
+				fmt.Fprintf(&b, "                  (with --apply: written as %s for manual merge)\n", it.Staging)
 			}
-		case actionKitNewIdentical:
-			fmt.Fprintf(&b, "  CONFLICT      %s exists and differs; %s already matches kit (preserved)\n", it.dest, it.staging)
-		case actionKitNewPreserve:
-			fmt.Fprintf(&b, "  PRESERVED     %s already exists with local edits — NEVER overwritten\n", it.staging)
-			fmt.Fprintf(&b, "                  finish merging %s into %s and remove the .kit-new file before re-running\n", it.staging, it.dest)
-		case actionAltKitNew:
-			fmt.Fprintf(&b, "  CONFLICT      %s exists — %s is NOT created (it would shadow %s)\n", it.alt, it.dest, it.alt)
+		case ActionKitNewIdentical:
+			fmt.Fprintf(&b, "  CONFLICT      %s exists and differs; %s already matches kit (preserved)\n", it.Dest, it.Staging)
+		case ActionKitNewPreserve:
+			fmt.Fprintf(&b, "  PRESERVED     %s already exists with local edits — NEVER overwritten\n", it.Staging)
+			fmt.Fprintf(&b, "                  finish merging %s into %s and remove the .kit-new file before re-running\n", it.Staging, it.Dest)
+		case ActionAltKitNew:
+			fmt.Fprintf(&b, "  CONFLICT      %s exists — %s is NOT created (it would shadow %s)\n", it.Alt, it.Dest, it.Alt)
 			if opts.Apply {
-				fmt.Fprintf(&b, "                  wrote %s; merge manually into %s, then remove the .kit-new file\n", it.staging, it.alt)
+				fmt.Fprintf(&b, "                  wrote %s; merge manually into %s, then remove the .kit-new file\n", it.Staging, it.Alt)
 			} else {
-				fmt.Fprintf(&b, "                  (with --apply: written as %s for manual merge)\n", it.staging)
+				fmt.Fprintf(&b, "                  (with --apply: written as %s for manual merge)\n", it.Staging)
 			}
-		case actionAltKitNewIdentical:
-			fmt.Fprintf(&b, "  CONFLICT      %s exists — %s is NOT created (it would shadow %s); %s already matches kit (preserved)\n", it.alt, it.dest, it.alt, it.staging)
-		case actionAltKitNewPreserve:
-			fmt.Fprintf(&b, "  PRESERVED     %s already exists with local edits — NEVER overwritten\n", it.staging)
-			fmt.Fprintf(&b, "                  finish merging %s into %s and remove %s before re-running\n", it.staging, it.alt, it.staging)
-		case actionSkip:
-			fmt.Fprintf(&b, "  skip          %s exists but is not a regular file (directory or symlink); not touched\n", it.dest)
+		case ActionAltKitNewIdentical:
+			fmt.Fprintf(&b, "  CONFLICT      %s exists — %s is NOT created (it would shadow %s); %s already matches kit (preserved)\n", it.Alt, it.Dest, it.Alt, it.Staging)
+		case ActionAltKitNewPreserve:
+			fmt.Fprintf(&b, "  PRESERVED     %s already exists with local edits — NEVER overwritten\n", it.Staging)
+			fmt.Fprintf(&b, "                  finish merging %s into %s and remove %s before re-running\n", it.Staging, it.Alt, it.Staging)
+		case ActionSkip:
+			fmt.Fprintf(&b, "  skip          %s exists but is not a regular file (directory or symlink); not touched\n", it.Dest)
 		}
 	}
 	b.WriteString("\n")
