@@ -104,17 +104,17 @@ func sortedUnique(in []string) []string {
 
 // probeAuditVersions attaches probed golangci-lint and archcheck version
 // strings to versions when the output format benefits from comparability evidence.
-func probeAuditVersions(p *prepared, versions map[string]string, stats toolStats, archBin string) {
+func probeAuditVersions(ctx context.Context, p *prepared, versions map[string]string, stats toolStats, archBin string) {
 	if !shouldProbeVersions(p.format) {
 		return
 	}
 	if stats.golangci.Ran {
-		if v := probeToolVersion(p, "golangci-lint", "--version"); v != "" {
+		if v := probeToolVersion(ctx, p, "golangci-lint", "--version"); v != "" {
 			versions["golangci-lint"] = v
 		}
 	}
 	if stats.arch.Ran && archBin != "" {
-		if v := probeToolVersion(p, archBin, "-version"); v != "" {
+		if v := probeToolVersion(ctx, p, archBin, "-version"); v != "" {
 			versions["archcheck"] = v
 		}
 	}
@@ -134,11 +134,11 @@ func shouldProbeVersions(format string) bool {
 // probeToolVersion runs a version command via p.exec and returns its first
 // non-empty trimmed stdout line (bounded to maxVersionLen bytes). Any error,
 // non-zero exit, or timeout returns "" so missing probes never alter gate results.
-func probeToolVersion(p *prepared, bin string, args ...string) string {
-	if bin == "" || p.ctx.Err() != nil {
+func probeToolVersion(ctx context.Context, p *prepared, bin string, args ...string) string {
+	if bin == "" || ctx.Err() != nil {
 		return ""
 	}
-	probeCtx, cancel := context.WithTimeout(p.ctx, versionProbeTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
 	defer cancel()
 	res := p.exec.Run(probeCtx, p.root, p.baseEnv(), bin, args...)
 	if res.Err != nil || res.ExitCode != 0 {

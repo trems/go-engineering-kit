@@ -559,7 +559,7 @@ func Audit(opts Options) (string, int, error) {
 	rep.ModulePlan = p.buildModulePlan(p.moduleLabels(), p.moduleLabels(), "no changes in module")
 	rep.Context = p.reportContext()
 	rep.Versions = reportVersions()
-	probeAuditVersions(p, rep.Versions, stats, ev.archBin)
+	probeAuditVersions(p.ctx, p, rep.Versions, stats, ev.archBin)
 	rep.Complete = true
 	rep.ConfigDigests = ev.configDigests
 	rep.PolicyDigest = pDigest
