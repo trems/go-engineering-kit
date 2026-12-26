@@ -23,7 +23,7 @@ type deltaReportJSON struct {
 
 func runCheckChangesJSON(t *testing.T, opts Options) deltaReportJSON {
 	t.Helper()
-	out, code, err := CheckChanges(opts)
+	out, code, err := Diff(opts)
 	if err != nil || code != 0 {
 		t.Fatalf("CheckChanges code=%d err=%v\n%s", code, err, out)
 	}

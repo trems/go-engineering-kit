@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go-engineering-kit/kit/internal/diff"
+	"go-engineering-kit/kit/internal/gate"
 	"go-engineering-kit/kit/internal/metrics"
 	"go-engineering-kit/kit/internal/modules"
 	"go-engineering-kit/kit/internal/report"
@@ -96,8 +97,8 @@ func (p *prepared) reportContext() *report.ReportContext {
 
 func reportVersions() map[string]string {
 	return map[string]string{
-		"kit-engine": "0.2.0-dev",
-		"go":         runtime.Version(),
+		"gek": "0.3.0-dev",
+		"go":  runtime.Version(),
 	}
 }
 
@@ -327,8 +328,34 @@ func (p *prepared) filterActiveChanges(ctx context.Context, mergeBase string, ch
 	return out, nil
 }
 
-// CheckChanges implements the incremental gate.
-func CheckChanges(opts Options) (string, int, error) {
+// collectGateFindings runs gate-integrity over the same change scope as Diff
+// and returns typed findings for embedding in the diff report.
+func (p *prepared) collectGateFindings(mergeBase string) ([]report.GateFinding, error) {
+	raw, err := gate.Collect(p.ctx, gate.Options{
+		Repo:                  p.gitRoot,
+		Base:                  mergeBase,
+		IncludeWorkingTree:    true,
+		IncludeWorkingTreeSet: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gate-integrity: %w", err)
+	}
+	findings := make([]report.GateFinding, 0, len(raw))
+	for _, f := range raw {
+		findings = append(findings, report.GateFinding{
+			Tag:  f.Tag,
+			File: f.File,
+			Line: f.Line,
+			Text: f.Text,
+			High: f.High,
+		})
+	}
+	return findings, nil
+}
+
+// Diff implements the incremental changed-lines gate, including an integrated
+// gate-integrity check (run even when no Go files changed).
+func Diff(opts Options) (string, int, error) {
 	p, err := prepare(opts, true, true)
 	if err != nil {
 		return "", 2, err
@@ -373,7 +400,7 @@ func CheckChanges(opts Options) (string, int, error) {
 			checkedMods = append(checkedMods, m.RelDir)
 		}
 	}
-	rep := report.NewReport("check-changes", checkedMods, p.tags, findings)
+	rep := report.NewReport("diff", checkedMods, p.tags, findings)
 	// selected lists every module in scope (like Audit), checked only the
 	// modules that actually ran.
 	rep.ModulePlan = p.buildModulePlan(checkedMods, p.moduleLabels(), "no changes in module")
@@ -383,6 +410,18 @@ func CheckChanges(opts Options) (string, int, error) {
 	rep.Baseline = fmt.Sprintf("merge-base %.12s (from '%s', shallow=%t)", baseline.MergeBase, baseline.BaseRef, baseline.Shallow)
 	if totalChanged == 0 {
 		rep.Notes = append(rep.Notes, "no changed Go files since baseline: nothing to check")
+	}
+	// Gate integrity is part of diff, even for gate-only changes (no .go
+	// files touched). It shares the same base range and working tree scope.
+	if opts.NoGateIntegrity {
+		rep.Notes = append(rep.Notes, "gate integrity skipped (--no-gate-integrity)")
+	} else {
+		gateFindings, gateErr := p.collectGateFindings(baseline.MergeBase)
+		if gateErr != nil {
+			return "", 2, gateErr
+		}
+		rep.GateChecked = true
+		rep.GateFindings = gateFindings
 	}
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
@@ -400,7 +439,11 @@ func CheckChanges(opts Options) (string, int, error) {
 	if err != nil {
 		return "", 2, err
 	}
-	return out, DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory}), nil
+	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
+	if code == 0 && opts.FailOnGate && !opts.ReportOnly && len(rep.GateFindings) > 0 {
+		code = 1
+	}
+	return out, code, nil
 }
 
 // checkModuleChanges runs lint and archcheck for one changed module and

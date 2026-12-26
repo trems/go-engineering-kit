@@ -1,4 +1,4 @@
-// Package cli implements the kit-engine command-line interface.
+// Package cli implements the gek command-line interface.
 package cli
 
 import (
@@ -22,30 +22,34 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-const topHelp = `kit-engine - quality gate core for go-engineering-kit
+const topHelp = `gek - unified quality-gate CLI for go-engineering-kit
 
 Usage:
-  kit-engine <subcommand> [flags]
+  gek <subcommand> [flags]
 
 Subcommands:
-  check-changes       lint/archcheck only new or changed lines vs a git baseline
+  diff                lint/archcheck on changed lines + gate-integrity check
+  check               gofmt, go vet, golangci-lint, go test across modules
+  verify              full gate: check + architecture checks + race tests
   audit               full golangci-lint + archcheck report across modules
   check-architecture  archcheck + architecture tests
   gate-integrity      detect gate-file edits and newly added weakening
   modules             list discovered Go module directories
+  test                go test across modules
+  test-race           go test -race across modules
 
-Run "kit-engine <subcommand> --help" for command flags.
+Run "gek <subcommand> --help" for command flags.
 `
 
-// Run executes kit-engine and returns the process exit code.
+// Run executes gek and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
 	return RunContext(context.Background(), args, stdout, stderr)
 }
 
-// RunContext executes kit-engine bound to ctx (non-nil); cancellation exits 2.
+// RunContext executes gek bound to ctx (non-nil); cancellation exits 2.
 func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := ctx.Err(); err != nil {
-		fmt.Fprintf(stderr, "kit-engine: %v\n", err)
+		fmt.Fprintf(stderr, "gek: %v\n", err)
 		return 2
 	}
 	if len(args) == 0 {
@@ -58,8 +62,12 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, topHelp)
 		return 0
-	case "check-changes":
-		code = runCheckChanges(ctx, args[1:], stdout, stderr)
+	case "diff":
+		code = runDiff(ctx, args[1:], stdout, stderr)
+	case "check":
+		code = runCheck(ctx, args[1:], stdout, stderr)
+	case "verify":
+		code = runVerify(ctx, args[1:], stdout, stderr)
 	case "audit":
 		code = runAudit(ctx, args[1:], stdout, stderr)
 	case "check-architecture":
@@ -68,8 +76,13 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runGateIntegrity(ctx, args[1:], stdout, stderr)
 	case "modules":
 		code = runModules(args[1:], stdout, stderr)
+	case "test":
+		code = runTest(ctx, "test", false, args[1:], stdout, stderr)
+	case "test-race":
+		code = runTest(ctx, "test-race", true, args[1:], stdout, stderr)
+	// init and doctor are wired in by the integration branch.
 	default:
-		fmt.Fprintf(stderr, "kit-engine: unknown subcommand %q (try --help)\n", sub)
+		fmt.Fprintf(stderr, "gek: unknown subcommand %q (try --help)\n", sub)
 		return 2
 	}
 	if ctx.Err() != nil {
@@ -82,7 +95,7 @@ func newFlagSet(name string, stderr io.Writer, synopsis string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: kit-engine %s\n\nFlags:\n", synopsis)
+		fmt.Fprintf(stderr, "Usage: gek %s\n\nFlags:\n", synopsis)
 		fs.PrintDefaults()
 	}
 	return fs
@@ -96,7 +109,7 @@ func parse(fs *flag.FlagSet, args []string) (int, bool) {
 		return 2, true
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(fs.Output(), "kit-engine: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintf(fs.Output(), "gek: unexpected argument %q\n", fs.Arg(0))
 		return 2, true
 	}
 	return 0, false
@@ -104,7 +117,7 @@ func parse(fs *flag.FlagSet, args []string) (int, bool) {
 
 func emit(out string, code int, err error, stdout, stderr io.Writer) int {
 	if err != nil {
-		fmt.Fprintf(stderr, "kit-engine: %v\n", err)
+		fmt.Fprintf(stderr, "gek: %v\n", err)
 	}
 	if out != "" {
 		fmt.Fprint(stdout, out)
@@ -122,8 +135,8 @@ func explainMetrics(format string, stdout, stderr io.Writer) int {
 	return emit(out, 0, nil, stdout, stderr)
 }
 
-func runCheckChanges(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("check-changes", stderr, "check-changes [flags]")
+func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("diff", stderr, "diff [flags]")
 	var opts runner.Options
 	opts.Context = ctx
 	var rules stringList
@@ -140,6 +153,8 @@ func runCheckChanges(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
+	fs.BoolVar(&opts.FailOnGate, "fail-on-gate", false, "exit 1 when gate-integrity findings exist")
+	fs.BoolVar(&opts.NoGateIntegrity, "no-gate-integrity", false, "skip the integrated gate-integrity check")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
 	var explain bool
@@ -152,7 +167,76 @@ func runCheckChanges(ctx context.Context, args []string, stdout, stderr io.Write
 	if explain {
 		return explainMetrics(opts.Format, stdout, stderr)
 	}
-	out, code, err := runner.CheckChanges(opts)
+	out, code, err := runner.Diff(opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("check", stderr, "check [flags]")
+	var opts runner.Options
+	opts.Context = ctx
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
+	fs.BoolVar(&opts.Fast, "fast", false, "skip go test (gofmt + go vet + golangci-lint only)")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	out, code, err := runner.Check(opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("verify", stderr, "verify [flags]")
+	var opts runner.Options
+	opts.Context = ctx
+	var rules stringList
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
+	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles and bin/archcheck)")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
+	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
+	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
+	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
+	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	opts.RuleSeverity = rules
+	out, code, err := runner.Verify(opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+func runTest(ctx context.Context, name string, race bool, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet(name, stderr, name+" [flags]")
+	var opts runner.Options
+	opts.Context = ctx
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	var out string
+	var code int
+	var err error
+	if race {
+		out, code, err = runner.TestRace(opts)
+	} else {
+		out, code, err = runner.Test(opts)
+	}
 	return emit(out, code, err, stdout, stderr)
 }
 

@@ -104,6 +104,9 @@ type Options struct {
 	AllowParallelRunners bool
 	ReportOnly           bool
 	DesignMetrics        bool
+	Fast                 bool
+	FailOnGate           bool
+	NoGateIntegrity      bool
 	Format               string
 	Env                  []string
 	Exec                 Executor
@@ -432,6 +435,9 @@ func (p *prepared) resolveArchcheckBin() (string, error) {
 	// cwd/bin/archcheck is deliberately never consulted (no implicit CWD
 	// discovery).
 	if exe, err := os.Executable(); err == nil {
+		if resolved := diff.EvalSymlinks(exe); resolved != "" {
+			exe = resolved
+		}
 		candidate := filepath.Join(filepath.Dir(exe), "archcheck")
 		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
 			return candidate, nil

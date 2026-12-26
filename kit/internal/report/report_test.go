@@ -343,7 +343,7 @@ func TestRenderers(t *testing.T) {
 		}
 	}
 	md := RenderMarkdown(rep)
-	for _, want := range []string{"# kit-engine audit report", "## Blocking (1)", "| Tool | Rule | Location | Category | Message |", "`errcheck`"} {
+	for _, want := range []string{"# gek audit report", "## Blocking (1)", "| Tool | Rule | Location | Category | Message |", "`errcheck`"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q:\n%s", want, md)
 		}
@@ -351,7 +351,7 @@ func TestRenderers(t *testing.T) {
 }
 
 func TestRenderJSONIncludesModulePlanContextVersionsAndToolStats(t *testing.T) {
-	rep := NewReport("check-changes", []string{"cmd/sub"}, []string{"integration"}, nil)
+	rep := NewReport("diff", []string{"cmd/sub"}, []string{"integration"}, nil)
 	rep.Baseline = "merge-base abcdef123456 (from 'HEAD', shallow=false)"
 	rep.ModulePlan = ModulePlan{
 		Discovered: []string{".", "cmd/sub"},
@@ -366,8 +366,8 @@ func TestRenderJSONIncludesModulePlanContextVersionsAndToolStats(t *testing.T) {
 		MultiModule: "auto",
 	}
 	rep.Versions = map[string]string{
-		"kit-engine": "0.2.0-dev",
-		"go":         "go1.27.4",
+		"gek": "0.3.0-dev",
+		"go":  "go1.27.4",
 	}
 	rep.ToolStats = map[string]ToolStat{
 		"golangci-lint": {Ran: true, ExitCode: 0, Findings: 0},
@@ -404,5 +404,49 @@ func TestRenderJSONIncludesModulePlanContextVersionsAndToolStats(t *testing.T) {
 	ts := decoded["tool_stats"].(map[string]any)["golangci-lint"].(map[string]any)
 	if ts["ran"] != true || ts["exit_code"] != float64(0) || ts["findings"] != float64(0) {
 		t.Fatalf("tool_stats = %v", ts)
+	}
+}
+
+func TestGateFindingsRenderedInTextMarkdownAndJSON(t *testing.T) {
+	rep := NewReport("diff", []string{"."}, nil, nil)
+	rep.GateChecked = true
+	rep.GateFindings = []GateFinding{
+		{Tag: "GATE-CONFIG", File: ".golangci.yml", Text: "high-risk gate file modified", High: true},
+		{Tag: "BARE-NOLINT", File: "a.go", Line: 3, Text: "//nolint"},
+	}
+	js, err := RenderJSON(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Tool         string        `json:"tool"`
+		GateChecked  bool          `json:"gate_checked"`
+		GateFindings []GateFinding `json:"gate_findings"`
+	}
+	if err := json.Unmarshal([]byte(js), &decoded); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, js)
+	}
+	if decoded.Tool != "gek" || !decoded.GateChecked || len(decoded.GateFindings) != 2 {
+		t.Fatalf("unexpected json gate schema: %+v\n%s", decoded, js)
+	}
+	txt := RenderText(rep)
+	for _, want := range []string{"GATE INTEGRITY (2):", "[GATE-CONFIG] .golangci.yml", "[BARE-NOLINT] a.go:3: //nolint"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("text missing %q:\n%s", want, txt)
+		}
+	}
+	md := RenderMarkdown(rep)
+	for _, want := range []string{"## Gate Integrity (2)", "`GATE-CONFIG`", "`a.go`"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+	clean := NewReport("diff", []string{"."}, nil, nil)
+	clean.GateChecked = true
+	if !strings.Contains(RenderText(clean), "GATE INTEGRITY: clean") {
+		t.Errorf("clean text missing gate clean line:\n%s", RenderText(clean))
+	}
+	if !strings.Contains(RenderMarkdown(clean), "Gate integrity: clean.") {
+		t.Errorf("clean markdown missing gate clean line:\n%s", RenderMarkdown(clean))
 	}
 }
