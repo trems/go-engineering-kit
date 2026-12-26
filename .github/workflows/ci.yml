@@ -41,7 +41,7 @@ jobs:
   # ---------------------------------------------------------------------------
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out (full history)
         # fetch-depth 0 so git-diff/gate tests see real history, not a shallow clone.
@@ -80,16 +80,10 @@ jobs:
           python3 --version
           gcc --version | head -n 1
 
-      - name: Verify lint profile configs
-        run: |
-          set -euo pipefail
-          make verify-profiles
-
-      - name: Dogfood strict lint (root module + archcheck)
-        run: |
-          set -euo pipefail
-          make dogfood
-
+      # verify_all.sh already runs make verify-profiles + make dogfood
+      # (profiles config verify and strict dogfood lint) among its suites, so
+      # they are not duplicated here.
+      #
       # verify_all.sh runs archcheck tests WITHOUT -race; exercise the race
       # detector on the archcheck module explicitly here.
       - name: archcheck module vet + tests (race)
@@ -176,19 +170,19 @@ jobs:
         run: |
           set -euo pipefail
           LINUX_ARCHIVE="go-engineering-kit_${RELEASE_VERSION}_linux_amd64.tar.gz"
-          # Independent verification of the release directory.
-          (cd "$RUNNER_TEMP/dist" && sha256sum -c SHA256SUMS)
-          # A corrupted archive copy must be REJECTED (fail closed).
+          # Non-vacuous tamper check: copy the FULL release directory, verify
+          # sha256sum -c passes BEFORE tampering, then corrupt one archive and
+          # require rejection.
           TAMPER="$RUNNER_TEMP/tamper"
           mkdir -p "$TAMPER"
-          cp "$RUNNER_TEMP/dist/SHA256SUMS" "$TAMPER/"
-          cp "$RUNNER_TEMP/dist/$LINUX_ARCHIVE" "$TAMPER/"
+          cp "$RUNNER_TEMP/dist/"* "$TAMPER/"
+          (cd "$TAMPER" && sha256sum -c SHA256SUMS)
           printf 'X' >> "$TAMPER/$LINUX_ARCHIVE"
           if (cd "$TAMPER" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
             echo "ERROR: corrupted archive passed sha256sum -c" >&2
             exit 1
           fi
-          echo "tamper check: corrupted archive correctly rejected"
+          echo "tamper check: pre-tamper verify green, corrupted archive correctly rejected"
 
       - name: Fresh install + stamp/build-metadata checks
         run: |
@@ -214,15 +208,21 @@ jobs:
           '
           archcheck -version | grep -Fq "$RELEASE_VERSION"
           archcheck -version | grep -Fq "$RELEASE_COMMIT"
-          # Build metadata: trimpath on, CGO off, no runner/worktree path leaks.
-          go version -m "$VNEW/gek" | grep -Fq $'build\t-trimpath=true'
-          go version -m "$VNEW/gek" | grep -Fq $'build\tCGO_ENABLED=0'
-          for installed_bin in gek archcheck; do
-            if go version -m "$VNEW/$installed_bin" | grep -q trems; then
-              echo "ERROR: $installed_bin build metadata leaks a runner/worktree path" >&2
+          # Build metadata: trimpath on, CGO off, no runner/worktree path
+          # leaks. Captured once to a file (no early-exit pipes under
+          # pipefail); line 1 is the binary path itself, so it is stripped
+          # before the leak check.
+          go version -m "$VNEW/gek" > "$RUNNER_TEMP/gek-buildinfo.txt"
+          go version -m "$VNEW/archcheck" > "$RUNNER_TEMP/archcheck-buildinfo.txt"
+          for buildinfo in "$RUNNER_TEMP/gek-buildinfo.txt" "$RUNNER_TEMP/archcheck-buildinfo.txt"; do
+            tail -n +2 "$buildinfo" > "$buildinfo.body"
+            if grep -F -e "$GITHUB_WORKSPACE" -e '/home/runner/work' "$buildinfo.body" >/dev/null 2>&1; then
+              echo "ERROR: $(basename "$buildinfo") build metadata leaks a runner/worktree path" >&2
               exit 1
             fi
           done
+          grep -Fq $'build\t-trimpath=true' "$RUNNER_TEMP/gek-buildinfo.txt.body"
+          grep -Fq $'build\tCGO_ENABLED=0' "$RUNNER_TEMP/gek-buildinfo.txt.body"
           echo "install stamp checks: version/commit/trimpath/CGO/leak all OK"
 
       # Scratch-fixture smoke test on a COPY of fixtures/layered-service,
@@ -272,8 +272,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-artifacts"
           cp "$RUNNER_TEMP/dist/"* "$RUNNER_TEMP/release-artifacts/"
 
-      # Private workflow artifact for maintainers only (repo-read access).
-      # This NEVER publishes a GitHub release or tag.
+      # Workflow artifact with repo-read access on this private repo; this
+      # workflow NEVER publishes a GitHub release or tag.
       - name: Upload release candidate artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
