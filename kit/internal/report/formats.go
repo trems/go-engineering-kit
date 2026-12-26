@@ -430,6 +430,11 @@ func RenderSARIF(r *Report) ([]byte, error) {
 			} else {
 				res.Level = "warning"
 			}
+			// Gate findings from gate.Collect carry no linter text; mirror
+			// the GitLab renderer so message.text is never empty.
+			if f.Message == "" {
+				res.Message.Text = "gate integrity finding"
+			}
 		}
 		if p := findingPath(r, f); p != "" {
 			loc := sarifLocation{

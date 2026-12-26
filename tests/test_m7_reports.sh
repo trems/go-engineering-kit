@@ -321,6 +321,18 @@ assert_contains "diff summary heading" "# gek diff summary" "$GATE_SUMMARY"
 assert_contains "diff summary gate section" "Gate integrity" "$GATE_SUMMARY"
 assert_contains "diff summary GATE-CONFIG" "GATE-CONFIG" "$GATE_SUMMARY"
 
+# Gate findings carry no linter text; the machine formats must still emit a
+# non-empty human message (SARIF message.text / GitLab description).
+(cd "$GATE" && "$GEK" diff --base HEAD --format sarif >"$WORK/gate-sarif.json" 2>"$WORK/gate-sarif.err")
+GATE_SARIF_RC=$?
+(cd "$GATE" && "$GEK" diff --base HEAD --format gitlab >"$WORK/gate-gitlab.json" 2>"$WORK/gate-gitlab.err")
+GATE_GITLAB_RC=$?
+t "gate-only diff: sarif and gitlab exit 0"
+assert_rc "gate-only diff sarif exit" 0 "$GATE_SARIF_RC"
+assert_rc "gate-only diff gitlab exit" 0 "$GATE_GITLAB_RC"
+pycheck "gate-only diff sarif: gate findings carry non-empty message.text" sarif "$WORK/gate-sarif.json"
+pycheck "gate-only diff gitlab: gate findings carry non-empty description" gitlab "$WORK/gate-gitlab.json"
+
 # --dir subproject paths must be repo-relative (prefixed with sub/).
 SUBPROJ="$WORK/repo"
 mkdir -p "$SUBPROJ/sub"

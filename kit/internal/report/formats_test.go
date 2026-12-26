@@ -252,12 +252,55 @@ func TestRenderSARIF(t *testing.T) {
 	if _, ok := byRule["revive/nolint@locationless"]["locations"]; ok {
 		t.Error("locationless finding must omit locations")
 	}
-	// Gate findings: high -> error, else warning.
-	if g := byRule["gate-integrity/ctor-bypass@"]; g == nil || g["level"] != "error" {
+	// Gate findings: high -> error, else warning; empty gate text gets a
+	// fallback message.
+	if g := byRule["gate-integrity/ctor-bypass@gate integrity finding"]; g == nil || g["level"] != "error" {
 		t.Errorf("high gate finding level = %v", g)
 	}
-	if g := byRule["gate-integrity/test-tag@"]; g == nil || g["level"] != "warning" {
+	if g := byRule["gate-integrity/test-tag@gate integrity finding"]; g == nil || g["level"] != "warning" {
 		t.Errorf("low gate finding level = %v", g)
+	}
+}
+
+// Gate findings from gate.Collect (GATE-CONFIG/GATE-FILE) carry no Text; both
+// machine formats must still emit a non-empty human message.
+func TestGateFindingWithoutTextHasNonEmptyMessage(t *testing.T) {
+	r := NewReport("diff", nil, nil, nil)
+	r.GateChecked = true
+	r.GateFindings = []GateFinding{{Tag: "GATE-CONFIG", File: ".golangci.yml", High: true}}
+
+	sdata, err := RenderSARIF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(sdata, &log); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	if msg := log.Runs[0].Results[0].Message.Text; strings.TrimSpace(msg) == "" {
+		t.Fatalf("SARIF message.text must not be empty for a gate finding without Text")
+	}
+
+	gdata, err := RenderGitLabCodeQuality(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issues []struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(gdata, &issues); err != nil {
+		t.Fatalf("invalid GitLab JSON: %v", err)
+	}
+	if desc := issues[0].Description; strings.TrimSpace(desc) == "" {
+		t.Fatalf("GitLab description must not be empty for a gate finding without Text")
 	}
 }
 
