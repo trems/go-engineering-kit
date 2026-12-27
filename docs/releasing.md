@@ -20,7 +20,7 @@ each other:
 
 | File | Runs on | Purpose |
 |---|---|---|
-| `.github/workflows/ci.yml` | This kit repository (`go-engineering-kit`) | Maintainer CI: verifies profile configs, strict dogfood, `archcheck` race tests, and `tests/verify_all.sh`; a second job builds a **non-publishing** release candidate, checks cross-directory reproducibility, rejects tampered archives, smoke-tests a fresh install in a scratch fixture, and uploads a non-publishing workflow artifact (7-day retention). Read-only token; never creates tags, releases, or published binaries. See GitHub Actions runs for actual status.** |
+| `.github/workflows/ci.yml` | This kit repository (`go-engineering-kit`) | Maintainer CI: verifies profile configs, strict dogfood, `archcheck` race tests, and `tests/verify_all.sh`; a second job builds a **non-publishing** release candidate, checks cross-directory reproducibility, rejects tampered archives, smoke-tests a fresh install in a scratch fixture, and uploads a non-publishing workflow artifact (7-day retention). Read-only token; never creates tags, releases, or published binaries. See GitHub Actions runs for actual status. |
 | [`ci/github/go-quality.yml`](../ci/github/go-quality.yml) | Consumer (adopter) repository, copied to `.github/workflows/go-quality.yml` | Example workflow that runs `gek` against the adopter's own Go module. Syntax-validated only; **not executed on live remote runners**. |
 
 The maintainer workflow's release-candidate artifact is a non-publishing
@@ -59,9 +59,11 @@ smoke tests also need `golangci-lint` 2.16.0. The packager (`kit/cmd/release`)
 reads no git metadata and makes no network calls; every stamp is explicit.
 
 ```sh
-# Run from the repository root. Use a version WITH the leading "v"; the tag
-# and install directory use the same string. Allowed characters: [A-Za-z0-9._+-].
-RELEASE_VERSION=v0.5.0
+# Run from the repository root. Use a version WITHOUT the leading "v":
+# archive names, the VERSION file, and `gek version` stamp it verbatim; the
+# git tag gets the leading "v" (v${RELEASE_VERSION}) below. The published
+# v0.5.0 release used RELEASE_VERSION=0.5.0. Allowed characters: [A-Za-z0-9._+-].
+RELEASE_VERSION=0.5.0
 RELEASE_COMMIT=$(git rev-parse HEAD)       # full 40-hex SHA of the release commit
 RELEASE_DATE=1970-01-01T00:00:00Z          # fixed RFC3339 timestamp (default; keep fixed for reproducibility)
 RELEASE_OUT=dist                           # dedicated output dir (not the repo root, not "..", not a symlink)
@@ -85,10 +87,10 @@ builds four archives (`darwin/amd64`, `darwin/arm64`, `linux/amd64`,
 `SHA256SUMS`:
 
 ```
-go-engineering-kit_v0.5.0_darwin_amd64.tar.gz
-go-engineering-kit_v0.5.0_darwin_arm64.tar.gz
-go-engineering-kit_v0.5.0_linux_amd64.tar.gz
-go-engineering-kit_v0.5.0_linux_arm64.tar.gz
+go-engineering-kit_0.5.0_darwin_amd64.tar.gz
+go-engineering-kit_0.5.0_darwin_arm64.tar.gz
+go-engineering-kit_0.5.0_linux_amd64.tar.gz
+go-engineering-kit_0.5.0_linux_arm64.tar.gz
 SHA256SUMS
 ```
 
@@ -259,18 +261,18 @@ test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
 git diff --quiet && git diff --cached --quiet
 
 # 2. Create a signed tag (preferred). If signing is unavailable, use -a instead of -s.
-git tag -s "$RELEASE_VERSION" -m "go-engineering-kit $RELEASE_VERSION"
-#    Fallback: git tag -a "$RELEASE_VERSION" -m "go-engineering-kit $RELEASE_VERSION"
-#    Verify:   git tag -v "$RELEASE_VERSION"   (annotated tag: git cat-file -p "$RELEASE_VERSION")
+git tag -s "v${RELEASE_VERSION}" -m "go-engineering-kit v${RELEASE_VERSION}"
+#    Fallback: git tag -a "v${RELEASE_VERSION}" -m "go-engineering-kit v${RELEASE_VERSION}"
+#    Verify:   git tag -v "v${RELEASE_VERSION}"   (annotated tag: git cat-file -p "v${RELEASE_VERSION}")
 
 # 3. Push the tag only (does not push branches or other tags).
-git push origin "$RELEASE_VERSION"
+git push origin "v${RELEASE_VERSION}"
 
 # 4. Create the GitHub Release from the exact verified local files.
-gh release create "$RELEASE_VERSION" \
+gh release create "v${RELEASE_VERSION}" \
   "$RELEASE_OUT"/go-engineering-kit_"${RELEASE_VERSION}"_*.tar.gz \
   "$RELEASE_OUT"/SHA256SUMS \
-  --title "go-engineering-kit $RELEASE_VERSION" \
+  --title "go-engineering-kit v${RELEASE_VERSION}" \
   --notes-file release-notes.md \
   --verify-tag
 ```
@@ -288,7 +290,7 @@ published download verified). Repeat it for every future release. After
 
 ```sh
 PUB=$(mktemp -d)
-gh release download "$RELEASE_VERSION" --repo trems/go-engineering-kit --dir "$PUB"
+gh release download "v${RELEASE_VERSION}" --repo trems/go-engineering-kit --dir "$PUB"
 (cd "$PUB" && shasum -a 256 -c SHA256SUMS)      # or sha256sum -c SHA256SUMS
 diff -u "$RELEASE_OUT/SHA256SUMS" "$PUB/SHA256SUMS"   # reproducible build matches published sums
 mkdir -p "$PUB/opt/$RELEASE_VERSION"
@@ -302,7 +304,7 @@ tar -xzf "$PUB/go-engineering-kit_${RELEASE_VERSION}_<os>_<arch>.tar.gz" \
 
 ### Install a verified archive
 
-Use a verified local candidate or, once published, the files from the GitHub
+Use a verified local candidate or the files from the GitHub
 Release (`dist/` below is the directory holding the candidate archives or the
 downloaded release assets). Keep every version in its own directory and point
 a single `current` symlink at the active one.
@@ -311,7 +313,7 @@ a single `current` symlink at the active one.
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
 
 mkdir -p ~/opt/go-kit/v0.5.0              # use a fresh directory per version
-tar -xzf dist/go-engineering-kit_v0.5.0_<os>_<arch>.tar.gz \
+tar -xzf dist/go-engineering-kit_0.5.0_<os>_<arch>.tar.gz \
   -C ~/opt/go-kit/v0.5.0 --strip-components=1
 ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current
 # Add ~/opt/go-kit/current to PATH.

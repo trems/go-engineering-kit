@@ -78,12 +78,13 @@ BASE=https://github.com/trems/go-engineering-kit/releases/download/v0.5.0
 mkdir -p dist && cd dist
 curl -fsSLO "$BASE/SHA256SUMS"
 curl -fsSLO "$BASE/go-engineering-kit_0.5.0_darwin_amd64.tar.gz"   # darwin/arm64, linux/amd64, linux/arm64 likewise
-shasum -a 256 -c SHA256SUMS                                        # or sha256sum -c SHA256SUMS on Linux
+# SHA256SUMS lists all four archives; verify only the one you downloaded:
+grep 'go-engineering-kit_0.5.0_darwin_amd64.tar.gz$' SHA256SUMS | shasum -a 256 -c -   # or sha256sum -c - on Linux
 
 mkdir -p ~/opt/go-kit/v0.5.0
 tar -xzf go-engineering-kit_0.5.0_darwin_amd64.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
 ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
-gek version                                        # confirm version and commit
+"$HOME/opt/go-kit/current/gek" version             # confirm version and commit
 ```
 
 Roll back by pointing the `current` symlink back at the previous versioned
@@ -291,8 +292,8 @@ manual maintainer actions (full runbook:
 [Releasing and Rollback](docs/releasing.md)):
 
 ```sh
-make release-artifacts RELEASE_VERSION=v0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
-# equivalent: go run ./kit/cmd/release --version v0.5.0 --commit <sha> --out dist --verify
+make release-artifacts RELEASE_VERSION=0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
+# equivalent: go run ./kit/cmd/release --version 0.5.0 --commit <sha> --out dist --verify
 ```
 
 Builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64` archives
@@ -307,13 +308,13 @@ byte-for-byte — verify published downloads against the published
 
 ### Install, verify, and roll back
 
-The published [v0.5.0 assets](https://github.com/trems/go-engineering-kit/releases/download/v0.5.0/)
+The published [v0.5.0 assets](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
 verify and install exactly like local candidates:
 
 ```sh
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
 mkdir -p ~/opt/go-kit/v0.5.0
-tar -xzf dist/go-engineering-kit_v0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
+tar -xzf dist/go-engineering-kit_0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
 ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
 # Roll back by switching the symlink back to the previous versioned directory:
 ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current

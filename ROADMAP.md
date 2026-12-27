@@ -19,8 +19,8 @@ It never tags or publishes releases.
 
 ## Released baseline and unreleased work
 
-- **v0.2.0 (M0–M4, released 2026-12-25; local tag only at the time, now
-  superseded by v0.5.0 on GitHub)** — three lint profiles, ARCH001–004, incremental
+- **v0.2.0 (M0–M4, released 2026-12-25; local tag only — not pushed to
+  GitHub; superseded by v0.5.0)** — three lint profiles, ARCH001–004, incremental
   checks, module discovery, build tags, severity policy, adoption scripts, CI
   examples and design guidance. See the [changelog](CHANGELOG.md).
 - **M5–M5.5 (shipped in v0.5.0)** — experimental ARCH005, package metrics,
@@ -89,15 +89,17 @@ Shipped as part of [v0.5.0](https://github.com/trems/go-engineering-kit/releases
    standalone single argument only; mixed arguments fall through to normal
    analysis and fail closed.
 2. **Reproducible release artifacts** —
-   `make release-artifacts RELEASE_VERSION=v0.5.0 RELEASE_COMMIT=<sha>` (or
-   `go run ./kit/cmd/release ... --verify`) builds `darwin/{amd64,arm64}` and
-   `linux/{amd64,arm64}` archives (`gek`, `archcheck`, `VERSION`) plus
-   `SHA256SUMS`, byte-identical across repeated builds and source directories
-   (`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`,
-   `GOTOOLCHAIN=local`). Install into a versioned directory, verify with
-   `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH entry at it; roll back
-   by switching the symlink back to the previous versioned directory. Full
-   runbook: [Releasing and Rollback](docs/releasing.md).
+   `make release-artifacts RELEASE_VERSION=0.5.0 RELEASE_COMMIT=<sha>` (or
+   `go run ./kit/cmd/release ... --verify`; archive names and `gek version`
+   stamp the version string verbatim, the git tag gets the leading `v`) builds
+   `darwin/{amd64,arm64}` and `linux/{amd64,arm64}` archives (`gek`,
+   `archcheck`, `VERSION`) plus `SHA256SUMS`, byte-identical across repeated
+   builds and source directories on the same host OS/arch compiler (cross-host
+   rebuilds may differ byte-for-byte) (`-trimpath -buildvcs=false -ldflags
+   "-s -w -buildid="`, `GOTOOLCHAIN=local`). Install into a versioned
+   directory, verify with `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH
+   entry at it; roll back by switching the symlink back to the previous
+   versioned directory. Full runbook: [Releasing and Rollback](docs/releasing.md).
 3. **`gek upgrade --profile <minimal|standard|strict> [--target <dir>]
    [--dry-run] [--apply]`** — offline (embedded assets, no network updater);
    reuses the `gek init` planner (atomic symlink-ancestor preflight,

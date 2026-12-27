@@ -186,20 +186,21 @@ The published release provides reproducible archives; locally you can rebuild
 them identically (same host OS/arch compiler):
 
 ```sh
-make release-artifacts RELEASE_VERSION=v0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
+make release-artifacts RELEASE_VERSION=0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
 ```
 
 This builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, and `linux/arm64`
 archives (each containing `gek`, `archcheck`, and `VERSION`) plus
 `SHA256SUMS`. Builds are byte-identical across repeated runs and source
-directories on the same host. Verify against the published `SHA256SUMS` from
+directories on the same host OS/arch compiler (cross-host rebuilds may differ
+byte-for-byte). Verify against the published `SHA256SUMS` from
 the [release page](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0).
 Clean install with checksum verification and symlink rollback:
 
 ```sh
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
 mkdir -p ~/opt/go-kit/v0.5.0
-tar -xzf dist/go-engineering-kit_v0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
+tar -xzf dist/go-engineering-kit_0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
 ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
 # Roll back by switching the symlink back to the previous versioned directory:
 ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
