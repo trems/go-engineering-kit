@@ -36,16 +36,16 @@ always a manual maintainer action.
 - **Tags and GitHub Releases are created manually by the maintainer.** No
   workflow tags, drafts, or publishes releases.
 - **Gate `#6` — real pilot evidence (closed for v0.5.0).** Satisfied by the
-  real adopter pilot in `trems/agent-workspace`: M4.6 S5, the M9 repeat-pilot,
+  real pilot in a private adopter repository: initial pilot, repeat-pilot,
   and the `v0.5.0` upgrade/rollback flow (4/4 exit 0, 0 findings, 16
-  justified inline `//nolint:`, 0 false blocks). Future signals still require
+  justified inline `//nolint:`, 0 false blocks; details private). Future signals still require
   fresh pilot evidence before promotion.
 - **Gate `#7` — published release and live CI evidence (closed for v0.5.0).**
   Satisfied by the published GitHub Release with checksummed binaries, a clean
   install from the published download, and live CI evidence (maintainer CI
-  plus hosted consumer CI run `52070564843` on the adopter's `main` `fc19eece`
-  with `gek 0.5.0` `01a9160` `linux/amd64`: `doctor`/`check-architecture`/
-  `verify`, 0 findings). Each future release must re-satisfy this gate.
+  plus live hosted consumer CI green with `gek 0.5.0` `01a9160` `linux/amd64`:
+  `doctor`/`check-architecture`/`verify`, 0 findings; details private). Each
+  future release must re-satisfy this gate.
 
 These gates are independent: publishing a release addresses part of `#7` and
 never substitutes for `#6`. M8 and v1.0 contract stabilization remain future

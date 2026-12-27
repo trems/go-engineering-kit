@@ -14,7 +14,7 @@ Released at
 [`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
 from `main` `01a9160` — the first release with published checksummed binaries
 (darwin/{amd64,arm64}, linux/{amd64,arm64} archives plus `SHA256SUMS`), verified
-by a real adopter pilot (`trems/agent-workspace`; gate `#6` closed) and live
+by a real pilot in a private adopter repository; gate `#6` closed) and live
 hosted consumer CI (gate `#7` closed). This release ships M6, the v0.4.0
 tooling work, and M7 together:
 
@@ -72,12 +72,11 @@ tooling work, and M7 together:
 
 ### Release verification
 
-- Real adopter pilot (`trems/agent-workspace`): M4.6 S5 plus the M9
-  repeat-pilot and the `v0.5.0` upgrade/rollback flow (4/4 exit 0, 0
-  findings, 16 justified inline `//nolint:`, 0 false blocks).
-- Live hosted consumer CI green (run `52070564843` on `main` `fc19eece`,
-  `gek 0.5.0` `01a9160` `linux/amd64`: `doctor`/`check-architecture`/`verify`,
-  0 findings).
+- Real pilot in a private adopter repository: initial pilot plus repeat-pilot
+  and the `v0.5.0` upgrade/rollback flow (4/4 exit 0, 0 findings, 16 justified
+  inline `//nolint:`, 0 false blocks).
+- Live hosted consumer CI green; details private (`gek 0.5.0` `01a9160`
+  `linux/amd64`: `doctor`/`check-architecture`/`verify`, 0 findings).
 
 ## [M5–M5.5] - historical (implemented pre-`gek`; shipped in v0.5.0)
 

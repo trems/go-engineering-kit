@@ -361,9 +361,9 @@ Known limitations — keep them in mind when presenting replay numbers:
   different commits still compare as comparable; stamp release and pilot
   builds with `RELEASE_COMMIT=<sha>` (or `-ldflags -X` of the commit SHA)
   and never compare a stamped report against an unstamped one.
-- Real pilot evidence now exists for v0.5.0: the `trems/agent-workspace`
-  pilot and M9 repeat-pilot (0 false blocks, upgrade/rollback exercised, see
-  the [changelog](../CHANGELOG.md)). Do not present replay counts as pilot
+- Real pilot evidence now exists for v0.5.0: an internal adopter
+  pilot and repeat-pilot (0 false blocks, upgrade/rollback exercised, see
+  the [changelog](../CHANGELOG.md); details private). Do not present replay counts as pilot
   results, and note that M8 experiments and v1.0 contract stabilization are
   still future work requiring further evidence.
 

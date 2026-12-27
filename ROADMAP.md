@@ -4,10 +4,10 @@ Keep **go-engineering-kit** as the repository and project name. Use **gek**
 for the command-line tool. The full name explains what the project does. The
 short name fits everyday commands like `gek diff`.
 
-The first real adopter pilot (`trems/agent-workspace`) is complete: M4.6 S5,
-the M9 repeat-pilot, and the `v0.5.0` upgrade/rollback flow all passed, and
-the adopter runs live hosted consumer CI with `gek 0.5.0` (issues `#1`–`#7`
-closed). Breaking changes remain welcome when they remove duplicate work or
+The first real pilot in a private adopter repository is complete: initial
+pilot, repeat-pilot, and the `v0.5.0` upgrade/rollback flow all passed, and
+live hosted consumer CI is green with `gek 0.5.0` (details private; issues
+`#1`–`#7` closed). Breaking changes remain welcome when they remove duplicate work or
 make the checks easier to understand. Releases are published at
 `github.com/trems/go-engineering-kit`: **v0.5.0** shipped 2026-12-27 with
 checksummed archives; tags and GitHub Releases remain manual maintainer
@@ -149,7 +149,7 @@ Shipped as [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.
    `kit/internal/cli/m7_cli_test.go`). This measures the tool's own delta
    behavior only; it does **not** measure human reviewer feedback,
    false-block rates, or setup effort. Those are now measured by the real
-   adopter pilot (`trems/agent-workspace`, see the [changelog](CHANGELOG.md));
+   adopter pilot (a private adopter repository, see the [changelog](CHANGELOG.md));
    M8 and v1.0 stabilization remain future work.
 
 ## Later experiments and v1.0
@@ -160,7 +160,7 @@ Shipped as [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.
   make a concrete decision. **Not started** — pending further pilot evidence.
 - **M9** — repeat the pilot after changes and compare against the original
   sample. A first pilot + repeat-pilot round is complete in a single adopter
-  (`trems/agent-workspace`: `v0.5.0` upgrade/rollback exercised, 4/4 exit 0,
+  (a private adopter repository: `v0.5.0` upgrade/rollback exercised, 4/4 exit 0,
   0 false blocks); wider multi-adopter evidence is still pending. Require
   evidence before promoting any signal to blocking.
 - **v1.0** — stabilize command names, config schemas, rule IDs, report formats

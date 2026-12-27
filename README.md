@@ -160,8 +160,8 @@ race tests, with a report-only audit on the default branch. The
 Both CI examples are starting points, not drop-in pipelines: the GitLab
 example is syntax-validated only and has **not** been executed on live GitLab
 runners — adapt them before requiring them on a legacy project. As evidence
-the model works end to end, a real adopter (`trems/agent-workspace`) runs
-live hosted consumer CI on GitHub Actions with `gek 0.5.0`. Distinct from
+the model works end to end, a private adopter repository runs
+live hosted consumer CI on GitHub Actions with `gek 0.5.0` (details private). Distinct from
 those consumer examples, `.github/workflows/ci.yml`
 is the maintainer CI for this kit repository itself (see GitHub Actions runs
 for actual status; it never tags or publishes
