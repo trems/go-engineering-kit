@@ -18,8 +18,8 @@ import (
 	"sort"
 	"strings"
 
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 // topFunctionsKept caps the longest-functions list.

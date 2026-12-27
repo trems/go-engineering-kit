@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 func initGitRepo(t *testing.T) string {

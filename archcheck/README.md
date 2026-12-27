@@ -11,7 +11,7 @@ architecture rules for disciplined Go codebases:
 | `[ARCH004]` | `domainboundary` | config-driven package import boundaries |
 | `[ARCH005]` | `passthrough` (experimental) | simple forwarding functions and methods, [details and exceptions](../docs/rule-catalog.md) |
 
-It is its own Go module (`go-engineering-kit/archcheck`) and never enters an
+It is its own Go module (`github.com/trems/go-engineering-kit/archcheck`) and never enters an
 application's dependency graph.
 
 ## Build and Run

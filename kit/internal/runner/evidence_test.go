@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	kitassets "go-engineering-kit"
-	"go-engineering-kit/kit/internal/report"
-	"go-engineering-kit/kit/internal/version"
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 func evidenceFakeExec(glVersion, acVersion Result, glIssues string) (*fakeExec, *int, *int) {

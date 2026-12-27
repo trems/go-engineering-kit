@@ -11,13 +11,13 @@ import (
 	"sort"
 	"strings"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/gate"
-	"go-engineering-kit/kit/internal/metrics"
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
-	"go-engineering-kit/kit/internal/severity"
-	"go-engineering-kit/kit/internal/version"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/gate"
+	"github.com/trems/go-engineering-kit/kit/internal/metrics"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/severity"
+	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 const archTestPattern = "Test.*Arch|TestPackageDependencies|TestEveryInternalPackage"

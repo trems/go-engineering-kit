@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	kitassets "go-engineering-kit"
+	kitassets "github.com/trems/go-engineering-kit"
 )
 
 const (

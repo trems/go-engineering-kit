@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	"go-engineering-kit/kit/internal/adopt"
+	"github.com/trems/go-engineering-kit/kit/internal/adopt"
 )
 
 // Options configures an upgrade run. With neither DryRunSet nor Apply set the

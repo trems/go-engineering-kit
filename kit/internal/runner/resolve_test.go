@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
 )
 
 // TestMain doubles as the helper-process entry point for the symlinked

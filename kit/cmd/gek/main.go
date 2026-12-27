@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"go-engineering-kit/kit/internal/cli"
+	"github.com/trems/go-engineering-kit/kit/internal/cli"
 )
 
 func main() {

@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"go-engineering-kit/archcheck/internal/config"
+	"github.com/trems/go-engineering-kit/archcheck/internal/config"
 )
 
 // PassThrough reports shallow forwarding functions and methods that only

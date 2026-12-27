@@ -93,7 +93,10 @@ Every archive contains `gek`, `archcheck`, and `VERSION`. The `SHA256SUMS`
 only proves consistency with itself; obtain it from the same release page as
 the archives (see [Releasing and Rollback](docs/releasing.md) for the full
 provenance caveats). Building from source (above) remains a valid
-alternative.
+alternative. `v0.5.0` was built with the old module path
+`go-engineering-kit`, so `go install github.com/trems/go-engineering-kit/kit/cmd/gek@vX`
+(and `.../archcheck/cmd/archcheck@vX`) works starting from the next tagged
+release after the canonical module-path change.
 
 ## Quick Start — Greenfield
 

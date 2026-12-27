@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"go-engineering-kit/archcheck/internal/config"
+	"github.com/trems/go-engineering-kit/archcheck/internal/config"
 )
 
 // Rule IDs used at the start of every diagnostic.

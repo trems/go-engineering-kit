@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 func TestCollectGenericReceivers(t *testing.T) {

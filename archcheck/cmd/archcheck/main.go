@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/multichecker"
 
-	"go-engineering-kit/archcheck/analyzers"
-	"go-engineering-kit/archcheck/internal/config"
+	"github.com/trems/go-engineering-kit/archcheck/analyzers"
+	"github.com/trems/go-engineering-kit/archcheck/internal/config"
 )
 
 // Build metadata injected via -ldflags "-X main.<var>=...".

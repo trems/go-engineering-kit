@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"go-engineering-kit/archcheck/internal/config"
+	"github.com/trems/go-engineering-kit/archcheck/internal/config"
 )
 
 // DomainBoundary enforces fully config-driven package import boundaries.

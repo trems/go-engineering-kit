@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 // Options configures the gate-integrity check.

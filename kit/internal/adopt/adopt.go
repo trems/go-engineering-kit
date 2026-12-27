@@ -13,9 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	kitassets "go-engineering-kit"
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 // Options configures an adoption run. The default is a dry-run that writes

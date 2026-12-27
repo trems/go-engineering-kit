@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	kitassets "go-engineering-kit"
+	kitassets "github.com/trems/go-engineering-kit"
 )
 
 func run(t *testing.T, target, profile string, apply bool) (string, int, report) {

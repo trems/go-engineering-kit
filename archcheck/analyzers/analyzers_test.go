@@ -8,7 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"go-engineering-kit/archcheck/analyzers"
+	"github.com/trems/go-engineering-kit/archcheck/analyzers"
 )
 
 // runWithConfig sets the analyzer's -config flag for one analysistest run and

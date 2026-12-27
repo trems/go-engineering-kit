@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
 )
 
 // maxDiffBytes keeps output bounded if a local file is pathologically large.

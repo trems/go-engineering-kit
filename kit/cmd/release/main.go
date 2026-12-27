@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	kitversion "go-engineering-kit/kit/internal/version"
+	kitversion "github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 const defaultTargets = "darwin/amd64,darwin/arm64,linux/amd64,linux/arm64"
@@ -287,9 +287,9 @@ func buildEnv(goos, goarch string) []string {
 
 func ldflagsKit(ver, commit, date string) string {
 	return fmt.Sprintf("-s -w -buildid= "+
-		"-X go-engineering-kit/kit/internal/version.Version=%s "+
-		"-X go-engineering-kit/kit/internal/version.Commit=%s "+
-		"-X go-engineering-kit/kit/internal/version.Date=%s",
+		"-X github.com/trems/go-engineering-kit/kit/internal/version.Version=%s "+
+		"-X github.com/trems/go-engineering-kit/kit/internal/version.Commit=%s "+
+		"-X github.com/trems/go-engineering-kit/kit/internal/version.Date=%s",
 		ver, commit, date)
 }
 

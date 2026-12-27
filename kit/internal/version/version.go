@@ -1,5 +1,5 @@
 // Package version holds gek build metadata injected at link time via
-// -ldflags "-X go-engineering-kit/kit/internal/version.<Var>=...".
+// -ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.<Var>=...".
 package version
 
 import (

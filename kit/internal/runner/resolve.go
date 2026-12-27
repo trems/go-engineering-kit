@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 // isValidProfile reports whether profile is one of the canonical names.

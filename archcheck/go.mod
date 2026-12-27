@@ -1,4 +1,4 @@
-module go-engineering-kit/archcheck
+module github.com/trems/go-engineering-kit/archcheck
 
 go 1.26.0
 
