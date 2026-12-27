@@ -16,17 +16,18 @@ tool-specific state.
 
 Release status: `v0.5.0` is published (2026-12-27) at
 `github.com/trems/go-engineering-kit` with checksummed archives; releases
-remain manual maintainer actions (see `docs/releasing.md`). The root module
-path is still `go-engineering-kit` (not `github.com/trems/...`); any module
-path move is a separate, explicit change that must update `go.mod`,
-`archcheck/go.mod`, ldflags `-X` paths, and consumers together.
+remain manual maintainer actions (see `docs/releasing.md`). Module paths are
+`github.com/trems/go-engineering-kit` and
+`github.com/trems/go-engineering-kit/archcheck` (`v0.5.0` was built with the
+previous `go-engineering-kit` module path, so `go install ...@vX` applies
+starting from the next tagged release).
 
 ## Layout and Ownership Boundaries
 
-- `go.mod`, `go.sum`, `assets.go` — root Go module (`go-engineering-kit`,
+- `go.mod`, `go.sum`, `assets.go` — root Go module (`github.com/trems/go-engineering-kit`,
   `gopkg.in/yaml.v3` only). `assets.go` uses `//go:embed all:profiles all:templates`
   as the single source of truth for embedded assets (stdlib only, no cycle).
-- `archcheck/` — standalone Go module (`go-engineering-kit/archcheck`, own
+- `archcheck/` — standalone Go module (`github.com/trems/go-engineering-kit/archcheck`, own
   `go.mod`); `go/analysis` passes `ctorbypass`, `crossconv`, `domainfields`,
   `domainboundary`, `passthrough`; entry point `cmd/archcheck/main.go`.
 - `kit/` — `gek` implementation under the root module (no separate
