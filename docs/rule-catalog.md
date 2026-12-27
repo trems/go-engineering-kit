@@ -258,10 +258,14 @@ Comparability is verified before any counts are produced:
   bytes (including embedded defaults) must match;
 - `policy_digest` — profile, multi-module setting, tags, fail-on-advisory,
   severity config bytes, and sorted rule overrides must match;
-- `versions` — `gek`, `gek_commit`, `go`, `go_platform`, and `golangci-lint`
-  (plus `archcheck` when configured) must match. Audit reports produced by
-  `gek` builds without these keys (pre-`gek_commit`/`go_platform` versions)
-  fail closed as not comparable;
+- `versions` — `gek`, `gek_commit`, `go`, `go_platform` (effective target
+  `GOOS/GOARCH` from `go env`), `cgo_enabled` (effective `CGO_ENABLED` from
+  `go env`), and `golangci-lint` (plus `archcheck` when configured) must
+  match. Audit reports produced by `gek` builds without these keys fail
+  closed as not comparable;
+- `findings` array must be present and non-null, with non-negative counts
+  matching `summary.total`, `summary.blocking + summary.advisory + summary.audit`,
+  and the sum of `tool_stats[].findings` across tools that ran;
 - `module_plan.discovered`/modules must match, and both reports must carry
   `tool_stats` with the same set of tools having run.
 

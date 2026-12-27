@@ -120,7 +120,7 @@ disappears. `gek gate-integrity` (and `gek diff`) reports
 `GITIGNORE-HIDDEN <file>` for the **root-level** gate-file candidates:
 `.golangci.yml`, `.golangci.yaml`, `.archcheck.yaml`, `archcheck.yaml`,
 `kit-severity.y(a)ml`, `.go-kit-version`, `Makefile.kit`, `AGENTS.md`,
-`.gitlab-ci.yml`, `.github/workflows`, `ci/`, and
+`.gitlab-ci.yml`, `.github/workflows/`, `ci/`, and
 `docs/project-specific-rules.md`. Nested CI configs or gate configs in
 subdirectories are not checked. `gek init` warns before adoption.
 Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
