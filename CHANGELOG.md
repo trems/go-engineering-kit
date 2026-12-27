@@ -8,6 +8,34 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [v0.5.1] - 2026-12-27
+
+Released at
+[`github.com/trems/go-engineering-kit/releases/tag/v0.5.1`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
+— a patch release with **no functional CLI changes** vs `v0.5.0`, which
+remains available at
+[`.../releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0).
+Release archives and `SHA256SUMS` are published on the release page.
+
+### Added
+
+- **Canonical Go module paths** — root module
+  `github.com/trems/go-engineering-kit` and nested analyzer module
+  `github.com/trems/go-engineering-kit/archcheck`, enabling
+  `go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.5.1` (tag
+  `v0.5.1`) and
+  `go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.5.1`
+  (nested module tag `archcheck/v0.5.1`). `v0.5.1` is the first release
+  supporting `go install`; `v0.5.0` was built with the previous
+  `go-engineering-kit` module path.
+- **License and governance files** — Apache-2.0 `LICENSE`, plus `NOTICE`,
+  `SECURITY.md`, `CONTRIBUTING.md`, and `CODE_OF_CONDUCT.md`.
+
+### Changed
+
+- Public documentation cleanup and private-adopter redaction (no private
+  repository names, run IDs, or personal paths in public docs).
+
 ## [v0.5.0] - 2026-12-27
 
 Released at

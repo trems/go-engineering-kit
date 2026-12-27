@@ -24,14 +24,18 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
-(published 2026-12-27 from `main` `01a9160`) is the latest release. It unifies
-M6 (the `gek` CLI replacing `kit-engine` and the shell wrappers), v0.4.0
-(`gek version`, `gek upgrade`, `gek explain`, reproducible release artifacts),
-and M7 (GitLab Code Quality / GitHub SARIF / Markdown summary report formats
-and `gek compare`), and ships checksummed release archives for
-darwin/linux. It is verified by a real adopter pilot and live hosted consumer
-CI (see [Releasing and Rollback](docs/releasing.md)).
+**Release status.** [v0.5.1](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
+(published 2026-12-27) is the latest release: a patch release with the
+canonical Go module paths `github.com/trems/go-engineering-kit` and
+`github.com/trems/go-engineering-kit/archcheck` (enabling `go install`),
+Apache-2.0 license and governance files, and public documentation cleanup —
+no functional CLI changes vs `v0.5.0`, which remains available with the
+previous module path. It ships M6 (the `gek` CLI replacing `kit-engine` and
+the shell wrappers), v0.4.0 (`gek version`, `gek upgrade`, `gek explain`,
+reproducible release artifacts), and M7 (GitLab Code Quality / GitHub SARIF /
+Markdown summary report formats and `gek compare`), plus checksummed release
+archives for darwin/linux. It is verified by a real adopter pilot and live
+hosted consumer CI (see [Releasing and Rollback](docs/releasing.md)).
 Maintainer CI for this kit repository itself is
 `.github/workflows/ci.yml` (see GitHub Actions runs for actual status) —
 distinct from the consumer workflow example
@@ -67,23 +71,35 @@ Linux with `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4
 fails closed with exit `2` instead of passing silently. `gek verify` reports
 `go-test` and `go-test-race` separately.
 
+## Install via go install
+
+`v0.5.1` is the first release with the canonical module paths, so `go install`
+works (`v0.5.0` used the old `go-engineering-kit` module path):
+
+```sh
+go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.5.1
+go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.5.1
+```
+
+`archcheck@v0.5.1` resolves via the nested module tag `archcheck/v0.5.1`.
+
 ## Install from GitHub Release
 
 Download the archive for your platform from the
-[v0.5.0 release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0),
+[v0.5.1 release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1),
 verify its checksum, and install into a versioned directory:
 
 ```sh
-BASE=https://github.com/trems/go-engineering-kit/releases/download/v0.5.0
+BASE=https://github.com/trems/go-engineering-kit/releases/download/v0.5.1
 mkdir -p dist && cd dist
 curl -fsSLO "$BASE/SHA256SUMS"
-curl -fsSLO "$BASE/go-engineering-kit_0.5.0_darwin_amd64.tar.gz"   # darwin/arm64, linux/amd64, linux/arm64 likewise
+curl -fsSLO "$BASE/go-engineering-kit_0.5.1_darwin_amd64.tar.gz"   # darwin/arm64, linux/amd64, linux/arm64 likewise
 # SHA256SUMS lists all four archives; verify only the one you downloaded:
-grep 'go-engineering-kit_0.5.0_darwin_amd64.tar.gz$' SHA256SUMS | shasum -a 256 -c -   # or sha256sum -c - on Linux
+grep 'go-engineering-kit_0.5.1_darwin_amd64.tar.gz$' SHA256SUMS | shasum -a 256 -c -   # or sha256sum -c - on Linux
 
-mkdir -p ~/opt/go-kit/v0.5.0
-tar -xzf go-engineering-kit_0.5.0_darwin_amd64.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
+mkdir -p ~/opt/go-kit/v0.5.1
+tar -xzf go-engineering-kit_0.5.1_darwin_amd64.tar.gz -C ~/opt/go-kit/v0.5.1 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.5.1 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
 "$HOME/opt/go-kit/current/gek" version             # confirm version and commit
 ```
 
@@ -92,11 +108,11 @@ directory (`ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current`).
 Every archive contains `gek`, `archcheck`, and `VERSION`. The `SHA256SUMS`
 only proves consistency with itself; obtain it from the same release page as
 the archives (see [Releasing and Rollback](docs/releasing.md) for the full
-provenance caveats). Building from source (above) remains a valid
-alternative. `v0.5.0` was built with the old module path
-`go-engineering-kit`, so `go install github.com/trems/go-engineering-kit/kit/cmd/gek@vX`
-(and `.../archcheck/cmd/archcheck@vX`) works starting from the next tagged
-release after the canonical module-path change.
+provenance caveats). Building from source or `go install` (above) remain
+valid alternatives. `v0.5.1` is the first release with the canonical module
+paths; `v0.5.0` remains available, built with the old module path
+`go-engineering-kit` and installable only from its release archives or from
+source.
 
 ## Quick Start — Greenfield
 
@@ -288,15 +304,15 @@ hint listing only the paths newly created or written by that run.
 
 ### Reproducible release artifacts
 
-The v0.5.0 release archives are published on the
-[GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0).
+The v0.5.1 release archives are published on the
+[GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1).
 They are built with the reproducible packager; tags and GitHub Releases remain
 manual maintainer actions (full runbook:
 [Releasing and Rollback](docs/releasing.md)):
 
 ```sh
-make release-artifacts RELEASE_VERSION=0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
-# equivalent: go run ./kit/cmd/release --version 0.5.0 --commit <sha> --out dist --verify
+make release-artifacts RELEASE_VERSION=0.5.1 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
+# equivalent: go run ./kit/cmd/release --version 0.5.1 --commit <sha> --out dist --verify
 ```
 
 Builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64` archives
@@ -311,14 +327,14 @@ byte-for-byte — verify published downloads against the published
 
 ### Install, verify, and roll back
 
-The published [v0.5.0 assets](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+The published [v0.5.1 assets](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
 verify and install exactly like local candidates:
 
 ```sh
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
-mkdir -p ~/opt/go-kit/v0.5.0
-tar -xzf dist/go-engineering-kit_0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
+mkdir -p ~/opt/go-kit/v0.5.1
+tar -xzf dist/go-engineering-kit_0.5.1_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.1 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.5.1 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
 # Roll back by switching the symlink back to the previous versioned directory:
 ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
 ```

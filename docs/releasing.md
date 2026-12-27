@@ -4,12 +4,14 @@ Manual maintainer runbook for building and verifying reproducible `gek` +
 `archcheck` release candidates, publishing a tag and GitHub Release by hand,
 and installing, upgrading, or rolling back an installed kit.
 
-Nothing in this repository publishes automatically. **`v0.5.0` is published**
+Nothing in this repository publishes automatically. **`v0.5.1` is published**
 (2026-12-27) at
-[`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
-with checksummed archives, verified by a real adopter pilot (`#6`) and live
+[`github.com/trems/go-engineering-kit/releases/tag/v0.5.1`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
+with checksummed archives and the canonical Go module paths (enabling
+`go install`; `v0.5.0` remains available with the previous module path),
+verified by a real adopter pilot (`#6`) and live
 hosted consumer CI (`#7`). This runbook remains the manual procedure for
-future releases (`v0.5.1`, `v0.6.0`, ...).
+future releases (`v0.6.0`, ...).
 See [Adoption and Distribution](adoption.md) for the adopter workflow and
 [ROADMAP](../ROADMAP.md) for what each version contains.
 
@@ -29,10 +31,12 @@ always a manual maintainer action.
 
 ## Release status and gates
 
-- **Latest release:** `v0.5.0`, published 2026-12-27 from `main`
-  `01a9160` at
-  [`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
-  with checksummed darwin/linux archives plus `SHA256SUMS`.
+- **Latest release:** `v0.5.1`, published 2026-12-27 at
+  [`github.com/trems/go-engineering-kit/releases/tag/v0.5.1`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
+  with checksummed darwin/linux archives plus `SHA256SUMS`; it ships the
+  canonical Go module paths (enabling `go install ...@v0.5.1` and
+  `.../archcheck/cmd/archcheck@v0.5.1` via the nested tag `archcheck/v0.5.1`)
+  and preserves `v0.5.0` (previous module path).
 - **Tags and GitHub Releases are created manually by the maintainer.** No
   workflow tags, drafts, or publishes releases.
 - **Gate `#6` — real pilot evidence (closed for v0.5.0).** Satisfied by the
@@ -61,9 +65,10 @@ reads no git metadata and makes no network calls; every stamp is explicit.
 ```sh
 # Run from the repository root. Use a version WITHOUT the leading "v":
 # archive names, the VERSION file, and `gek version` stamp it verbatim; the
-# git tag gets the leading "v" (v${RELEASE_VERSION}) below. The published
-# v0.5.0 release used RELEASE_VERSION=0.5.0. Allowed characters: [A-Za-z0-9._+-].
-RELEASE_VERSION=0.5.0
+# git tags get the leading "v" (v${RELEASE_VERSION}, plus the nested
+# archcheck/v${RELEASE_VERSION}) below. The published v0.5.1 release used
+# RELEASE_VERSION=0.5.1. Allowed characters: [A-Za-z0-9._+-].
+RELEASE_VERSION=0.5.1
 RELEASE_COMMIT=$(git rev-parse HEAD)       # full 40-hex SHA of the release commit
 RELEASE_DATE=1970-01-01T00:00:00Z          # fixed RFC3339 timestamp (default; keep fixed for reproducibility)
 RELEASE_OUT=dist                           # dedicated output dir (not the repo root, not "..", not a symlink)
@@ -87,10 +92,10 @@ builds four archives (`darwin/amd64`, `darwin/arm64`, `linux/amd64`,
 `SHA256SUMS`:
 
 ```
-go-engineering-kit_0.5.0_darwin_amd64.tar.gz
-go-engineering-kit_0.5.0_darwin_arm64.tar.gz
-go-engineering-kit_0.5.0_linux_amd64.tar.gz
-go-engineering-kit_0.5.0_linux_arm64.tar.gz
+go-engineering-kit_0.5.1_darwin_amd64.tar.gz
+go-engineering-kit_0.5.1_darwin_arm64.tar.gz
+go-engineering-kit_0.5.1_linux_amd64.tar.gz
+go-engineering-kit_0.5.1_linux_arm64.tar.gz
 SHA256SUMS
 ```
 
@@ -260,13 +265,19 @@ release notes file (for example `release-notes.md`, written from
 test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
 git diff --quiet && git diff --cached --quiet
 
-# 2. Create a signed tag (preferred). If signing is unavailable, use -a instead of -s.
+# 2. Create signed annotated tags (preferred). If signing is unavailable, use
+#    -a instead of -s. Tag the SAME commit twice: the nested module tag
+#    `archcheck/v${RELEASE_VERSION}` is required so that
+#    `go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v${RELEASE_VERSION}`
+#    resolves via the nested `archcheck` module.
 git tag -s "v${RELEASE_VERSION}" -m "go-engineering-kit v${RELEASE_VERSION}"
-#    Fallback: git tag -a "v${RELEASE_VERSION}" -m "go-engineering-kit v${RELEASE_VERSION}"
-#    Verify:   git tag -v "v${RELEASE_VERSION}"   (annotated tag: git cat-file -p "v${RELEASE_VERSION}")
+git tag -s "archcheck/v${RELEASE_VERSION}" -m "archcheck v${RELEASE_VERSION}"
+#    Fallback: git tag -a "<tag>" -m "<message>" for both tags.
+#    Verify:   git tag -v "v${RELEASE_VERSION}" && git tag -v "archcheck/v${RELEASE_VERSION}"
+#              (annotated tag: git cat-file -p "v${RELEASE_VERSION}")
 
-# 3. Push the tag only (does not push branches or other tags).
-git push origin "v${RELEASE_VERSION}"
+# 3. Push both tags only (does not push branches or other tags).
+git push origin "v${RELEASE_VERSION}" "archcheck/v${RELEASE_VERSION}"
 
 # 4. Create the GitHub Release from the exact verified local files.
 gh release create "v${RELEASE_VERSION}" \
@@ -312,14 +323,19 @@ a single `current` symlink at the active one.
 ```sh
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
 
-mkdir -p ~/opt/go-kit/v0.5.0              # use a fresh directory per version
-tar -xzf dist/go-engineering-kit_0.5.0_<os>_<arch>.tar.gz \
-  -C ~/opt/go-kit/v0.5.0 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current
+mkdir -p ~/opt/go-kit/v0.5.1              # use a fresh directory per version
+tar -xzf dist/go-engineering-kit_0.5.1_<os>_<arch>.tar.gz \
+  -C ~/opt/go-kit/v0.5.1 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.5.1 ~/opt/go-kit/current
 # Add ~/opt/go-kit/current to PATH.
 gek version --format json
 archcheck -version
 ```
+
+Alternatively, from `v0.5.1` onward the tools install via the canonical
+module paths (`go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.5.1`
+and `.../archcheck/cmd/archcheck@v0.5.1`, resolving via the nested tag
+`archcheck/v0.5.1`).
 
 `archcheck` is resolved as a sibling next to the canonicalized `gek` (also on
 PATH or explicit `--archcheck-bin`). Do not extract a new version over an
@@ -375,8 +391,8 @@ and deleting the versioned directories.
 
 ## Remaining barriers before release stability
 
-- **Releases remain manual** — `v0.5.0` is published, but every future
-  release (`v0.5.1`, `v0.6.0`, ...) must repeat the manual candidate build,
+- **Releases remain manual** — `v0.5.1` is published, but every future
+  release (`v0.6.0`, ...) must repeat the manual candidate build,
   verification, and publish procedure above. CI does not publish.
 - **Clean install from the published download** — verified for `v0.5.0`;
   repeat per release.
