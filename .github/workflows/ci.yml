@@ -105,8 +105,9 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Job 2: build a reproducible, NON-PUBLISHING release candidate and smoke
-  # test it the way a consumer would. The artifact is private to the repo;
-  # nothing is tagged, released, or published.
+  # test it the way a consumer would. The artifact is a non-publishing
+  # workflow artifact (7-day retention); nothing is tagged, released, or
+  # published.
   # ---------------------------------------------------------------------------
   release-candidate:
     runs-on: ubuntu-latest
@@ -272,7 +273,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-artifacts"
           cp "$RUNNER_TEMP/dist/"* "$RUNNER_TEMP/release-artifacts/"
 
-      # Workflow artifact with repo-read access on this private repo; this
+      # Non-publishing workflow artifact (7-day retention); this
       # workflow NEVER publishes a GitHub release or tag.
       - name: Upload release candidate artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
