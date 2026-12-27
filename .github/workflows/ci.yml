@@ -258,7 +258,7 @@ jobs:
           PREV="$INSTALL/0.4.0-legacy"
           mkdir -p "$PREV"
           (cd "$GITHUB_WORKSPACE" && go build -o "$PREV/gek" \
-            -ldflags "-X go-engineering-kit/kit/internal/version.Version=0.4.0-legacy -X go-engineering-kit/kit/internal/version.Commit=oldsha -X go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
+            -ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=0.4.0-legacy -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=oldsha -X github.com/trems/go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
             ./kit/cmd/gek)
           ln -sfn "$PREV" "$INSTALL/current"
           gek version | grep -Fq '0.4.0-legacy'
