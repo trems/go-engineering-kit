@@ -82,6 +82,9 @@ go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.5.1
 ```
 
 `archcheck@v0.5.1` resolves via the nested module tag `archcheck/v0.5.1`.
+Plain `go install` builds without `-ldflags -X`, so `gek version` reports the
+default dev stamp (`0.4.0-dev`, `commit unknown`); use the GitHub Release
+archives below if you need stamped release version metadata.
 
 ## Install from GitHub Release
 
