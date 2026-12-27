@@ -1030,6 +1030,3 @@ func TestCheckComparableFindingsConsistency(t *testing.T) {
 		}
 	})
 }
-
-// rewriteJSONKey (used above via the local `rewrite` closure) builds tampered
-// report JSON: `nil` raw deletes the top-level key, like jq del(.k).

@@ -114,7 +114,7 @@ func (p *prepared) probeReportVersions() error {
 		"gek_commit": version.Commit,
 		"go":         runtime.Version(),
 	}
-	goos, goarch, cgo, err := probeGoEnv(p.ctx, p.root)
+	goos, goarch, cgo, err := probeGoEnv(p.ctx, p.root, p.baseEnv())
 	if err != nil {
 		return fmt.Errorf("go env probe (GOOS GOARCH CGO_ENABLED): %w", err)
 	}
@@ -124,12 +124,13 @@ func (p *prepared) probeReportVersions() error {
 	return nil
 }
 
-// probeGoEnv asks the go tool for the effective build target of dir. It runs
-// with the gek process environment (the same env the analyzed tools inherit in
-// a real run) instead of p.exec, so executor test fakes need no go-env stub.
+// probeGoEnv asks the go tool for the effective build target of dir under env
+// — the same env the analyzed tools run with (p.baseEnv()), so an Options.Env
+// caller can never disagree with what the tools actually saw. It runs directly
+// via os/exec instead of p.exec so executor test fakes need no go-env stub.
 // Any failure is an error: callers fail closed instead of falling back to
 // runtime.GOOS/runtime.GOARCH.
-func probeGoEnv(ctx context.Context, dir string) (goos, goarch, cgo string, err error) {
+func probeGoEnv(ctx context.Context, dir string, env []string) (goos, goarch, cgo string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", "", err
 	}
@@ -137,25 +138,26 @@ func probeGoEnv(ctx context.Context, dir string) (goos, goarch, cgo string, err 
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED")
 	cmd.Dir = dir
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if runErr := cmd.Run(); runErr != nil {
 		return "", "", "", fmt.Errorf("%w: %s", runErr, truncate(strings.TrimSpace(stderr.String()), 200))
 	}
-	var env struct {
+	var out struct {
 		GOOS       string `json:"GOOS"`
 		GOARCH     string `json:"GOARCH"`
 		CGOEnabled string `json:"CGO_ENABLED"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		return "", "", "", fmt.Errorf("parse go env output: %w", err)
 	}
-	if env.GOOS == "" || env.GOARCH == "" || env.CGOEnabled == "" {
+	if out.GOOS == "" || out.GOARCH == "" || out.CGOEnabled == "" {
 		return "", "", "", fmt.Errorf("go env returned empty GOOS/GOARCH/CGO_ENABLED: %s",
 			truncate(strings.TrimSpace(stdout.String()), 200))
 	}
-	return env.GOOS, env.GOARCH, env.CGOEnabled, nil
+	return out.GOOS, out.GOARCH, out.CGOEnabled, nil
 }
 
 // changeAttribution accumulates per-module changed paths while attributing
