@@ -20,7 +20,8 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.2.0](CHANGELOG.md) is the latest released baseline
+**Release status.** [v0.2.0](CHANGELOG.md) (local tag `v0.2.0`, not pushed
+to GitHub) is the latest baseline
 (profiles, earlier engine, ARCH001–004). **M5–M5.5** (experimental ARCH005 and
 design metrics) and **v0.3.0 (M6)** (unified `gek` CLI replacing `kit-engine`
 and the shell wrappers) are **unreleased**. **v0.4.0** (`gek version`,

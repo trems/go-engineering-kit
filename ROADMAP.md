@@ -17,7 +17,7 @@ It never tags or publishes releases.
 
 ## Released baseline and unreleased work
 
-- **v0.2.0 (M0–M4, released)** — three lint profiles, ARCH001–004, incremental
+- **v0.2.0 (M0–M4, local tag only — not pushed to GitHub)** — three lint profiles, ARCH001–004, incremental
   checks, module discovery, build tags, severity policy, adoption scripts, CI
   examples and design guidance. See the [changelog](CHANGELOG.md).
 - **M5–M5.5 (unreleased)** — experimental ARCH005, package metrics, Review

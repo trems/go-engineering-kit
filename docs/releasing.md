@@ -27,7 +27,8 @@ maintainer action.
 
 ## Release status and gates
 
-- **Latest tagged release:** `v0.2.0`. `v0.3.0`, `v0.4.0`, and `v0.5.0` are
+- **Latest local tag:** `v0.2.0` (local-only; not pushed to GitHub and no
+  GitHub Release exists yet). `v0.3.0`, `v0.4.0`, and `v0.5.0` are
   unreleased; no release binaries are published yet. Planned destination:
   `github.com/trems/go-engineering-kit` (`main`).
 - **Tags and GitHub Releases are created manually by the maintainer.** No
