@@ -6,50 +6,79 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-No release binaries are published yet; nothing after the released `v0.2.0`
-baseline is tagged. The entries below describe work **implemented and
-accepted locally on this repository's working tree**.
+Nothing yet.
 
-### v0.3.0 (M6) — one CLI before the first pilot (local, not published)
+## [v0.5.0] - 2026-12-27
 
-- **Unified `gek` CLI** (`kit/cmd/gek`, root `go.mod`, embedded `assets.go`)
-  replacing `kit-engine` and the shell wrappers (`scripts/*.sh`), retired
-  without compatibility aliases: `check`, `check-architecture`, `test`,
-  `test-race`, `verify`, `diff`, `audit`, `modules`, `gate-integrity`,
-  `init`, `doctor`, `template`. Consumer `Makefile.kit` targets delegate only
-  to `gek`.
-- Kept `archcheck` as the standalone analyzer module; CI examples, templates,
-  docs, fixtures and tests updated together (local integration passed; CI
-  examples remain unexecuted on live remote runners).
+Released at
+[`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+from `main` `01a9160` — the first release with published checksummed binaries
+(darwin/{amd64,arm64}, linux/{amd64,arm64} archives plus `SHA256SUMS`), verified
+by a real pilot in a private adopter repository; gate `#6` closed) and live
+hosted consumer CI (gate `#7` closed). This release ships M6, the v0.4.0
+tooling work, and M7 together:
 
-### v0.4.0 — versioning, upgrades, rule explanations (local, not published)
+### Added
 
-- **`gek version` / `archcheck -version`** with build metadata injected at
-  link time (`-ldflags -X`; never derived from git at runtime) and the
-  verified toolchain report (Go 1.27.4, golangci-lint 2.16.0).
-- **Reproducible local release artifacts** (`make release-artifacts`):
-  `darwin`/`linux` archives plus `SHA256SUMS`, byte-identical across repeated
-  builds and source directories; local only, nothing published.
-- **`gek upgrade`** — offline (embedded assets) config refresh reusing the
-  `gek init` planner; dry-run default, never overwrites local edits
-  (`*.kit-new` staging), `--dry-run --apply` fails closed (exit `2`).
-- **`gek explain`** — offline explanations for `ARCH001`–`ARCH005`
+- **Unified `gek` CLI (M6)** — `kit/cmd/gek` under the root `go.mod` with
+  embedded `assets.go`, replacing `kit-engine` and the shell wrappers
+  (retired without compatibility aliases): `check`, `check-architecture`,
+  `test`, `test-race`, `verify`, `diff`, `audit`, `modules`,
+  `gate-integrity`, `init`, `doctor`, `template`. Consumer `Makefile.kit`
+  targets delegate only to `gek`; `archcheck` stays the standalone analyzer
+  module.
+- **Version metadata (v0.4.0)** — `gek version [--format text|json]` and
+  `archcheck -version` with link-time-injected build metadata (`-ldflags -X`;
+  never derived from git at runtime) and the verified toolchain report
+  (Go 1.27.4, golangci-lint 2.16.0).
+- **Reproducible release artifacts (v0.4.0)** — `make release-artifacts`
+  builds the four platform archives plus `SHA256SUMS`, byte-identical across
+  repeated builds and source directories on the same host OS/arch compiler.
+- **`gek upgrade` (v0.4.0)** — offline (embedded assets) config refresh
+  reusing the `gek init` planner; dry-run default, never overwrites local
+  edits (`*.kit-new` staging), `--dry-run --apply` fails closed (exit `2`).
+- **`gek explain` (v0.4.0)** — offline explanations for `ARCH001`–`ARCH005`
   (`--list`, text/json/markdown); unknown rule exits `2`.
-
-### v0.5.0 (M7) — review feedback formats and comparison (local, not published)
-
-- **Report formats** — `diff`/`audit`/`check`/`verify`/`check-architecture`
-  accept `--format gitlab|sarif|summary`; gate exit codes unchanged across
-  formats.
-- **`gek compare`** — new/fixed/existing deltas between two complete audit
-  JSON reports, gated by comparability evidence; non-comparable reports
+- **Report formats (M7)** — `diff`/`audit`/`check`/`verify`/
+  `check-architecture` accept `--format gitlab|sarif|summary`; gate exit
+  codes unchanged across formats.
+- **`gek compare` (M7)** — new/fixed/existing deltas between two complete
+  audit JSON reports, gated by comparability evidence; non-comparable reports
   return exit `0` with `comparable: false` and concrete reasons (exit `2`
   only on unreadable/unparseable JSON or invalid flags).
-- **Pilot replay** — offline synthetic procedure using production commands
-  only; it does not constitute real pilot evidence, and M8/M9/v1.0 remain
-  blocked on actual adopter input.
+- **Consumer E2E suite** — standalone consumer CLI E2E test driving a scratch
+  consumer repository through `init`/`doctor`/`check`/`verify`/`upgrade`/
+  rollback from release artifacts (`tests/test_e2e_consumer.sh`).
+- **Maintainer CI** — `.github/workflows/ci.yml`: full verification job plus a
+  non-publishing release-candidate job (cross-directory reproducibility,
+  tamper rejection, fresh-install smoke test, upgrade/rollback flow) with
+  SHA-pinned actions, a checksum-verified golangci-lint tarball, read-only
+  token, and a 7-day non-publishing workflow artifact.
+- **Release runbook** — manual tag/GitHub Release publishing, candidate
+  verification, install/upgrade/rollback procedures
+  ([docs/releasing.md](docs/releasing.md)).
 
-## [M5–M5.5] - unreleased (historical; superseded by the unified `gek` CLI in v0.3.0)
+### Hardened
+
+- Review fixes `#1`–`#5`: audit comparability evidence pinned with
+  `gek_commit`/`go_platform` (`#2`); gate hardening (option-like base refs
+  rejected, `.go-kit-version` edits flagged, future `.github/workflows`
+  handled as a gate-file directory candidate); release/upgrade hardening
+  (pinned `GOENV`/`attributesFile`, bounded upgrade diffs, stale-archive
+  rejection, hardened checksum verification); honest failed-run
+  SARIF/summary output and non-empty SARIF messages for textless gate
+  findings; effective-`go env` build context recorded and verified in
+  runner evidence.
+
+### Release verification
+
+- Real pilot in a private adopter repository: initial pilot plus repeat-pilot
+  and the `v0.5.0` upgrade/rollback flow (4/4 exit 0, 0 findings, 16 justified
+  inline `//nolint:`, 0 false blocks).
+- Live hosted consumer CI green; details private (`gek 0.5.0` `01a9160`
+  `linux/amd64`: `doctor`/`check-architecture`/`verify`, 0 findings).
+
+## [M5–M5.5] - historical (implemented pre-`gek`; shipped in v0.5.0)
 
 M5 (v0.3.0-dev) — Ousterhout Phase 2: opt-in design telemetry and an
 experimental pass-through audit analyzer. Implemented when `kit-engine` and

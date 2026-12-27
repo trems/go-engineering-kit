@@ -4,31 +4,35 @@ Keep **go-engineering-kit** as the repository and project name. Use **gek**
 for the command-line tool. The full name explains what the project does. The
 short name fits everyday commands like `gek diff`.
 
-No consuming repositories have adopted the kit yet. Breaking changes remain
-welcome when they remove duplicate work or make the checks easier to
-understand. Future distribution is targeted at
-`github.com/trems/go-engineering-kit` (`main`); no release binaries are
-published yet, and tags/GitHub Releases are manual maintainer actions (see
-[Releasing and Rollback](docs/releasing.md)). Maintainer CI for this
-repository itself is `.github/workflows/ci.yml` (added for maintainer CI; see
+The first real pilot in a private adopter repository is complete: initial
+pilot, repeat-pilot, and the `v0.5.0` upgrade/rollback flow all passed, and
+live hosted consumer CI is green with `gek 0.5.0` (details private; issues
+`#1`–`#7` closed). Breaking changes remain welcome when they remove duplicate work or
+make the checks easier to understand. Releases are published at
+`github.com/trems/go-engineering-kit`: **v0.5.0** shipped 2026-12-27 with
+checksummed archives; tags and GitHub Releases remain manual maintainer
+actions (see [Releasing and Rollback](docs/releasing.md)). Maintainer CI for
+this repository itself is `.github/workflows/ci.yml` (see
 GitHub Actions runs for actual status), distinct from the consumer example
 [`ci/github/go-quality.yml`](ci/github/go-quality.yml).
 It never tags or publishes releases.
 
 ## Released baseline and unreleased work
 
-- **v0.2.0 (M0–M4, local tag only — not pushed to GitHub)** — three lint profiles, ARCH001–004, incremental
+- **v0.2.0 (M0–M4, released 2026-12-25; local tag only — not pushed to
+  GitHub; superseded by v0.5.0)** — three lint profiles, ARCH001–004, incremental
   checks, module discovery, build tags, severity policy, adoption scripts, CI
   examples and design guidance. See the [changelog](CHANGELOG.md).
-- **M5–M5.5 (unreleased)** — experimental ARCH005, package metrics, Review
-  Radar, metric definitions and merge-base comparisons. Metrics inform review
-  and never decide the gate.
+- **M5–M5.5 (shipped in v0.5.0)** — experimental ARCH005, package metrics,
+  Review Radar, metric definitions and merge-base comparisons. Metrics inform
+  review and never decide the gate.
 
-## v0.3.0 — M6, one CLI before the first pilot (implemented and accepted locally, not published)
+## v0.3.0 — M6, one CLI before the first pilot (shipped in v0.5.0)
 
-No published release or prebuilt binaries yet; build `gek` (and optional
-`archcheck`) from source with `go build -o bin/gek ./kit/cmd/gek` (offline
-variant with a warm module cache after `go mod download`:
+Shipped as part of [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+(2026-12-27); install from the GitHub Release archives or build from source
+with `go build -o bin/gek ./kit/cmd/gek` (offline variant with a warm module
+cache after `go mod download`:
 `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
 
 1. Replaced `kit-engine` with `gek` (`kit/cmd/gek`, root `go.mod`, single-source
@@ -68,14 +72,14 @@ variant with a warm module cache after `go mod download`:
 - **Walkthrough** — scratch-repo brownfield walkthrough verified with standalone
   `gek` and sibling `archcheck` from an unrelated temp directory (zero kit
   checkout).
-- **Remaining before publish** — local integration and acceptance runs passed;
-  both GitLab and GitHub CI examples are syntax-validated only and remain
-  unexecuted on live remote runners.
+- **Publish status** — shipped in v0.5.0. The GitLab and GitHub consumer CI
+  examples remain syntax-validated examples (the GitLab pipeline in
+  particular has not run on a live GitLab runner); the real adopter pilot
+  runs live hosted consumer CI on GitHub Actions.
 
-## v0.4.0 — versioning, upgrades, and rule explanations (implemented and accepted locally, not published)
+## v0.4.0 — versioning, upgrades, and rule explanations (shipped in v0.5.0)
 
-Implemented on the v0.4.0 branch; no release binaries are published yet
-(planned destination `github.com/trems/go-engineering-kit`, `main`).
+Shipped as part of [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0).
 
 1. **Version metadata** — `gek version [--format text|json]` and
    `archcheck -version` print version, commit (default `unknown` for source
@@ -84,16 +88,18 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
    `archcheck` matching the `gek` version. `archcheck -version` accepts a
    standalone single argument only; mixed arguments fall through to normal
    analysis and fail closed.
-2. **Reproducible local release artifacts** —
-   `make release-artifacts RELEASE_VERSION=v0.4.0 RELEASE_COMMIT=<sha>` (or
-   `go run ./kit/cmd/release ... --verify`) builds `darwin/{amd64,arm64}` and
-   `linux/{amd64,arm64}` archives (`gek`, `archcheck`, `VERSION`) plus
-   `SHA256SUMS`, byte-identical across repeated builds and source directories
-   (`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`,
-   `GOTOOLCHAIN=local`). Install into a versioned directory, verify with
-   `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH entry at it; roll back
-   by switching the symlink back to the previous versioned directory. Full
-   runbook: [Releasing and Rollback](docs/releasing.md).
+2. **Reproducible release artifacts** —
+   `make release-artifacts RELEASE_VERSION=0.5.0 RELEASE_COMMIT=<sha>` (or
+   `go run ./kit/cmd/release ... --verify`; archive names and `gek version`
+   stamp the version string verbatim, the git tag gets the leading `v`) builds
+   `darwin/{amd64,arm64}` and `linux/{amd64,arm64}` archives (`gek`,
+   `archcheck`, `VERSION`) plus `SHA256SUMS`, byte-identical across repeated
+   builds and source directories on the same host OS/arch compiler (cross-host
+   rebuilds may differ byte-for-byte) (`-trimpath -buildvcs=false -ldflags
+   "-s -w -buildid="`, `GOTOOLCHAIN=local`). Install into a versioned
+   directory, verify with `shasum -a 256 -c SHA256SUMS`, point a symlink/PATH
+   entry at it; roll back by switching the symlink back to the previous
+   versioned directory. Full runbook: [Releasing and Rollback](docs/releasing.md).
 3. **`gek upgrade --profile <minimal|standard|strict> [--target <dir>]
    [--dry-run] [--apply]`** — offline (embedded assets, no network updater);
    reuses the `gek init` planner (atomic symlink-ancestor preflight,
@@ -109,14 +115,18 @@ Implemented on the v0.4.0 branch; no release binaries are published yet
    verified `archcheck.yaml` config keys (ARCH005 experimental, disabled by
    default). Unknown rule exits `2`.
 
-Still open (gate `#7`): manual tag and GitHub Release publication of
-checksummed binaries, a clean install test from the published download, and
-live CI evidence (maintainer CI is added for this repository; see GitHub
-Actions runs for actual status; the consumer CI examples remain
-syntax-validated only). Real pilot evidence (`#6`) is a separate gate. See
+Gate `#7` (published release and live CI evidence) is closed for v0.5.0:
+checksummed archives are published on the GitHub Release, a clean install
+from the published download was verified, and live CI evidence exists
+(maintainer CI plus live hosted consumer CI in the adopter pilot). The
+consumer CI examples remain syntax-validated examples only. See
 [Releasing and Rollback](docs/releasing.md).
 
-## v0.5.0 — M7, review feedback formats and comparison (implemented and accepted locally, not published)
+## v0.5.0 — M7, review feedback formats and comparison (shipped 2026-12-27)
+
+Shipped as [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+(2026-12-27), including the M6 CLI, the v0.4.0 tooling, hardening fixes
+(`#1`–`#5`), maintainer CI, the consumer E2E suite, and the release runbook.
 
 1. **Report formats** — `gek diff`, `audit`, `check`, `verify`, and
    `check-architecture` accept `--format gitlab` (GitLab Code Quality JSON
@@ -138,20 +148,22 @@ syntax-validated only). Real pilot evidence (`#6`) is a separate gate. See
    (`kit/internal/report/compare_test.go`, `kit/internal/report/formats_test.go`,
    `kit/internal/cli/m7_cli_test.go`). This measures the tool's own delta
    behavior only; it does **not** measure human reviewer feedback,
-   false-block rates, or setup effort. Real pilot evidence (sample size,
-   versions, limitations, per-rule false blocks and confirmed problems) is
-   still pending actual repository inputs — M8/M9 and v1.0 remain blocked on
-   that evidence, and no pilot claims are made here.
+   false-block rates, or setup effort. Those are now measured by the real
+   adopter pilot (a private adopter repository, see the [changelog](CHANGELOG.md));
+   M8 and v1.0 stabilization remain future work.
 
 ## Later experiments and v1.0
 
 - **M8** — evaluate audit-only signals for dependency cycles between logical
   layers, exported API growth, packages frequently changed together, new
   suppressions and dependency drift. Keep only signals that help reviewers
-  make a concrete decision. **Pending real pilot evidence** — not started.
+  make a concrete decision. **Not started** — pending further pilot evidence.
 - **M9** — repeat the pilot after changes and compare against the original
-  sample. Require evidence before promoting any signal to blocking.
-  **Pending real pilot evidence** — not started.
+  sample. A first pilot + repeat-pilot round is complete in a single adopter
+  (a private adopter repository: `v0.5.0` upgrade/rollback exercised, 4/4 exit 0,
+  0 false blocks); wider multi-adopter evidence is still pending. Require
+  evidence before promoting any signal to blocking.
 - **v1.0** — stabilize command names, config schemas, rule IDs, report formats
   and exit codes once upgrades and rollback have been exercised by adopters.
-  **Blocked on pilot evidence and adopter feedback.**
+  **Still future work**: v0.5.0 exercised upgrades and rollback in one pilot,
+  but the v1.0 contract itself is not stabilized or released yet.
