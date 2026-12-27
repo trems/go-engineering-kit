@@ -129,6 +129,7 @@ type prepared struct {
 	goWorkInvalid  []string
 	kitRoot        string
 	format         string
+	versions       map[string]string
 	ctx            context.Context
 }
 
@@ -454,6 +455,9 @@ func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {
 		if err := p.discoverModules(); err != nil {
 			return nil, err
 		}
+	}
+	if err := p.probeReportVersions(); err != nil {
+		return nil, err
 	}
 	return p, nil
 }

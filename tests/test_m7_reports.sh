@@ -203,7 +203,7 @@ elif mode == "evidence":
     vers = d.get("versions")
     if not isinstance(vers, dict):
         die("versions must be an object")
-    for key in ("gek", "gek_commit", "go", "go_platform", "golangci-lint"):
+    for key in ("gek", "gek_commit", "go", "go_platform", "cgo_enabled", "golangci-lint"):
         if not isinstance(vers.get(key), str) or not vers[key].strip():
             die(f"versions={vers!r} missing non-empty {key!r}")
     if want_count is not None:
@@ -631,6 +631,101 @@ for v in noplatform badplatform; do
 	assert_rc "compare $v exit" 0 "$?"
 	pycheck "tampered $v: comparable=false with go_platform reason" unavailable "$WORK/cmp-$v.json" "go_platform"
 done
+
+# 5c. Effective build context (Codex P1 #1): go_platform/cgo_enabled must come
+# from `go env` (GOOS/GOARCH/CGO_ENABLED of the analyzed tree), so the same
+# tree audited under a different build target or cgo toggle is never
+# comparable and never reports phantom "fixed" findings.
+
+HOST_OS=$(go env GOOS)
+HOST_ARCH=$(go env GOARCH)
+if [ "$HOST_OS" = "darwin" ]; then
+	X_OS=linux; X_ARCH=amd64
+else
+	X_OS=darwin; X_ARCH=arm64
+fi
+
+audit_env_to() {
+	_ae_file=$1
+	shift
+	# shellcheck disable=SC2086
+	(cd "$SYN" && env "$@" "$GEK" audit --dir . --profile standard --format json) >"$_ae_file" 2>"$_ae_file.err"
+	_AE_RC=$?
+	return "$_AE_RC"
+}
+
+audit_env_to "$WORK/plat-native.json" CGO_ENABLED=0
+PLAT_NATIVE_RC=$?
+audit_env_to "$WORK/plat-cross.json" CGO_ENABLED=0 GOOS="$X_OS" GOARCH="$X_ARCH"
+PLAT_CROSS_RC=$?
+python3 - "$WORK/plat-native.json" "$WORK/plat-cross.json" "$X_OS" "$X_ARCH" <<'PY'
+import json
+import sys
+
+native = json.load(open(sys.argv[1]))
+cross = json.load(open(sys.argv[2]))
+np = native.get("versions", {}).get("go_platform")
+cp = cross.get("versions", {}).get("go_platform")
+if cp != f"{sys.argv[3]}/{sys.argv[4]}":
+    raise SystemExit(f"cross go_platform={cp!r}, want the {sys.argv[3]}/{sys.argv[4]} target")
+if np == cp:
+    raise SystemExit(f"go_platform must differ across build targets, both={np!r}")
+PY
+"$GEK" compare --baseline "$WORK/plat-native.json" --current "$WORK/plat-cross.json" --format json >"$WORK/cmp-plat.json" 2>"$WORK/cmp-plat.err"
+CMP_PLAT_RC=$?
+t "non-comparable: cross-target audit of the same tree exits 0 but reports unavailable"
+assert_rc "plat native audit exit" 1 "$PLAT_NATIVE_RC"
+assert_rc "plat cross audit exit" 1 "$PLAT_CROSS_RC"
+assert_rc "compare cross-target exit" 0 "$CMP_PLAT_RC"
+pycheck "cross-target same tree: comparable=false, empty arrays, go_platform reason" unavailable "$WORK/cmp-plat.json" "go_platform"
+
+audit_env_to "$WORK/cgo1.json" CGO_ENABLED=1
+CGO1_RC=$?
+audit_env_to "$WORK/cgo0.json" CGO_ENABLED=0
+CGO0_RC=$?
+python3 - "$WORK/cgo1.json" "$WORK/cgo0.json" <<'PY'
+import json
+import sys
+
+one = json.load(open(sys.argv[1]))
+zero = json.load(open(sys.argv[2]))
+c1 = one.get("versions", {}).get("cgo_enabled")
+c0 = zero.get("versions", {}).get("cgo_enabled")
+if (c1, c0) != ("1", "0"):
+    raise SystemExit(f"cgo_enabled must be 1 vs 0, got {c1!r} vs {c0!r}")
+PY
+"$GEK" compare --baseline "$WORK/cgo1.json" --current "$WORK/cgo0.json" --format json >"$WORK/cmp-cgo.json" 2>"$WORK/cmp-cgo.err"
+CMP_CGO_RC=$?
+t "non-comparable: cgo toggle on the same tree exits 0 but reports unavailable"
+assert_rc "cgo1 audit exit" 1 "$CGO1_RC"
+assert_rc "cgo0 audit exit" 1 "$CGO0_RC"
+assert_rc "compare cgo toggle exit" 0 "$CMP_CGO_RC"
+pycheck "cgo toggle same tree: comparable=false, empty arrays, cgo_enabled reason" unavailable "$WORK/cmp-cgo.json" "cgo_enabled"
+
+# 5d. Incomplete findings (Codex P1 #2): a stripped, null, or emptied findings
+# array must make the comparison unavailable with concrete reasons and no
+# fabricated delta — even when summary/tool_stats still claim the findings.
+python3 - "$WORK/r1.json" <<'PY'
+import json
+import sys
+
+src = json.load(open(sys.argv[1]))
+for name, value in (("str", None), ("nul", "null"), ("emp", "[]")):
+    doc = json.loads(json.dumps(src))
+    if value is None:
+        doc.pop("findings", None)
+    else:
+        doc["findings"] = json.loads(value)
+    json.dump(doc, open(f"{sys.argv[1]}.{name}", "w"), indent=2)
+PY
+for v in str nul; do
+	"$GEK" compare --baseline "$WORK/r1.json" --current "$WORK/r1.json.$v" --format json >"$WORK/cmp-findings-$v.json" 2>"$WORK/cmp-findings-$v.err"
+	assert_rc "compare findings $v exit" 0 "$?"
+	pycheck "incomplete findings ($v): comparable=false, empty arrays, findings reason" unavailable "$WORK/cmp-findings-$v.json" "findings missing or null"
+done
+"$GEK" compare --baseline "$WORK/r1.json" --current "$WORK/r1.json.emp" --format json >"$WORK/cmp-findings-emp.json" 2>"$WORK/cmp-findings-emp.err"
+assert_rc "compare findings emp exit" 0 "$?"
+pycheck "empty findings vs summary.total: comparable=false, empty arrays, total reason" unavailable "$WORK/cmp-findings-emp.json" "summary.total"
 
 # 6. --format summary on an unavailable comparison prints unavailable, no fabricated counts.
 "$GEK" compare --baseline "$WORK/r1.json" --current "$WORK/cur-tags.json" --format summary >"$WORK/cmp-summary.md" 2>"$WORK/cmp-summary.err"

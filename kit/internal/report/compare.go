@@ -204,6 +204,8 @@ func CheckComparableReports(baseline, current *ComparableReport) (bool, []string
 	reasons = append(reasons, evidenceReasons("current", cMeta)...)
 	reasons = append(reasons, digestMismatchReasons(bMeta, cMeta)...)
 	reasons = append(reasons, versionReasons(b, c, bMeta, cMeta)...)
+	reasons = append(reasons, findingsReasons("baseline", b)...)
+	reasons = append(reasons, findingsReasons("current", c)...)
 	reasons = append(reasons, toolStatReasons(b, c)...)
 	reasons = append(reasons, noteReasons("baseline", b.Notes)...)
 	reasons = append(reasons, noteReasons("current", c.Notes)...)
@@ -362,7 +364,7 @@ func versionReasons(b, c *Report, bMeta, cMeta ComparableMeta) []string {
 	var out []string
 	out = append(out, oneVersionReasons("baseline", b, bMeta)...)
 	out = append(out, oneVersionReasons("current", c, cMeta)...)
-	for _, key := range []string{"gek", "gek_commit", "go", "go_platform", "golangci-lint", "archcheck"} {
+	for _, key := range []string{"gek", "gek_commit", "go", "go_platform", "cgo_enabled", "golangci-lint", "archcheck"} {
 		bv, bok := b.Versions[key]
 		cv, cok := c.Versions[key]
 		if bok && cok && bv != cv {
@@ -376,10 +378,11 @@ func oneVersionReasons(side string, r *Report, meta ComparableMeta) []string {
 	if len(r.Versions) == 0 {
 		return []string{side + " versions missing"}
 	}
-	// gek_commit ("unknown" for unstamped source builds) and go_platform pin
-	// the exact binary and OS/arch; both must be present and exactly equal
-	// (missing/empty fails closed, "unknown"=="unknown" stays comparable).
-	required := []string{"gek", "gek_commit", "go", "go_platform", "golangci-lint"}
+	// gek_commit ("unknown" for unstamped source builds), go_platform, and
+	// cgo_enabled pin the exact binary, OS/arch, and build target; all must be
+	// present and exactly equal (missing/empty fails closed, "unknown"==
+	// "unknown" stays comparable).
+	required := []string{"gek", "gek_commit", "go", "go_platform", "cgo_enabled", "golangci-lint"}
 	if needsArchcheckVersion(r, meta) {
 		required = append(required, "archcheck")
 	}
@@ -402,6 +405,48 @@ func needsArchcheckVersion(r *Report, meta ComparableMeta) bool {
 		}
 	}
 	return false
+}
+
+// findingsReasons verifies that the findings array is present and consistent
+// with summary and tool_stats before any delta is computed (report.go:
+// Summary.Total is len(Findings) and severity counts cover blocking/advisory/
+// audit exactly; ToolStats[t].Findings is Summary.ByTool[t]). A stripped or
+// truncated findings array must never turn real findings into "fixed".
+func findingsReasons(side string, r *Report) []string {
+	var out []string
+	if r.Findings == nil {
+		out = append(out, fmt.Sprintf("%s report findings missing or null (want a JSON array)", side))
+		return out
+	}
+	if r.Summary.Total < 0 || r.Summary.Blocking < 0 || r.Summary.Advisory < 0 || r.Summary.Audit < 0 {
+		out = append(out, fmt.Sprintf("%s summary has negative counts", side))
+	}
+	if len(r.Findings) != r.Summary.Total {
+		out = append(out, fmt.Sprintf("%s summary.total %d does not match %d findings", side, r.Summary.Total, len(r.Findings)))
+	}
+	if r.Summary.Blocking+r.Summary.Advisory+r.Summary.Audit != r.Summary.Total {
+		out = append(out, fmt.Sprintf("%s summary breakdown blocking=%d advisory=%d audit=%d does not add up to total %d",
+			side, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit, r.Summary.Total))
+	}
+	if len(r.ToolStats) > 0 {
+		sum, negative := 0, false
+		for _, st := range r.ToolStats {
+			if st.Findings < 0 {
+				negative = true
+				continue
+			}
+			if st.Ran {
+				sum += st.Findings
+			}
+		}
+		if negative {
+			out = append(out, fmt.Sprintf("%s tool_stats has negative findings counts", side))
+		}
+		if sum != r.Summary.Total {
+			out = append(out, fmt.Sprintf("%s tool_stats findings sum %d does not match summary.total %d", side, sum, r.Summary.Total))
+		}
+	}
+	return out
 }
 
 func toolStatReasons(b, c *Report) []string {

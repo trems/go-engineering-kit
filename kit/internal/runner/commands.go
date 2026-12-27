@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -95,13 +98,64 @@ func (p *prepared) reportContext() *report.ReportContext {
 	}
 }
 
-func reportVersions() map[string]string {
-	return map[string]string{
-		"gek":         version.Version,
-		"gek_commit":  version.Commit,
-		"go":          runtime.Version(),
-		"go_platform": runtime.GOOS + "/" + runtime.GOARCH,
+// probeReportVersions records the identity of the tools that ran on
+// p.versions. go_platform and cgo_enabled come from `go env` in the target
+// tree — honoring GOOS, GOARCH, CGO_ENABLED and GOENV — not from the gek
+// binary's own build target, so a cross-target or cgo-toggled run is never
+// stamped as comparable evidence. Like the tool version probes, the
+// subprocess probe is limited to machine-readable formats: text/markdown
+// reports are never gek compare inputs.
+func (p *prepared) probeReportVersions() error {
+	if !shouldProbeVersions(p.format) {
+		return nil
 	}
+	vers := map[string]string{
+		"gek":        version.Version,
+		"gek_commit": version.Commit,
+		"go":         runtime.Version(),
+	}
+	goos, goarch, cgo, err := probeGoEnv(p.ctx, p.root)
+	if err != nil {
+		return fmt.Errorf("go env probe (GOOS GOARCH CGO_ENABLED): %w", err)
+	}
+	vers["go_platform"] = goos + "/" + goarch
+	vers["cgo_enabled"] = cgo
+	p.versions = vers
+	return nil
+}
+
+// probeGoEnv asks the go tool for the effective build target of dir. It runs
+// with the gek process environment (the same env the analyzed tools inherit in
+// a real run) instead of p.exec, so executor test fakes need no go-env stub.
+// Any failure is an error: callers fail closed instead of falling back to
+// runtime.GOOS/runtime.GOARCH.
+func probeGoEnv(ctx context.Context, dir string) (goos, goarch, cgo string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", "", err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, "go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED")
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if runErr := cmd.Run(); runErr != nil {
+		return "", "", "", fmt.Errorf("%w: %s", runErr, truncate(strings.TrimSpace(stderr.String()), 200))
+	}
+	var env struct {
+		GOOS       string `json:"GOOS"`
+		GOARCH     string `json:"GOARCH"`
+		CGOEnabled string `json:"CGO_ENABLED"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		return "", "", "", fmt.Errorf("parse go env output: %w", err)
+	}
+	if env.GOOS == "" || env.GOARCH == "" || env.CGOEnabled == "" {
+		return "", "", "", fmt.Errorf("go env returned empty GOOS/GOARCH/CGO_ENABLED: %s",
+			truncate(strings.TrimSpace(stdout.String()), 200))
+	}
+	return env.GOOS, env.GOARCH, env.CGOEnabled, nil
 }
 
 // changeAttribution accumulates per-module changed paths while attributing
@@ -413,7 +467,7 @@ func Diff(opts Options) (string, int, error) {
 	// modules that actually ran.
 	rep.ModulePlan = p.buildModulePlan(checkedMods, p.moduleLabels(), "no changes in module")
 	rep.Context = p.reportContext()
-	rep.Versions = reportVersions()
+	rep.Versions = p.versions
 	applyCheckToolStats(rep, stats)
 	rep.Baseline = fmt.Sprintf("merge-base %.12s (from '%s', shallow=%t)", baseline.MergeBase, baseline.BaseRef, baseline.Shallow)
 	if totalChanged == 0 {
@@ -560,7 +614,7 @@ func Audit(opts Options) (string, int, error) {
 	rep := report.NewReport("audit", p.moduleLabels(), p.tags, findings)
 	rep.ModulePlan = p.buildModulePlan(p.moduleLabels(), p.moduleLabels(), "no changes in module")
 	rep.Context = p.reportContext()
-	rep.Versions = reportVersions()
+	rep.Versions = p.versions
 	probeAuditVersions(p.ctx, p, rep.Versions, stats, ev.archBin)
 	rep.Complete = true
 	rep.ConfigDigests = ev.configDigests
@@ -687,7 +741,7 @@ func CheckArchitecture(opts Options) (string, int, error) {
 	rep := report.NewReport("check-architecture", checked, p.tags, findings)
 	rep.ModulePlan = p.buildModulePlan(checked, p.moduleLabels(), "no archcheck config and no architecture tests")
 	rep.Context = p.reportContext()
-	rep.Versions = reportVersions()
+	rep.Versions = p.versions
 	rep.ToolStats = stats
 	out, err := p.render(rep)
 	if err != nil {

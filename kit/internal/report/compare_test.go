@@ -40,6 +40,7 @@ func baseComparableReport() *ComparableReport {
 		"gek_commit":    "abc1234",
 		"go":            "go1.27.4",
 		"go_platform":   "linux/amd64",
+		"cgo_enabled":   "0",
 		"golangci-lint": "2.16.0",
 	}
 	rep.ToolStats = map[string]ToolStat{"golangci-lint": {Ran: true}}
@@ -54,8 +55,14 @@ func baseComparableReport() *ComparableReport {
 
 func comparableReportWith(findings ...Finding) *ComparableReport {
 	cr := baseComparableReport()
+	// Rendered reports always carry a non-null findings array; nil here means
+	// "explicitly empty", matching NewReport.
+	if findings == nil {
+		findings = []Finding{}
+	}
 	cr.Report.Findings = findings
 	cr.Report.Summary = Summarize(findings)
+	cr.Report.ToolStats["golangci-lint"] = ToolStat{Ran: true, Findings: len(findings)}
 	return cr
 }
 
@@ -766,7 +773,8 @@ func validComparableReportJSON() string {
   "tags": [],
   "module_plan": {"discovered": ["."], "selected": ["."], "checked": ["."]},
   "context": {"profile": "standard", "multi_module": "on"},
-  "versions": {"gek": "0.5.0", "gek_commit": "abc1234", "go": "go1.27.4", "go_platform": "linux/amd64", "golangci-lint": "2.16.0"},
+  "versions": {"gek": "0.5.0", "gek_commit": "abc1234", "go": "go1.27.4", "go_platform": "linux/amd64", "cgo_enabled": "0", "golangci-lint": "2.16.0"},
+  "summary": {"total": 1, "blocking": 1, "advisory": 0, "audit": 0},
   "tool_stats": {"golangci-lint": {"findings": 1, "exit_code": 1, "ran": true}},
   "complete": true,
   "config_digests": {"golangci-lint": %q},
@@ -864,3 +872,164 @@ func TestLoadReportDiffLoadsButIsNotComparable(t *testing.T) {
 		t.Fatalf("diff report must be rejected as non-comparable: %+v", got)
 	}
 }
+
+// cgo_enabled is part of the build-target evidence: a CGO_ENABLED toggle or a
+// stripped key must never be comparable.
+func TestCheckComparableCGOEnabledEvidence(t *testing.T) {
+	t.Run("mismatched cgo_enabled", func(t *testing.T) {
+		b := comparableReportWith()
+		c := comparableReportWith()
+		c.Report.Versions["cgo_enabled"] = "1"
+		ok, reasons := CheckComparableReports(b, c)
+		if ok || !hasReason(reasons, `versions["cgo_enabled"] mismatch: baseline "0" vs current "1"`) {
+			t.Fatalf("expected cgo_enabled mismatch reason: ok=%v reasons=%v", ok, reasons)
+		}
+	})
+	t.Run("missing cgo_enabled", func(t *testing.T) {
+		b := comparableReportWith()
+		c := comparableReportWith()
+		delete(c.Report.Versions, "cgo_enabled")
+		ok, reasons := CheckComparableReports(b, c)
+		if ok || !hasReason(reasons, `current versions missing "cgo_enabled"`) {
+			t.Fatalf("expected missing cgo_enabled reason: ok=%v reasons=%v", ok, reasons)
+		}
+	})
+	t.Run("empty cgo_enabled", func(t *testing.T) {
+		b := comparableReportWith()
+		c := comparableReportWith()
+		c.Report.Versions["cgo_enabled"] = " "
+		ok, reasons := CheckComparableReports(b, c)
+		if ok || !hasReason(reasons, `current versions missing "cgo_enabled"`) {
+			t.Fatalf("expected missing cgo_enabled reason for blank value: ok=%v reasons=%v", ok, reasons)
+		}
+	})
+}
+
+// A stripped, null, or truncated findings array must never become "fixed":
+// presence and summary/tool_stats consistency are checked before any delta.
+func TestCheckComparableFindingsConsistency(t *testing.T) {
+	valid := validComparableReportJSON()
+	rewrite := func(t *testing.T, content string, key string, raw json.RawMessage) string {
+		t.Helper()
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(content), &doc); err != nil {
+			t.Fatalf("rewrite %s: %v", key, err)
+		}
+		if raw == nil {
+			delete(doc, key)
+		} else {
+			doc[key] = raw
+		}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "deleted findings key",
+			content: rewrite(t, valid, "findings", nil),
+			want:    "findings missing or null",
+		},
+		{
+			name:    "null findings",
+			content: rewrite(t, valid, "findings", json.RawMessage("null")),
+			want:    "findings missing or null",
+		},
+		{
+			name:    "empty findings with total 1",
+			content: rewrite(t, valid, "findings", json.RawMessage("[]")),
+			want:    "summary.total 1 does not match 0 findings",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTempReport(t, tc.content)
+			cr, err := LoadComparableReport(path)
+			if err != nil {
+				t.Fatalf("LoadComparableReport: %v", err)
+			}
+			got := CompareReports(cr, cr, nil)
+			if got.Comparable {
+				t.Fatal("expected non-comparable")
+			}
+			if !hasReason(got.Reasons, tc.want) {
+				t.Fatalf("missing reason %q in %v", tc.want, got.Reasons)
+			}
+			if len(got.New) != 0 || len(got.Fixed) != 0 || len(got.Existing) != 0 {
+				t.Fatalf("unavailable comparison must not fabricate delta: %+v", got)
+			}
+		})
+	}
+
+	t.Run("direct callers", func(t *testing.T) {
+		// nil findings fail closed with a concrete reason.
+		b := comparableReportWith()
+		c := comparableReportWith()
+		c.Report.Findings = nil
+		ok, reasons := CheckComparableReports(b, c)
+		if ok || !hasReason(reasons, "current report findings missing or null") {
+			t.Fatalf("expected nil findings reason: ok=%v reasons=%v", ok, reasons)
+		}
+		// A non-nil empty slice with matching zero summary stays comparable.
+		b = comparableReportWith()
+		c = comparableReportWith()
+		c.Report.Findings = []Finding{}
+		if ok, reasons := CheckComparableReports(b, c); !ok {
+			t.Fatalf("empty-but-present findings must stay comparable: %v", reasons)
+		}
+	})
+
+	t.Run("inconsistent counts", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(r *Report)
+			want   string
+		}{
+			{
+				name:   "summary.total exceeds findings",
+				mutate: func(r *Report) { r.Summary.Total = 3 },
+				want:   "summary.total 3 does not match 0 findings",
+			},
+			{
+				name:   "severity breakdown does not add up",
+				mutate: func(r *Report) { r.Summary.Blocking = 2 },
+				want:   "summary breakdown blocking=2 advisory=0 audit=0 does not add up to total 0",
+			},
+			{
+				name:   "tool_stats sum exceeds findings",
+				mutate: func(r *Report) { r.ToolStats["golangci-lint"] = ToolStat{Ran: true, Findings: 2} },
+				want:   "tool_stats findings sum 2 does not match summary.total 0",
+			},
+			{
+				name:   "negative summary count",
+				mutate: func(r *Report) { r.Summary.Advisory = -1 },
+				want:   "summary has negative counts",
+			},
+			{
+				name:   "negative tool_stats count",
+				mutate: func(r *Report) { r.ToolStats["golangci-lint"] = ToolStat{Ran: true, Findings: -1} },
+				want:   "tool_stats has negative findings counts",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				b := comparableReportWith()
+				c := comparableReportWith()
+				tc.mutate(c.Report)
+				ok, reasons := CheckComparableReports(b, c)
+				if ok || !hasReason(reasons, tc.want) {
+					t.Fatalf("expected reason %q: ok=%v reasons=%v", tc.want, ok, reasons)
+				}
+			})
+		}
+	})
+}
+
+// rewriteJSONKey (used above via the local `rewrite` closure) builds tampered
+// report JSON: `nil` raw deletes the top-level key, like jq del(.k).

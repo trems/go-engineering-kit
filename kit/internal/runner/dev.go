@@ -348,7 +348,7 @@ func (s *devSession) finish(command string, opts Options) (string, int, error) {
 	rep := report.NewReport(command, mods, p.tags, findings)
 	rep.ModulePlan = p.buildModulePlan(s.checked, mods, "not checked")
 	rep.Context = p.reportContext()
-	rep.Versions = reportVersions()
+	rep.Versions = p.versions
 	for tool, st := range s.stats {
 		st.Findings = rep.Summary.ByTool[tool]
 		s.stats[tool] = st

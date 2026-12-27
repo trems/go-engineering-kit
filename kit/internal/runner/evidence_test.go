@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -130,7 +131,10 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 			t.Fatalf("versions[go]=%q want=%q", rep.Versions["go"], runtime.Version())
 		}
 		if want := runtime.GOOS + "/" + runtime.GOARCH; rep.Versions["go_platform"] != want {
-			t.Fatalf("versions[go_platform]=%q want=%q", rep.Versions["go_platform"], want)
+			t.Fatalf("versions[go_platform]=%q want=%q (effective go env)", rep.Versions["go_platform"], want)
+		}
+		if got := rep.Versions["cgo_enabled"]; got != "0" && got != "1" {
+			t.Fatalf("versions[cgo_enabled]=%q, want an effective CGO_ENABLED value", got)
 		}
 		if got := rep.Versions["golangci-lint"]; got != "golangci-lint has version 2.16.0 built with go1.27.4" {
 			t.Fatalf("versions[golangci-lint]=%q", got)
@@ -359,7 +363,10 @@ func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
 		t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
 	}
 	if want := runtime.GOOS + "/" + runtime.GOARCH; rep.Versions["go_platform"] != want {
-		t.Fatalf("versions[go_platform]=%q want=%q", rep.Versions["go_platform"], want)
+		t.Fatalf("versions[go_platform]=%q want=%q (effective go env)", rep.Versions["go_platform"], want)
+	}
+	if got := rep.Versions["cgo_enabled"]; got != "0" && got != "1" {
+		t.Fatalf("versions[cgo_enabled]=%q, want an effective CGO_ENABLED value", got)
 	}
 
 	// Blocking finding still exits 1 when probes fail.
@@ -456,5 +463,75 @@ func TestEvidenceHelpers(t *testing.T) {
 		if shouldProbeVersions(f) {
 			t.Fatalf("shouldProbeVersions(%q)=true, want false", f)
 		}
+	}
+}
+
+// Cross-target and cgo-toggled audits must record the effective build
+// environment (`go env`), not the gek binary's own darwin/arm64 target
+// (Codex P1 #1).
+func TestAuditVersionsReflectEffectiveGoEnv(t *testing.T) {
+	dir, glCfg, _, _ := setupEvidenceRepo(t, false)
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("CGO_ENABLED", "0")
+	fe, _, _ := evidenceFakeExec(Result{Stdout: []byte("golangci-lint 2.16.0\n")}, Result{}, "")
+	rep, code := runAuditJSON(t, Options{
+		Dir:     dir,
+		Config:  glCfg,
+		Profile: "strict",
+		Env:     []string{"PATH=/bin", "HOME=/tmp"},
+		Exec:    fe,
+	})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	if got := rep.Versions["go_platform"]; got != "linux/amd64" {
+		t.Fatalf("versions[go_platform]=%q, want the effective target linux/amd64", got)
+	}
+	if got := rep.Versions["cgo_enabled"]; got != "0" {
+		t.Fatalf("versions[cgo_enabled]=%q, want the effective CGO_ENABLED 0", got)
+	}
+}
+
+// A failing go env probe must fail closed (exit 2), never fall back to
+// runtime.GOOS/runtime.GOARCH.
+func TestAuditGoEnvProbeFailureFailsClosed(t *testing.T) {
+	dir, glCfg, _, _ := setupEvidenceRepo(t, false)
+	stubBin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(stubBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A go stub that fails so the probe cannot produce a platform stamp.
+	write(t, filepath.Join(stubBin, "go"), "#!/bin/sh\nexit 3\n")
+	if err := os.Chmod(filepath.Join(stubBin, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubBin)
+	fe, _, _ := evidenceFakeExec(Result{Stdout: []byte("golangci-lint 2.16.0\n")}, Result{}, "")
+	out, code, err := Audit(Options{
+		Dir:     dir,
+		Config:  glCfg,
+		Profile: "strict",
+		Format:  "json",
+		Env:     []string{"PATH=" + stubBin, "HOME=/tmp"},
+		Exec:    fe,
+	})
+	if code != 2 || err == nil {
+		t.Fatalf("go env probe failure must fail closed: code=%d err=%v\n%s", code, err, out)
+	}
+	if !strings.Contains(err.Error(), "go env probe") {
+		t.Fatalf("expected go env probe error, got: %v", err)
+	}
+
+	// The probe helper fails closed on unparseable go env output too — it
+	// must never guess a platform from runtime.GOOS/runtime.GOARCH.
+	badBin := t.TempDir()
+	write(t, filepath.Join(badBin, "go"), "#!/bin/sh\necho not-json\n")
+	if err := os.Chmod(filepath.Join(badBin, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", badBin)
+	if _, _, _, probeErr := probeGoEnv(context.Background(), dir); probeErr == nil {
+		t.Fatal("probeGoEnv must fail on unparseable go env output")
 	}
 }
