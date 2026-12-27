@@ -90,13 +90,14 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 		glVer := Result{Stdout: []byte("\n  golangci-lint has version 2.16.0 built with go1.27.4  \nsecond line\n")}
 		acVer := Result{Stdout: []byte("archcheck 0.4.0-dev (commit abc, built now, go1.27.4)\n")}
 		fe, glProbes, acProbes := evidenceFakeExec(glVer, acVer, "")
+		toolEnv := []string{"PATH=/bin", "HOME=/tmp"}
 
 		rep, code := runAuditJSON(t, Options{
 			Dir:             dir,
 			Config:          glCfg,
 			ArchcheckConfig: acCfg,
 			ArchcheckBin:    acBin,
-			Env:             []string{"PATH=/bin", "HOME=/tmp"},
+			Env:             toolEnv,
 			Exec:            fe,
 		})
 		if code != 0 {
@@ -132,7 +133,7 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 		if rep.Versions["go"] != runtime.Version() {
 			t.Fatalf("versions[go]=%q want=%q", rep.Versions["go"], runtime.Version())
 		}
-		effGOOS, effGOARCH, effCGO := effectiveGoEnv(t)
+		effGOOS, effGOARCH, effCGO := effectiveGoEnv(t, toolEnv)
 		if want := effGOOS + "/" + effGOARCH; rep.Versions["go_platform"] != want {
 			t.Fatalf("versions[go_platform]=%q want=%q (effective go env)", rep.Versions["go_platform"], want)
 		}
@@ -339,12 +340,13 @@ func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
 		Result{ExitCode: 1, Stderr: []byte("boom")},
 		`{"Issues":[]}`,
 	)
+	toolEnv := []string{"PATH=/bin", "HOME=/tmp"}
 	rep, code := runAuditJSON(t, Options{
 		Dir:             dir,
 		Config:          glCfg,
 		ArchcheckConfig: acCfg,
 		ArchcheckBin:    acBin,
-		Env:             []string{"PATH=/bin", "HOME=/tmp"},
+		Env:             toolEnv,
 		Exec:            fe,
 	})
 	if code != 0 {
@@ -365,7 +367,7 @@ func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
 	if rep.Versions["gek_commit"] != version.Commit {
 		t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
 	}
-	effGOOS, effGOARCH, effCGO := effectiveGoEnv(t)
+	effGOOS, effGOARCH, effCGO := effectiveGoEnv(t, toolEnv)
 	if want := effGOOS + "/" + effGOARCH; rep.Versions["go_platform"] != want {
 		t.Fatalf("versions[go_platform]=%q want=%q (effective go env)", rep.Versions["go_platform"], want)
 	}
@@ -496,24 +498,27 @@ func TestAuditVersionsReflectEffectiveGoEnv(t *testing.T) {
 }
 
 // effectiveGoEnv returns the effective GOOS/GOARCH/CGO_ENABLED the way the
-// runner's probe sees them: straight from the go tool, never runtime.GOOS.
-func effectiveGoEnv(t *testing.T) (goos, goarch, cgo string) {
+// runner's probe sees them: straight from the go tool under env (the same
+// slice the test passes as Options.Env), never runtime.GOOS.
+func effectiveGoEnv(t *testing.T, env []string) (goos, goarch, cgo string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED").Output()
+	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED")
+	cmd.Env = env
+	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go env: %v", err)
 	}
-	var env struct {
+	var envOut struct {
 		GOOS       string `json:"GOOS"`
 		GOARCH     string `json:"GOARCH"`
 		CGOEnabled string `json:"CGO_ENABLED"`
 	}
-	if err := json.Unmarshal(out, &env); err != nil {
+	if err := json.Unmarshal(raw, &envOut); err != nil {
 		t.Fatalf("parse go env output: %v", err)
 	}
-	return env.GOOS, env.GOARCH, env.CGOEnabled
+	return envOut.GOOS, envOut.GOARCH, envOut.CGOEnabled
 }
 
 // A failing go env probe must fail closed (exit 2), never fall back to
