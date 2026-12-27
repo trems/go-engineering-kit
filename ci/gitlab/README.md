@@ -29,8 +29,10 @@ checkout inside the consuming repository root.
 The pipeline uses a **preinstalled-binary model**: jobs expect `gek` (and
 optional `archcheck` — note that configured `archcheck.yaml` without an
 `archcheck` binary fails closed with exit `2`) to be preinstalled on the
-runner image or on `PATH`. Because no release binaries are published yet,
-bootstrap either by preinstalling `gek` in your runner image or by setting
+runner image or on `PATH`. Bootstrap either by downloading a checksummed
+archive from the
+[`v0.5.0` GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+and preinstalling `gek` in your runner image, or by setting
 out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` to build from source outside
 the consumer repo root.
 

@@ -1,5 +1,9 @@
 # Go Engineering Kit
 
+[![CI](https://img.shields.io/github/actions/workflow/status/trems/go-engineering-kit/ci.yml?branch=main&label=CI)](https://github.com/trems/go-engineering-kit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/trems/go-engineering-kit?label=release)](https://github.com/trems/go-engineering-kit/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 A standalone toolkit for keeping Go services structurally sound while humans
 and coding agents edit them together. It gives a repository three things:
 
@@ -20,22 +24,17 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.2.0](CHANGELOG.md) (local tag `v0.2.0`, not pushed
-to GitHub) is the latest baseline
-(profiles, earlier engine, ARCH001–004). **M5–M5.5** (experimental ARCH005 and
-design metrics) and **v0.3.0 (M6)** (unified `gek` CLI replacing `kit-engine`
-and the shell wrappers) are **unreleased**. **v0.4.0** (`gek version`,
-`gek upgrade`, `gek explain`, reproducible local release artifacts) is
-implemented and accepted locally, not published. **v0.5.0 (M7)** (GitLab
-Code Quality / GitHub SARIF / Markdown summary report formats and
-`gek compare`) is implemented and accepted locally, not published. No release
-binaries are published yet; the planned destination is
-`github.com/trems/go-engineering-kit` (`main`); tags and GitHub Releases are
-manual maintainer actions. Until then, build from source or produce
-reproducible local artifacts (see [Releasing and Rollback](docs/releasing.md)).
+**Release status.** [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+(published 2026-12-27 from `main` `01a9160`) is the latest release. It unifies
+M6 (the `gek` CLI replacing `kit-engine` and the shell wrappers), v0.4.0
+(`gek version`, `gek upgrade`, `gek explain`, reproducible release artifacts),
+and M7 (GitLab Code Quality / GitHub SARIF / Markdown summary report formats
+and `gek compare`), and ships checksummed release archives for
+darwin/linux. It is verified by a real adopter pilot and live hosted consumer
+CI (see [Releasing and Rollback](docs/releasing.md)).
 Maintainer CI for this kit repository itself is
-`.github/workflows/ci.yml` (added for maintainer CI; see GitHub Actions runs
-for actual status) — distinct from the consumer workflow example
+`.github/workflows/ci.yml` (see GitHub Actions runs for actual status) —
+distinct from the consumer workflow example
 [`ci/github/go-quality.yml`](ci/github/go-quality.yml).
 
 **Try it first.** Run the [scratch-repo walkthrough](docs/brownfield.md#6-walkthrough-brownfield-legacy)
@@ -58,8 +57,8 @@ CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 
 Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
 `PATH`. Stock CI runners (e.g. `ubuntu-latest`, `golang:1.27.4-bookworm`) do
-not include `gek` and no release binaries are published yet, so CI
-examples expect a preinstalled binary or an explicit out-of-tree `GEK_SRC_DIR`
+not include `gek`, so CI examples expect a preinstalled binary, a GitHub
+Release download, or an explicit out-of-tree `GEK_SRC_DIR`
 build step (configured `archcheck.yaml` without `archcheck` fails closed with
 exit `2`). Race tests (`gek test-race` and `gek verify`) may require
 `CGO_ENABLED=1` and a C compiler depending on platform and packages (e.g. on
@@ -67,6 +66,33 @@ Linux with `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4
 `darwin/arm64` ran `-race` even with `CGO_ENABLED=0`); when unavailable, `gek`
 fails closed with exit `2` instead of passing silently. `gek verify` reports
 `go-test` and `go-test-race` separately.
+
+## Install from GitHub Release
+
+Download the archive for your platform from the
+[v0.5.0 release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0),
+verify its checksum, and install into a versioned directory:
+
+```sh
+BASE=https://github.com/trems/go-engineering-kit/releases/download/v0.5.0
+mkdir -p dist && cd dist
+curl -fsSLO "$BASE/SHA256SUMS"
+curl -fsSLO "$BASE/go-engineering-kit_0.5.0_darwin_amd64.tar.gz"   # darwin/arm64, linux/amd64, linux/arm64 likewise
+shasum -a 256 -c SHA256SUMS                                        # or sha256sum -c SHA256SUMS on Linux
+
+mkdir -p ~/opt/go-kit/v0.5.0
+tar -xzf go-engineering-kit_0.5.0_darwin_amd64.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
+gek version                                        # confirm version and commit
+```
+
+Roll back by pointing the `current` symlink back at the previous versioned
+directory (`ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current`).
+Every archive contains `gek`, `archcheck`, and `VERSION`. The `SHA256SUMS`
+only proves consistency with itself; obtain it from the same release page as
+the archives (see [Releasing and Rollback](docs/releasing.md) for the full
+provenance caveats). Building from source (above) remains a valid
+alternative.
 
 ## Quick Start — Greenfield
 
@@ -130,11 +156,14 @@ valid JSON document with `--format json`, including on gate-only changes).
 [GitLab](ci/gitlab/.gitlab-ci.yml) defaults to incremental MR checks and
 race tests, with a report-only audit on the default branch. The
 [GitHub example](ci/github/go-quality.yml) runs full checks on PRs too.
-Both CI examples are syntax-validated examples only and have **not** been
-executed on live remote runners — adapt them before requiring them on a legacy
-project. Distinct from those consumer examples, `.github/workflows/ci.yml`
-is the maintainer CI for this kit repository itself (added for maintainer CI;
-see GitHub Actions runs for actual status; it never tags or publishes
+Both CI examples are starting points, not drop-in pipelines: the GitLab
+example is syntax-validated only and has **not** been executed on live GitLab
+runners — adapt them before requiring them on a legacy project. As evidence
+the model works end to end, a real adopter (`trems/agent-workspace`) runs
+live hosted consumer CI on GitHub Actions with `gek 0.5.0`. Distinct from
+those consumer examples, `.github/workflows/ci.yml`
+is the maintainer CI for this kit repository itself (see GitHub Actions runs
+for actual status; it never tags or publishes
 releases). See [Brownfield Adoption](docs/brownfield.md).
 
 ## Profiles
@@ -253,31 +282,39 @@ every diff first (zero writes on a diff error), stages conflicts as
 (exit `1` when preserved), and on a completed run prints an exact rollback
 hint listing only the paths newly created or written by that run.
 
-### Reproducible local release artifacts
+### Reproducible release artifacts
 
-v0.4.0 artifacts are built locally; nothing is published to GitHub Releases
-yet (future destination `github.com/trems/go-engineering-kit`, `main`; tags
-and releases are manual maintainer actions — full runbook:
+The v0.5.0 release archives are published on the
+[GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0).
+They are built with the reproducible packager; tags and GitHub Releases remain
+manual maintainer actions (full runbook:
 [Releasing and Rollback](docs/releasing.md)):
 
 ```sh
-make release-artifacts RELEASE_VERSION=v0.4.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
-# equivalent: go run ./kit/cmd/release --version v0.4.0 --commit <sha> --out dist --verify
+make release-artifacts RELEASE_VERSION=v0.5.0 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
+# equivalent: go run ./kit/cmd/release --version v0.5.0 --commit <sha> --out dist --verify
 ```
 
 Builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64` archives
 (each containing `gek`, `archcheck`, and `VERSION`) plus `SHA256SUMS`. Builds
-are byte-identical across repeated runs and source directories
-(`-trimpath -buildvcs=false -ldflags "-s -w -buildid="`, `CGO_ENABLED=0`,
-`GOTOOLCHAIN=local`).
+are byte-identical across repeated runs and source directories **on the same
+host OS/arch compiler** (`-trimpath -buildvcs=false -ldflags "-s -w
+-buildid="`, `CGO_ENABLED=0`, `GOTOOLCHAIN=local`); the v0.5.0 release
+archives were built on a `darwin/arm64` Go 1.27.4 host, and cross-host
+rebuilds (e.g. a Linux host compiler vs the macOS one) may differ
+byte-for-byte — verify published downloads against the published
+`SHA256SUMS`, not a locally rebuilt one from a different host.
 
 ### Install, verify, and roll back
 
+The published [v0.5.0 assets](https://github.com/trems/go-engineering-kit/releases/download/v0.5.0/)
+verify and install exactly like local candidates:
+
 ```sh
 (cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
-mkdir -p ~/opt/go-kit/v0.4.0
-tar -xzf dist/go-engineering-kit_v0.4.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.4.0 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.4.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
+mkdir -p ~/opt/go-kit/v0.5.0
+tar -xzf dist/go-engineering-kit_v0.5.0_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.0 --strip-components=1
+ln -sfn ~/opt/go-kit/v0.5.0 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
 # Roll back by switching the symlink back to the previous versioned directory:
 ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
 ```
@@ -361,3 +398,10 @@ Makefile              kit development/test entry points
   consuming-repo template; that is [`templates/AGENTS.md`](templates/AGENTS.md)).
 - [`ci/gitlab/README.md`](ci/gitlab/README.md) — runner image, caching, shallow
   clone and CODEOWNERS setup notes.
+
+## License
+
+Licensed under [Apache-2.0](LICENSE); see [NOTICE](NOTICE) for attribution
+details. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md); report
+security issues privately per [SECURITY.md](SECURITY.md); community
+interactions follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

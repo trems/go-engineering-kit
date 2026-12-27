@@ -4,10 +4,12 @@ Manual maintainer runbook for building and verifying reproducible `gek` +
 `archcheck` release candidates, publishing a tag and GitHub Release by hand,
 and installing, upgrading, or rolling back an installed kit.
 
-Nothing in this repository publishes automatically. No release binaries are
-published yet: `v0.2.0` is the latest tagged baseline, and v0.3.0–v0.5.0 are
-implemented and accepted locally but untagged. Until a maintainer runs the
-manual procedure below, build from source or from a verified local candidate.
+Nothing in this repository publishes automatically. **`v0.5.0` is published**
+(2026-12-27) at
+[`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+with checksummed archives, verified by a real adopter pilot (`#6`) and live
+hosted consumer CI (`#7`). This runbook remains the manual procedure for
+future releases (`v0.5.1`, `v0.6.0`, ...).
 See [Adoption and Distribution](adoption.md) for the adopter workflow and
 [ROADMAP](../ROADMAP.md) for what each version contains.
 
@@ -18,33 +20,36 @@ each other:
 
 | File | Runs on | Purpose |
 |---|---|---|
-| `.github/workflows/ci.yml` | This kit repository (`go-engineering-kit`) | Maintainer CI: verifies profile configs, strict dogfood, `archcheck` race tests, and `tests/verify_all.sh`; a second job builds a **non-publishing** release candidate, checks cross-directory reproducibility, rejects tampered archives, smoke-tests a fresh install in a scratch fixture, and uploads a private workflow artifact. Read-only token; never creates tags, releases, or published binaries. **Added for maintainer CI — see GitHub Actions runs for actual status.** |
+| `.github/workflows/ci.yml` | This kit repository (`go-engineering-kit`) | Maintainer CI: verifies profile configs, strict dogfood, `archcheck` race tests, and `tests/verify_all.sh`; a second job builds a **non-publishing** release candidate, checks cross-directory reproducibility, rejects tampered archives, smoke-tests a fresh install in a scratch fixture, and uploads a non-publishing workflow artifact (7-day retention). Read-only token; never creates tags, releases, or published binaries. See GitHub Actions runs for actual status.** |
 | [`ci/github/go-quality.yml`](../ci/github/go-quality.yml) | Consumer (adopter) repository, copied to `.github/workflows/go-quality.yml` | Example workflow that runs `gek` against the adopter's own Go module. Syntax-validated only; **not executed on live remote runners**. |
 
-The maintainer workflow's release-candidate artifact is private to the
-repository and is not a GitHub Release. Publishing is always a manual
-maintainer action.
+The maintainer workflow's release-candidate artifact is a non-publishing
+workflow artifact (7-day retention), not a GitHub Release. Publishing is
+always a manual maintainer action.
 
 ## Release status and gates
 
-- **Latest local tag:** `v0.2.0` (local-only; not pushed to GitHub and no
-  GitHub Release exists yet). `v0.3.0`, `v0.4.0`, and `v0.5.0` are
-  unreleased; no release binaries are published yet. Planned destination:
-  `github.com/trems/go-engineering-kit` (`main`).
+- **Latest release:** `v0.5.0`, published 2026-12-27 from `main`
+  `01a9160` at
+  [`github.com/trems/go-engineering-kit/releases/tag/v0.5.0`](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
+  with checksummed darwin/linux archives plus `SHA256SUMS`.
 - **Tags and GitHub Releases are created manually by the maintainer.** No
   workflow tags, drafts, or publishes releases.
-- **Gate `#6` — real pilot evidence (open).** Requires an actual adopter
-  repository running the kit (sample size, pinned versions, limitations,
-  per-rule false blocks, confirmed problems, setup effort). Offline synthetic
-  replay and scratch-fixture smoke tests do **not** satisfy this gate.
-- **Gate `#7` — published release and live CI evidence (open).** Requires a
-  published GitHub Release with checksummed binaries, a clean install from the
-  published download, and live CI evidence. A local candidate, a scratch
-  install, or a private workflow artifact does not close it.
+- **Gate `#6` — real pilot evidence (closed for v0.5.0).** Satisfied by the
+  real adopter pilot in `trems/agent-workspace`: M4.6 S5, the M9 repeat-pilot,
+  and the `v0.5.0` upgrade/rollback flow (4/4 exit 0, 0 findings, 16
+  justified inline `//nolint:`, 0 false blocks). Future signals still require
+  fresh pilot evidence before promotion.
+- **Gate `#7` — published release and live CI evidence (closed for v0.5.0).**
+  Satisfied by the published GitHub Release with checksummed binaries, a clean
+  install from the published download, and live CI evidence (maintainer CI
+  plus hosted consumer CI run `52070564843` on the adopter's `main` `fc19eece`
+  with `gek 0.5.0` `01a9160` `linux/amd64`: `doctor`/`check-architecture`/
+  `verify`, 0 findings). Each future release must re-satisfy this gate.
 
 These gates are independent: publishing a release addresses part of `#7` and
-never substitutes for `#6`. M8, M9, and v1.0 remain blocked on real pilot
-evidence.
+never substitutes for `#6`. M8 and v1.0 contract stabilization remain future
+work.
 
 ## Build a release candidate (manual)
 
@@ -99,8 +104,12 @@ directory.
 ### Reproducibility across directories
 
 Identical inputs must produce byte-identical archives from a different build
-path. Copy the sources (without `.git` or built binaries) to a longer path and
-rebuild:
+path **on the same host OS/arch compiler** (the v0.5.0 release archives were
+built on a `darwin/arm64` Go 1.27.4 host). Cross-host rebuilds (e.g. a Linux
+host compiler vs the macOS one) may differ byte-for-byte; verify published
+downloads against the published `SHA256SUMS`, not a locally rebuilt one from
+a different host. Copy the sources (without `.git` or built binaries) to a
+longer path and rebuild:
 
 ```sh
 WORK=$(mktemp -d)
@@ -267,13 +276,15 @@ gh release create "$RELEASE_VERSION" \
 ```
 
 Never move or recreate a published tag; if a published candidate is wrong,
-publish a new patch version. Publishing a release does not close `#6` or `#7`
-by itself.
+publish a new patch version. Publishing a release alone does not satisfy the
+gates above — run the post-publish verification before declaring the release
+done.
 
 ### Verify the published download
 
-This post-publish check is still pending for all versions after `v0.2.0`
-until a release is actually published. After `gh release create` succeeds:
+This post-publish check was performed for `v0.5.0` (clean install from the
+published download verified). Repeat it for every future release. After
+`gh release create` succeeds:
 
 ```sh
 PUB=$(mktemp -d)
@@ -362,18 +373,19 @@ and deleting the versioned directories.
 
 ## Remaining barriers before release stability
 
-- **Manual tag and release publication** — v0.3.0–v0.5.0 have no tag or
-  GitHub Release; a maintainer must run the manual procedure above. CI does
-  not publish.
-- **Clean install from the published download** — verified locally for a
-  candidate, not yet from an actual GitHub Release asset.
-- **Live CI execution** — `.github/workflows/ci.yml` is added for maintainer
-  CI; its pass/fail status is recorded only in GitHub Actions runs. The
+- **Releases remain manual** — `v0.5.0` is published, but every future
+  release (`v0.5.1`, `v0.6.0`, ...) must repeat the manual candidate build,
+  verification, and publish procedure above. CI does not publish.
+- **Clean install from the published download** — verified for `v0.5.0`;
+  repeat per release.
+- **Live CI execution** — `.github/workflows/ci.yml` runs as maintainer CI;
+  its pass/fail status is recorded only in GitHub Actions runs. The
   consumer examples `ci/github/go-quality.yml` and
   `ci/gitlab/.gitlab-ci.yml` are syntax-validated only and have not run on
-  live remote runners (GitLab runner execution in particular is unexercised).
-- **Real adopter pilot evidence (`#6`)** — no external adopter repository has
-  run the kit yet. M8, M9, and v1.0 stay blocked until real pilot evidence and
-  adopter feedback on upgrades and rollback exist; the offline replay in
-  [Brownfield](brownfield.md#7-pilot-replay-and-its-limitations) does not
-  count as pilot evidence.
+  live remote GitLab runners (GitLab runner execution in particular is
+  unexercised); the adopter pilot's live consumer CI runs on GitHub Actions.
+- **M8 audit-signal experiments and v1.0 contract stabilization** — not
+  started. The first real adopter pilot (`#6`) and the repeat-pilot plus
+  `v0.5.0` upgrade/rollback round are complete, but promoting any audit
+  signal to blocking and freezing the v1.0 contract still require further
+  pilot evidence and adopter feedback.
