@@ -245,6 +245,37 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	}
 }
 
+func TestGitignoreHiddenFutureGateDirs(t *testing.T) {
+	cases := []struct {
+		name    string
+		pattern string
+		want    string
+	}{
+		{"workflows trailing slash", ".github/workflows/", ".github/workflows/"},
+		{"workflows no slash", ".github/workflows", ".github/workflows/"},
+		{"github dir", ".github/", ".github/workflows/"},
+		{"ci trailing slash", "ci/", "ci/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initRepo(t)
+			for _, dir := range []string{".github", "ci"} {
+				if _, err := os.Stat(filepath.Join(repo, dir)); !os.IsNotExist(err) {
+					t.Fatalf("%s must be absent before the check (stat err=%v)", dir, err)
+				}
+			}
+			write(t, filepath.Join(repo, ".gitignore"), tc.pattern+"\n")
+			out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+			if err != nil || code != 1 {
+				t.Fatalf("code=%d err=%v\n%s", code, err, out)
+			}
+			if !strings.Contains(out, "[GITIGNORE-HIDDEN] "+tc.want+":") {
+				t.Fatalf("missing GITIGNORE-HIDDEN for %s with pattern %q:\n%s", tc.want, tc.pattern, out)
+			}
+		})
+	}
+}
+
 func TestBaseRejectsOptionLikeAndMissingRefs(t *testing.T) {
 	repo := initRepo(t)
 	tmp := t.TempDir()

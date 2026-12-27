@@ -296,6 +296,41 @@ assert_contains ".gitlab-ci.yml hidden flagged" "GITIGNORE-HIDDEN" "$out"
 assert_contains "project-specific-rules hidden flagged" "docs/project-specific-rules.md" "$out"
 revert
 
+# --- future hidden gate directories (no .github/ or ci/ on disk) --------------
+
+FHREPO="$WORK/future-hidden"
+mkdir -p "$FHREPO"
+cd "$FHREPO" || exit 1
+git init -q .
+cat >main.go <<'EOF'
+package main
+
+func main() {}
+EOF
+printf 'version: "2"\nlinters:\n  enable:\n    - errcheck\n' >.golangci.yml
+printf 'stage: test\n' >.gitlab-ci.yml
+git add -A
+git commit -qm baseline
+cd "$WORK" || exit 1
+
+for pat in '.github/workflows/' '.github/workflows' '.github/' 'ci/'; do
+	case "$pat" in
+		ci/) want="ci/" ;;
+		*) want=".github/workflows/" ;;
+	esac
+	t "future hidden gate dir: .gitignore '$pat' is GITIGNORE-HIDDEN"
+	if [ -e "$FHREPO/.github" ] || [ -e "$FHREPO/ci" ]; then
+		fail "scratch repo must not contain .github/ or ci/"
+	else
+		ok
+	fi
+	printf '%s\n' "$pat" >"$FHREPO/.gitignore"
+	run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+	assert_rc "--strict exits 1 for .gitignore '$pat'" 1 "$rc"
+	assert_contains "GITIGNORE-HIDDEN reported for '$pat'" "GITIGNORE-HIDDEN" "$out"
+	assert_contains "candidate $want reported for '$pat'" "$want" "$out"
+done
+
 t "editing .go-kit-version is a high-risk gate change"
 cd "$REPO" || exit 1
 printf 'v0.4.0\n' >.go-kit-version

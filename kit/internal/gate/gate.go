@@ -211,7 +211,7 @@ func appendReviewFindings(ctx context.Context, repo string, findings []Finding, 
 		".golangci.yml", ".golangci.yaml", ".archcheck.yaml", "archcheck.yaml",
 		"kit-severity.yaml", "kit-severity.yml", ".go-kit-version",
 		"Makefile.kit", "AGENTS.md", ".gitlab-ci.yml",
-		"docs/project-specific-rules.md", ".github/workflows", "ci/",
+		"docs/project-specific-rules.md", ".github/workflows/", "ci/",
 	} {
 		ignored, err := isGitIgnored(ctx, repo, candidate)
 		if err != nil {
