@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 type call struct {

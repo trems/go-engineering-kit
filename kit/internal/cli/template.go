@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	kitassets "go-engineering-kit"
+	kitassets "github.com/trems/go-engineering-kit"
 )
 
 func errorsIsHelp(err error) bool {

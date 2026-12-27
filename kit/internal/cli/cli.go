@@ -9,15 +9,15 @@ import (
 	"io"
 	"strings"
 
-	"go-engineering-kit/kit/internal/adopt"
-	"go-engineering-kit/kit/internal/doctor"
-	"go-engineering-kit/kit/internal/explain"
-	"go-engineering-kit/kit/internal/gate"
-	"go-engineering-kit/kit/internal/metrics"
-	"go-engineering-kit/kit/internal/report"
-	"go-engineering-kit/kit/internal/runner"
-	"go-engineering-kit/kit/internal/upgrade"
-	"go-engineering-kit/kit/internal/version"
+	"github.com/trems/go-engineering-kit/kit/internal/adopt"
+	"github.com/trems/go-engineering-kit/kit/internal/doctor"
+	"github.com/trems/go-engineering-kit/kit/internal/explain"
+	"github.com/trems/go-engineering-kit/kit/internal/gate"
+	"github.com/trems/go-engineering-kit/kit/internal/metrics"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/runner"
+	"github.com/trems/go-engineering-kit/kit/internal/upgrade"
+	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 type stringList []string

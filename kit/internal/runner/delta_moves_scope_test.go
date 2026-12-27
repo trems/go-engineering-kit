@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/metrics"
-	"go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/metrics"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 type deltaReportJSON struct {

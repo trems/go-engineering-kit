@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"go-engineering-kit/archcheck/internal/config"
+	"github.com/trems/go-engineering-kit/archcheck/internal/config"
 )
 
 // CtorBypass reports composite literals (T{...}, &T{...}) and new(T) outside

@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	kitassets "go-engineering-kit"
+	kitassets "github.com/trems/go-engineering-kit"
 )
 
 // embeddedFiles is every asset consumers depend on. Dotfiles prove the

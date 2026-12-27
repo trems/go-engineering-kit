@@ -16,9 +16,9 @@ import (
 	"sort"
 	"strings"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 // pkgTouch is one touched (module, package) pair; pkgDir is the module-

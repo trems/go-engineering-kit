@@ -3,7 +3,7 @@ package analyzers_test
 import (
 	"testing"
 
-	"go-engineering-kit/archcheck/analyzers"
+	"github.com/trems/go-engineering-kit/archcheck/analyzers"
 )
 
 func TestPassThrough(t *testing.T) {

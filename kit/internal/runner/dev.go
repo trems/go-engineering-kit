@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
-	"go-engineering-kit/kit/internal/severity"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/severity"
 )
 
 // devSession accumulates per-tool findings, status, and fatal (exit 2) errors

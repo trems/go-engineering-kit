@@ -784,7 +784,7 @@ else
 	PREV="$INSTALL/0.4.0-legacy"
 	mkdir -p "$PREV"
 	cap_in "$KIT_ROOT" go build -o "$PREV/gek" \
-		-ldflags "-X go-engineering-kit/kit/internal/version.Version=0.4.0-legacy -X go-engineering-kit/kit/internal/version.Commit=oldsha -X go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
+		-ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=0.4.0-legacy -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=oldsha -X github.com/trems/go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
 		./kit/cmd/gek
 	assert_rc "previous-version gek build exits 0" 0 "$CAP_RC"
 	ln -sfn "$PREV" "$INSTALL/current"

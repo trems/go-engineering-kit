@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	kitassets "go-engineering-kit"
+	kitassets "github.com/trems/go-engineering-kit"
 )
 
 func TestCLITemplateListAndPrint(t *testing.T) {

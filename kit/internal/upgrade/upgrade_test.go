@@ -9,8 +9,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	kitassets "go-engineering-kit"
-	"go-engineering-kit/kit/internal/adopt"
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/adopt"
 )
 
 func embedded(t *testing.T, profile, name string) string {

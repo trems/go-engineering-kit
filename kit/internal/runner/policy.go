@@ -1,6 +1,6 @@
 package runner
 
-import "go-engineering-kit/kit/internal/report"
+import "github.com/trems/go-engineering-kit/kit/internal/report"
 
 // PolicyOptions is the single severity-policy input: ReportOnly always exits
 // 0 (it beats FailOnAdvisory), otherwise any blocking finding exits 1, and

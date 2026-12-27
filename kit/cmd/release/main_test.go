@@ -506,7 +506,7 @@ func TestVersionInjectionSetsBothVersionAndSupportedArchcheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.RemoveAll(probeDir) }()
-	probeMain := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"go-engineering-kit/kit/internal/version\"\n)\n\nfunc main() {\n\tinfo := version.Current()\n\tfmt.Printf(\"%s %s\\n\", info.Version, info.Supported.Archcheck)\n}\n"
+	probeMain := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/trems/go-engineering-kit/kit/internal/version\"\n)\n\nfunc main() {\n\tinfo := version.Current()\n\tfmt.Printf(\"%s %s\\n\", info.Version, info.Supported.Archcheck)\n}\n"
 	if err := os.WriteFile(filepath.Join(probeDir, "main.go"), []byte(probeMain), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestVersionInjectionSetsBothVersionAndSupportedArchcheck(t *testing.T) {
 	if got := build(""); got != "0.4.0-dev 0.4.0-dev" {
 		t.Errorf("default build = %q, want %q", got, "0.4.0-dev 0.4.0-dev")
 	}
-	got := build("-X go-engineering-kit/kit/internal/version.Version=v0.4.0-test")
+	got := build("-X github.com/trems/go-engineering-kit/kit/internal/version.Version=v0.4.0-test")
 	if got != "v0.4.0-test v0.4.0-test" {
 		t.Errorf("injected build = %q, want version AND supported.archcheck both %q", got, "v0.4.0-test")
 	}

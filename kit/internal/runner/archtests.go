@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 // archTestNameRe mirrors the go test -run pattern used for architecture

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	kitassets "go-engineering-kit"
-	"go-engineering-kit/kit/internal/diff"
-	"go-engineering-kit/kit/internal/modules"
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/diff"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
 )
 
 // glCapture records one golangci-lint invocation: argv, the -c config path,

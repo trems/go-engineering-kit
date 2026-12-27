@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"go-engineering-kit/kit/internal/report"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 func TestMetricSpecsSSOTCoversAllPackageMetricsFields(t *testing.T) {

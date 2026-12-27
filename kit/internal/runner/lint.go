@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	kitassets "go-engineering-kit"
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/report"
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
 
 // embeddedConfigPrefix marks a golangci config path as the profile embedded

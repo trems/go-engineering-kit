@@ -100,7 +100,7 @@ release_build() {
 build_prev_gek() {
 	_out=$1
 	(cd "$KIT_ROOT" && go build -o "$_out" \
-		-ldflags "-X go-engineering-kit/kit/internal/version.Version=v0.4.0-prev -X go-engineering-kit/kit/internal/version.Commit=cafebabe -X go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
+		-ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=v0.4.0-prev -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=cafebabe -X github.com/trems/go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
 		./kit/cmd/gek)
 }
 

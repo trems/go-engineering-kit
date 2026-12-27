@@ -1,4 +1,4 @@
-module go-engineering-kit
+module github.com/trems/go-engineering-kit
 
 go 1.26.0
 

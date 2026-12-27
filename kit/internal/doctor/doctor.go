@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go-engineering-kit/kit/internal/modules"
-	"go-engineering-kit/kit/internal/runner"
+	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/runner"
 )
 
 // Options configures a diagnostic run.
