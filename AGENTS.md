@@ -14,13 +14,15 @@ machine path, corporate service, agent runtime, or specific LLM. No file or
 script may hardcode absolute home-directory paths, internal hostnames, or
 tool-specific state.
 
-Release status: `v0.5.0` is published (2026-12-27) at
+Release status: `v0.5.1` is published (2026-12-27) at
 `github.com/trems/go-engineering-kit` with checksummed archives; releases
 remain manual maintainer actions (see `docs/releasing.md`). Module paths are
 `github.com/trems/go-engineering-kit` and
-`github.com/trems/go-engineering-kit/archcheck` (`v0.5.0` was built with the
-previous `go-engineering-kit` module path, so `go install ...@vX` applies
-starting from the next tagged release).
+`github.com/trems/go-engineering-kit/archcheck`, enabling `go install
+.../kit/cmd/gek@v0.5.1` and `go install
+.../archcheck/cmd/archcheck@v0.5.1` via the nested module tag
+`archcheck/v0.5.1` (`v0.5.0` was built with the previous
+`go-engineering-kit` module path and remains available).
 
 ## Layout and Ownership Boundaries
 
