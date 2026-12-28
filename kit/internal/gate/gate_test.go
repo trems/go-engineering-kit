@@ -194,24 +194,39 @@ func TestBaseStagedAndWorkingTreeModes(t *testing.T) {
 func TestGitignoreHiddenAndFormats(t *testing.T) {
 	repo := initRepo(t)
 	write(t, filepath.Join(repo, ".gitignore"), strings.Join([]string{
-		".golangci.yml", ".go-kit-version", "Makefile.kit", "AGENTS.md",
-		".gitlab-ci.yml", "docs/project-specific-rules.md", ".github/", "ci/",
+		".golangci.yml", ".gitlab-ci.yml", ".go-kit-version",
+		"docs/project-specific-rules.md", ".github/workflows/", "ci/",
 		"scripts/kit-check.sh",
 	}, "\n")+"\n")
+	write(t, filepath.Join(repo, ".go-kit-version"), "v0.2.0\n")
+	write(t, filepath.Join(repo, "docs", "project-specific-rules.md"), "rules\n")
+	write(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), "on: push\n")
+	write(t, filepath.Join(repo, "ci", "github", "go-quality.yml"), "on: push\n")
+	write(t, filepath.Join(repo, "scripts", "kit-check.sh"), "#!/bin/sh\n")
 	out, code, err := Run(t.Context(), Options{Repo: repo})
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v\n%s", code, err, out)
 	}
 	for _, want := range []string{
-		"GITIGNORE-HIDDEN", ".golangci.yml", ".go-kit-version", "Makefile.kit", "AGENTS.md",
-		".gitlab-ci.yml", "docs/project-specific-rules.md", ".github/workflows", "ci/",
+		"[GITIGNORE-HIDDEN] .go-kit-version:",
+		"[GITIGNORE-HIDDEN] docs/project-specific-rules.md:",
+		"[GITIGNORE-HIDDEN] .github/workflows/ci.yml:",
+		"[GITIGNORE-HIDDEN] ci/github/go-quality.yml:",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("gitignore findings missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "scripts/kit-check.sh") {
-		t.Errorf("retired script must not be a gate candidate:\n%s", out)
+	for _, reject := range []string{
+		"[GITIGNORE-HIDDEN] .golangci.yml:",
+		"[GITIGNORE-HIDDEN] .gitlab-ci.yml:",
+		"[GITIGNORE-HIDDEN] .github/workflows/:",
+		"[GITIGNORE-HIDDEN] ci/:",
+		"scripts/kit-check.sh",
+	} {
+		if strings.Contains(out, reject) {
+			t.Errorf("unexpected gitignore finding %q:\n%s", reject, out)
+		}
 	}
 	out, _, err = Run(t.Context(), Options{Repo: repo, Format: "json"})
 	if err != nil {
@@ -245,34 +260,102 @@ func TestGitignoreHiddenAndFormats(t *testing.T) {
 	}
 }
 
-func TestGitignoreHiddenFutureGateDirs(t *testing.T) {
-	cases := []struct {
-		name    string
-		pattern string
-		want    string
-	}{
-		{"workflows trailing slash", ".github/workflows/", ".github/workflows/"},
-		{"workflows no slash", ".github/workflows", ".github/workflows/"},
-		{"github dir", ".github/", ".github/workflows/"},
-		{"ci trailing slash", "ci/", "ci/"},
+func TestGitignoreHiddenIgnoresTrackedAndAbsent(t *testing.T) {
+	repo := initRepo(t)
+	for _, dir := range []string{".github", "ci"} {
+		if _, err := os.Stat(filepath.Join(repo, dir)); !os.IsNotExist(err) {
+			t.Fatalf("%s must be absent before the check (stat err=%v)", dir, err)
+		}
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := initRepo(t)
-			for _, dir := range []string{".github", "ci"} {
-				if _, err := os.Stat(filepath.Join(repo, dir)); !os.IsNotExist(err) {
-					t.Fatalf("%s must be absent before the check (stat err=%v)", dir, err)
-				}
-			}
-			write(t, filepath.Join(repo, ".gitignore"), tc.pattern+"\n")
-			out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
-			if err != nil || code != 1 {
-				t.Fatalf("code=%d err=%v\n%s", code, err, out)
-			}
-			if !strings.Contains(out, "[GITIGNORE-HIDDEN] "+tc.want+":") {
-				t.Fatalf("missing GITIGNORE-HIDDEN for %s with pattern %q:\n%s", tc.want, tc.pattern, out)
-			}
-		})
+	write(t, filepath.Join(repo, ".gitignore"), strings.Join([]string{
+		".*", ".github/workflows/", "ci/",
+		"archcheck.yaml", ".archcheck.yaml", ".golangci.yaml",
+		"kit-severity.yaml", "kit-severity.yml", ".go-kit-version",
+		"Makefile.kit", "AGENTS.md", "docs/project-specific-rules.md",
+	}, "\n")+"\n")
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v\n%s", code, err, out)
+	}
+	if !strings.Contains(out, "No gate-weakening") || strings.Contains(out, "GITIGNORE-HIDDEN") {
+		t.Fatalf("tracked/absent candidates must be clean:\n%s", out)
+	}
+}
+
+func TestGitignoreHiddenSkipsGlobalAndInfoExclude(t *testing.T) {
+	repo := initRepo(t)
+	write(t, filepath.Join(repo, "archcheck.yaml"), "allow_to_basic: true\n")
+	global := filepath.Join(t.TempDir(), "global-ignore")
+	write(t, global, "archcheck.yaml\n")
+	gitRun(t, repo, "config", "core.excludesFile", global)
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 0 {
+		t.Fatalf("global-only code=%d err=%v\n%s", code, err, out)
+	}
+	if strings.Contains(out, "GITIGNORE-HIDDEN") {
+		t.Fatalf("global excludesFile must not produce GITIGNORE-HIDDEN:\n%s", out)
+	}
+	gitRun(t, repo, "config", "--unset", "core.excludesFile")
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), "archcheck.yaml\n")
+	out, code, err = Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 0 {
+		t.Fatalf("info/exclude-only code=%d err=%v\n%s", code, err, out)
+	}
+	if strings.Contains(out, "GITIGNORE-HIDDEN") {
+		t.Fatalf("info/exclude must not produce GITIGNORE-HIDDEN:\n%s", out)
+	}
+}
+
+func TestGitignoreHiddenTrackedAndIgnoredSibling(t *testing.T) {
+	repo := initRepo(t)
+	write(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), "on: push\n")
+	write(t, filepath.Join(repo, "ci", "tracked.yml"), "stage: test\n")
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "track ci files")
+	write(t, filepath.Join(repo, ".gitignore"), ".github/workflows/\nci/\n")
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 0 || strings.Contains(out, "GITIGNORE-HIDDEN") {
+		t.Fatalf("tracked children alone must be clean: code=%d err=%v\n%s", code, err, out)
+	}
+	write(t, filepath.Join(repo, ".github", "workflows", "hidden.yml"), "on: push\n")
+	write(t, filepath.Join(repo, "ci", "hidden.yml"), "stage: test\n")
+	out, code, err = Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 1 {
+		t.Fatalf("hidden siblings code=%d err=%v\n%s", code, err, out)
+	}
+	for _, want := range []string{
+		"[GITIGNORE-HIDDEN] .github/workflows/hidden.yml:",
+		"[GITIGNORE-HIDDEN] ci/hidden.yml:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing exact hidden child %q:\n%s", want, out)
+		}
+	}
+	for _, reject := range []string{
+		"[GITIGNORE-HIDDEN] .github/workflows/ci.yml",
+		"[GITIGNORE-HIDDEN] ci/tracked.yml",
+		"[GITIGNORE-HIDDEN] .github/workflows/:",
+		"[GITIGNORE-HIDDEN] ci/:",
+	} {
+		if strings.Contains(out, reject) {
+			t.Errorf("unexpected finding %q:\n%s", reject, out)
+		}
+	}
+}
+
+func TestGitignoreHiddenNegation(t *testing.T) {
+	repo := initRepo(t)
+	write(t, filepath.Join(repo, ".go-kit-version"), "v0.2.0\n")
+	write(t, filepath.Join(repo, ".gitignore"), ".go-kit-version\n!.go-kit-version\n")
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if err != nil || code != 1 {
+		t.Fatalf("negated candidate should be flagged as untracked, not hidden: code=%d err=%v\n%s", code, err, out)
+	}
+	if strings.Contains(out, "GITIGNORE-HIDDEN") {
+		t.Fatalf("negated candidate must not be GITIGNORE-HIDDEN:\n%s", out)
+	}
+	if !strings.Contains(out, "GATE-FILE") || !strings.Contains(out, ".go-kit-version") {
+		t.Fatalf("negated candidate should still be seen as untracked gate file:\n%s", out)
 	}
 }
 
@@ -401,45 +484,43 @@ func TestListUntrackedErrorPropagates(t *testing.T) {
 	}
 }
 
-func TestIsGitIgnoredExitCodes(t *testing.T) {
-	repo := t.TempDir()
-	cases := []struct {
-		name       string
-		script     string
-		wantIgnore bool
-		wantErr    bool
-	}{
-		{"exit0 ignored", "#!/bin/sh\nexit 0\n", true, false},
-		{"exit1 not ignored", "#!/bin/sh\nexit 1\n", false, false},
-		{"exit128 error", "#!/bin/sh\necho 'fatal: simulated check-ignore failure' >&2\nexit 128\n", false, true},
-		{"missing git spawn error", "", false, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.script == "" {
-				t.Setenv("PATH", t.TempDir())
-			} else {
-				t.Setenv("PATH", stubGit(t, tc.script))
-			}
-			got, err := isGitIgnored(context.Background(), repo, ".golangci.yml")
-			if got != tc.wantIgnore || (err != nil) != tc.wantErr {
-				t.Fatalf("isGitIgnored = (%v, %v), want (%v, err=%v)", got, err, tc.wantIgnore, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestRunPropagatesCheckIgnoreError(t *testing.T) {
+func TestGitignoreHiddenQueryFailsClosed(t *testing.T) {
 	repo := initRepo(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := stubGit(t, "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"check-ignore\" ]; then\n    echo 'fatal: simulated check-ignore failure' >&2\n    exit 128\n  fi\ndone\nexec "+realGit+" \"$@\"\n")
+	dir := stubGit(t, "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--exclude-per-directory=.gitignore\" ]; then\n    echo 'fatal: simulated gitignore query failure' >&2\n    exit 128\n  fi\ndone\nexec "+realGit+" \"$@\"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, code, err := Run(t.Context(), Options{Repo: repo})
+	if _, err := gitignoreHiddenCandidates(context.Background(), repo); err == nil {
+		t.Fatal("gitignoreHiddenCandidates should propagate git error")
+	}
+	out, code, err := Run(t.Context(), Options{Repo: repo, FailOnFindings: true})
+	if code != 2 || err == nil || !strings.Contains(err.Error(), "simulated gitignore query failure") {
+		t.Fatalf("gate Run with gitignore query failure: code=%d err=%v\n%s", code, err, out)
+	}
+}
+
+func TestGateContextCancellationDuringGitignoreQuery(t *testing.T) {
+	repo := initRepo(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := stubGit(t, "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--exclude-per-directory=.gitignore\" ]; then\n    sleep 60\n  fi\ndone\nexec "+realGit+" \"$@\"\n")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, code, err := Run(ctx, Options{Repo: repo})
 	if code != 2 || err == nil {
-		t.Fatalf("gate Run with check-ignore failure: code=%d err=%v", code, err)
+		t.Fatalf("canceled gate code=%d err=%v", code, err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("canceled gate took too long: %v", elapsed)
 	}
 }
 

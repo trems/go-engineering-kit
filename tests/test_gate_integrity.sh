@@ -40,7 +40,7 @@ git commit -qm baseline
 revert() {
 	cd "$REPO" || exit 1
 	git checkout -q -- .
-	git clean -qfd
+	git clean -qfdx
 	cd "$WORK" || exit 1
 }
 
@@ -244,12 +244,14 @@ run_capture out rc "$GEK" gate-integrity --repo "$REPO"
 assert_contains "Makefile.kit flagged" "GATE-FILE" "$out"
 revert
 
-t "gate file hidden by .gitignore is flagged as GITIGNORE-HIDDEN"
+t "existing untracked gate file hidden by .gitignore is flagged as GITIGNORE-HIDDEN"
 cd "$REPO" || exit 1
-printf '.golangci.yml\n' >.gitignore
+printf 'version: 1\nboundaries: []\n' >archcheck.yaml
+printf 'archcheck.yaml\n' >.gitignore
 cd "$WORK" || exit 1
 run_capture out rc "$GEK" gate-integrity --repo "$REPO"
-assert_contains ".golangci.yml hidden by .gitignore flagged" "GITIGNORE-HIDDEN" "$out"
+assert_contains "archcheck.yaml hidden by .gitignore flagged" "GITIGNORE-HIDDEN" "$out"
+assert_contains "exact hidden file named" "\\[GITIGNORE-HIDDEN\\] archcheck.yaml:" "$out"
 run_capture out rc "$GEK" gate-integrity --repo "$REPO" --fail-on-findings
 assert_rc "--fail-on-findings exits 1 on hidden gate file" 1 "$rc"
 revert
@@ -287,18 +289,19 @@ run_capture out rc "$GEK" gate-integrity --repo "$REPO"
 assert_contains ".go-kit-version hidden flagged" "GITIGNORE-HIDDEN" "$out"
 revert
 
-t "hidden CI config and project-specific rules are flagged as GITIGNORE-HIDDEN"
+t "hidden project-specific rules file is flagged as GITIGNORE-HIDDEN"
 cd "$REPO" || exit 1
-printf '.gitlab-ci.yml\ndocs/project-specific-rules.md\n' >.gitignore
+mkdir -p docs
+printf '\nweakened\n' >docs/project-specific-rules.md
+printf 'docs/project-specific-rules.md\n' >.gitignore
 cd "$WORK" || exit 1
 run_capture out rc "$GEK" gate-integrity --repo "$REPO"
-assert_contains ".gitlab-ci.yml hidden flagged" "GITIGNORE-HIDDEN" "$out"
-assert_contains "project-specific-rules hidden flagged" "docs/project-specific-rules.md" "$out"
+assert_contains "project-specific-rules hidden flagged" "\\[GITIGNORE-HIDDEN\\] docs/project-specific-rules.md:" "$out"
 revert
 
-# --- future hidden gate directories (no .github/ or ci/ on disk) --------------
+# --- tracked/absent/global/info-exclude hidden candidates stay clean ----------
 
-FHREPO="$WORK/future-hidden"
+FHREPO="$WORK/hidden-candidates"
 mkdir -p "$FHREPO"
 cd "$FHREPO" || exit 1
 git init -q .
@@ -308,28 +311,82 @@ package main
 func main() {}
 EOF
 printf 'version: "2"\nlinters:\n  enable:\n    - errcheck\n' >.golangci.yml
-printf 'stage: test\n' >.gitlab-ci.yml
 git add -A
 git commit -qm baseline
 cd "$WORK" || exit 1
 
-for pat in '.github/workflows/' '.github/workflows' '.github/' 'ci/'; do
-	case "$pat" in
-		ci/) want="ci/" ;;
-		*) want=".github/workflows/" ;;
-	esac
-	t "future hidden gate dir: .gitignore '$pat' is GITIGNORE-HIDDEN"
-	if [ -e "$FHREPO/.github" ] || [ -e "$FHREPO/ci" ]; then
-		fail "scratch repo must not contain .github/ or ci/"
-	else
-		ok
-	fi
-	printf '%s\n' "$pat" >"$FHREPO/.gitignore"
-	run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
-	assert_rc "--strict exits 1 for .gitignore '$pat'" 1 "$rc"
-	assert_contains "GITIGNORE-HIDDEN reported for '$pat'" "GITIGNORE-HIDDEN" "$out"
-	assert_contains "candidate $want reported for '$pat'" "$want" "$out"
-done
+t "tracked and absent gate candidates matching .gitignore are clean"
+if [ -e "$FHREPO/.github" ] || [ -e "$FHREPO/ci" ]; then
+	fail "scratch repo must not contain .github/ or ci/"
+else
+	ok
+fi
+printf '.*\n.github/workflows/\nci/\narchcheck.yaml\n.archcheck.yaml\nkit-severity.yaml\nkit-severity.yml\n.go-kit-version\nMakefile.kit\nAGENTS.md\n.gitlab-ci.yml\ndocs/project-specific-rules.md\n' >"$FHREPO/.gitignore"
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "--strict exits 0 for tracked/absent candidates" 0 "$rc"
+assert_contains "clean report" "No gate-weakening" "$out"
+assert_not_contains "no GITIGNORE-HIDDEN for tracked/absent candidates" "GITIGNORE-HIDDEN" "$out"
+rm -f "$FHREPO/.gitignore"
+
+t "existing hidden .gitlab-ci.yml and project-specific rules are flagged"
+cd "$FHREPO" || exit 1
+printf 'stage: test\n' >.gitlab-ci.yml
+mkdir -p docs
+printf '\nweakened\n' >docs/project-specific-rules.md
+printf '.gitlab-ci.yml\ndocs/project-specific-rules.md\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "--strict exits 1 for hidden CI/rules files" 1 "$rc"
+assert_contains ".gitlab-ci.yml hidden flagged" "\\[GITIGNORE-HIDDEN\\] .gitlab-ci.yml:" "$out"
+assert_contains "project-specific-rules hidden flagged" "\\[GITIGNORE-HIDDEN\\] docs/project-specific-rules.md:" "$out"
+rm -f "$FHREPO/.gitlab-ci.yml" "$FHREPO/docs/project-specific-rules.md" "$FHREPO/.gitignore"
+
+t "global excludesFile and .git/info/exclude alone are not GITIGNORE-HIDDEN"
+printf 'version: 1\nboundaries: []\n' >"$FHREPO/archcheck.yaml"
+printf 'archcheck.yaml\n' >"$WORK/global-gate-ignore"
+git -C "$FHREPO" config core.excludesFile "$WORK/global-gate-ignore"
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "global excludesFile-only exits 0" 0 "$rc"
+assert_not_contains "global excludesFile-only clean" "GITIGNORE-HIDDEN" "$out"
+git -C "$FHREPO" config --unset core.excludesFile
+printf 'archcheck.yaml\n' >"$FHREPO/.git/info/exclude"
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "info/exclude-only exits 0" 0 "$rc"
+assert_not_contains "info/exclude-only clean" "GITIGNORE-HIDDEN" "$out"
+: >"$FHREPO/.git/info/exclude"
+rm -f "$FHREPO/archcheck.yaml"
+
+t "hidden CI children next to tracked files are reported on exact file"
+cd "$FHREPO" || exit 1
+mkdir -p .github/workflows ci
+printf 'on: push\n' >.github/workflows/ci.yml
+printf 'stage: test\n' >ci/tracked.yml
+git add -A
+git commit -qm "track ci children"
+printf '.github/workflows/\nci/\n' >.gitignore
+cd "$WORK" || exit 1
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "tracked CI children only exit 0" 0 "$rc"
+assert_not_contains "tracked CI children not hidden" "GITIGNORE-HIDDEN" "$out"
+printf 'on: push\n' >"$FHREPO/.github/workflows/hidden.yml"
+printf 'stage: test\n' >"$FHREPO/ci/hidden.yml"
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "hidden CI siblings exit 1" 1 "$rc"
+assert_contains "hidden workflow child exact" "\\[GITIGNORE-HIDDEN\\] .github/workflows/hidden.yml:" "$out"
+assert_contains "hidden ci child exact" "\\[GITIGNORE-HIDDEN\\] ci/hidden.yml:" "$out"
+assert_not_contains "tracked workflow child not hidden" ".github/workflows/ci.yml" "$out"
+assert_not_contains "bare ci directory not reported" "\\[GITIGNORE-HIDDEN\\] ci/:" "$out"
+rm -rf "$FHREPO/.github" "$FHREPO/ci" "$FHREPO/.gitignore"
+git -C "$FHREPO" reset -q --hard HEAD~1
+
+t "negated .gitignore pattern is not GITIGNORE-HIDDEN"
+printf 'v0.2.0\n' >"$FHREPO/.go-kit-version"
+printf '.go-kit-version\n!.go-kit-version\n' >"$FHREPO/.gitignore"
+run_capture out rc "$GEK" gate-integrity --repo "$FHREPO" --strict
+assert_rc "negated candidate seen as untracked gate file exits 1" 1 "$rc"
+assert_contains "negated candidate still GATE-FILE" "GATE-FILE" "$out"
+assert_not_contains "negated candidate not GITIGNORE-HIDDEN" "GITIGNORE-HIDDEN" "$out"
+rm -f "$FHREPO/.go-kit-version" "$FHREPO/.gitignore"
 
 t "editing .go-kit-version is a high-risk gate change"
 cd "$REPO" || exit 1

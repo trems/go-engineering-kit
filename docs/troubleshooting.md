@@ -114,15 +114,22 @@ flag.
 
 ### Gate files hidden by `.gitignore`
 
-If a gate file matches `.gitignore`, it exists locally but is never
-committed, so CI and reviewers run without it — the gate silently
+If an existing untracked gate file matches repository `.gitignore` rules, it
+is never committed, so CI and reviewers run without it — the gate silently
 disappears. `gek gate-integrity` (and `gek diff`) reports
-`GITIGNORE-HIDDEN <file>` for the **root-level** gate-file candidates:
+`GITIGNORE-HIDDEN <file>` for existing untracked **root-level** gate-file
+candidates hidden by repository per-directory `.gitignore` files:
 `.golangci.yml`, `.golangci.yaml`, `.archcheck.yaml`, `archcheck.yaml`,
 `kit-severity.y(a)ml`, `.go-kit-version`, `Makefile.kit`, `AGENTS.md`,
-`.gitlab-ci.yml`, `.github/workflows/`, `ci/`, and
-`docs/project-specific-rules.md`. Nested CI configs or gate configs in
-subdirectories are not checked. `gek init` warns before adoption.
+`.gitlab-ci.yml`, `docs/project-specific-rules.md`, and actual hidden child
+files under `.github/workflows/` or `ci/`. Tracked files, absent paths
+(including hypothetical future directories), and paths ignored only via
+`core.excludesFile` or `.git/info/exclude` are not reported; `!` negations
+are respected. Nested gate configs outside those CI directories are not
+checked. `gek init` and `gek upgrade` warn before adoption when a prospective
+destination is ignored by repository `.gitignore`, global `core.excludesFile`,
+or `.git/info/exclude`, naming the actual source and skipping tracked
+destinations and negated rules.
 Fix: remove the pattern from `.gitignore` (or add a `!` negation) and
 `git add` the file.
 

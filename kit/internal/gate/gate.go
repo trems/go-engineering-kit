@@ -206,28 +206,44 @@ func appendReviewFindings(ctx context.Context, repo string, findings []Finding, 
 		}
 	}
 
-	// Paths need not exist yet so future hidden gate files are still reported.
-	for _, candidate := range []string{
+	hidden, err := gitignoreHiddenCandidates(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range hidden {
+		tag := "GITIGNORE-HIDDEN"
+		key := tag + "|" + candidate
+		if seenReview[key] {
+			continue
+		}
+		seenReview[key] = true
+		findings = append(findings, Finding{Tag: tag, File: candidate, Text: "ignored by .gitignore"})
+	}
+	return findings, nil
+}
+
+// gitignoreHiddenCandidates lists existing untracked gate candidates hidden
+// by repository per-directory .gitignore files only, so tracked, absent,
+// globally excluded, and info/exclude paths are not reported.
+func gitignoreHiddenCandidates(ctx context.Context, repo string) ([]string, error) {
+	out, err := git(ctx, repo,
+		"ls-files", "--others", "--ignored",
+		"--exclude-per-directory=.gitignore", "-z", "--",
 		".golangci.yml", ".golangci.yaml", ".archcheck.yaml", "archcheck.yaml",
 		"kit-severity.yaml", "kit-severity.yml", ".go-kit-version",
 		"Makefile.kit", "AGENTS.md", ".gitlab-ci.yml",
 		"docs/project-specific-rules.md", ".github/workflows/", "ci/",
-	} {
-		ignored, err := isGitIgnored(ctx, repo, candidate)
-		if err != nil {
-			return nil, err
-		}
-		if ignored {
-			tag := "GITIGNORE-HIDDEN"
-			key := tag + "|" + candidate
-			if seenReview[key] {
-				continue
-			}
-			seenReview[key] = true
-			findings = append(findings, Finding{Tag: tag, File: candidate, Text: "ignored by .gitignore"})
+	)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, raw := range strings.Split(out, "\x00") {
+		if raw != "" {
+			files = append(files, raw)
 		}
 	}
-	return findings, nil
+	return files, nil
 }
 
 // collectChanges gathers the diff texts and untracked file list for the
@@ -527,32 +543,6 @@ func yamlReviewTags(line string) []string {
 		tags = append(tags, "SEVERITY-DOWNGRADE")
 	}
 	return tags
-}
-
-func isGitIgnored(ctx context.Context, repo, path string) (bool, error) {
-	// --no-index checks .gitignore patterns even for already-tracked files.
-	cmd := newGitCmd(ctx, repo, "check-ignore", "--no-index", "-q", "--", path)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if err == nil {
-		return true, nil
-	}
-	if ctx.Err() != nil {
-		return false, ctx.Err()
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		if ee.ExitCode() == 1 {
-			return false, nil
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return false, fmt.Errorf("git check-ignore %s: %s", path, msg)
-	}
-	return false, fmt.Errorf("git check-ignore %s: %w", path, err)
 }
 
 // hasHead reports whether HEAD exists; exit 1 means unborn HEAD, while any

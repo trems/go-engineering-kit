@@ -8,9 +8,9 @@
 #   3. Native golangci-lint Severity preserved as tool_severity in JSON
 #   4. Non-shadowing adoption in `gek init` (.golangci.yaml <->
 #      .golangci.yml, .archcheck.yaml <-> archcheck.yaml, idempotency,
-#      .kit-new preservation, .gitignore preflight)
+#      .kit-new preservation, Git ignore preflight sources)
 #   5. gate-integrity (alternate configs, kit/, fail-closed on
-#      git diff/ls-files/check-ignore errors) & CI YAML validity
+#      git diff/ls-files/gitignore-query errors) & CI YAML validity
 set -u
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -492,6 +492,37 @@ else
 fi
 assert_contains "dangling .golangci.yml symlink flagged as skip/CONFLICT" "skip" "$out"
 
+t "gek init: Git ignore preflight names actual source and skips tracked files"
+AD_IGN="$WORK/adopt-ignore"
+mkdir -p "$AD_IGN"
+printf 'package adoptignore\n' >"$AD_IGN/main.go"
+printf '%s' "$MINCFG" >"$AD_IGN/.golangci.yml"
+git -C "$AD_IGN" init -q .
+git -C "$AD_IGN" add -A
+git -C "$AD_IGN" -c commit.gpgsign=false commit -qm base
+printf '.golangci.yml\narchcheck.yaml\n' >"$AD_IGN/.gitignore"
+GLOBAL_IGNORE="$WORK/adopt-global-ignore"
+printf 'AGENTS.md\n' >"$GLOBAL_IGNORE"
+git -C "$AD_IGN" config core.excludesFile "$GLOBAL_IGNORE"
+printf 'Makefile.kit\n' >"$AD_IGN/.git/info/exclude"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
+	--target "$AD_IGN" --profile strict
+assert_rc "ignored-adoption dry-run exits 0" 0 "$rc"
+assert_not_contains "tracked destination not warned" ".gitignore ignores .golangci.yml" "$out"
+assert_contains "repo .gitignore source named" ".gitignore ignores archcheck.yaml" "$out"
+assert_contains "global excludes source named" "adopt-global-ignore ignores AGENTS.md" "$out"
+assert_contains "info/exclude source named" ".git/info/exclude ignores Makefile.kit" "$out"
+
+t "gek init: negated ignore pattern does not warn"
+AD_NEG="$WORK/adopt-negate"
+mkdir -p "$AD_NEG"
+git -C "$AD_NEG" init -q .
+printf 'archcheck.yaml\n!archcheck.yaml\n' >"$AD_NEG/.gitignore"
+run_capture out rc env PATH="$CLEAN_PATH" "$GEK" init \
+	--target "$AD_NEG" --profile strict
+assert_rc "negated-adoption dry-run exits 0" 0 "$rc"
+assert_not_contains "negated destination not warned" "ignores archcheck.yaml" "$out"
+
 # =============================================================================
 # 5. gate-integrity parity, shell fail-closed git errors, CI YAML validity
 # =============================================================================
@@ -521,7 +552,7 @@ for _mode in text json; do
 	assert_contains "gate-integrity $_mode flags kit/" "kit/internal/x/x.go" "$out"
 done
 
-t "gate-integrity fails closed (exit 2) on git diff/ls-files/check-ignore errors"
+t "gate-integrity fails closed (exit 2) on git diff/ls-files/gitignore-query errors"
 STUB="$WORK/git-stub"
 mkdir -p "$STUB"
 REAL_GIT=$(command -v git)
@@ -536,7 +567,7 @@ done
 exec "$REAL_GIT" "\$@"
 EOF
 chmod +x "$STUB/git"
-for _sub in diff ls-files check-ignore; do
+for _sub in diff ls-files --exclude-per-directory=.gitignore; do
 	run_capture out rc env PATH="$STUB:$CLEAN_PATH" FAIL_GIT="$_sub" \
 		"$GEK" gate-integrity --repo "$GI" --strict
 	assert_rc "gek gate-integrity fails closed (exit 2) on git $_sub error" 2 "$rc"

@@ -56,8 +56,11 @@ detector is unavailable.
    `gek init` runs an **atomic symlink-ancestor preflight**: a symlinked
    target directory or any symlink component inside the target along a write
    path aborts the entire run with exit `2` before a single byte is written. It
-   also runs a **`.gitignore` preflight** warning when an adopted file would be
-   ignored by Git (created locally, never committed or reviewed).
+   also runs a **Git ignore preflight** warning when a prospective adopted file
+   would be ignored by Git (created locally, never committed or reviewed). The
+   warning names the actual source — repository `.gitignore`, global
+   `core.excludesFile`, or `.git/info/exclude` — skips tracked destinations,
+   and respects `!` negations.
 
    Add `--apply` after reviewing the preview:
 
@@ -224,7 +227,7 @@ ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
 
 `gek upgrade` is the offline update path for kit-managed files (embedded
 assets, no network updater). It reuses the `gek init` planner, so all
-preflights (symlink ancestors, `.gitignore` warnings, alternate-config
+preflights (symlink ancestors, Git ignore warnings, alternate-config
 shadowing) and conflict staging behave identically:
 
 ```sh

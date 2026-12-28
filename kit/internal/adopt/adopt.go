@@ -366,16 +366,26 @@ func bothSpellings(target string, items []PlanItem) []string {
 
 // gitignoreWarnings is a best-effort preflight: dotfiles ignored by the
 // target repo would be created but never committed, so the gate silently
-// disappears after adoption.
+// disappears after adoption. check-ignore without --no-index skips tracked
+// destinations; -v -z names the actual source, including negated matches
+// (exit 0 with a leading "!") which must not be reported as ignored.
 func gitignoreWarnings(ctx context.Context, target string, items []PlanItem) []string {
 	if err := diff.NewReadOnlyGitCmd(ctx, target, "rev-parse", "--is-inside-work-tree").Run(); err != nil {
 		return nil
 	}
 	var out []string
 	for _, it := range items {
-		if err := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "--no-index", "-q", "--", it.Dest).Run(); err == nil {
-			out = append(out, fmt.Sprintf(".gitignore ignores %s — adopted file will not be committed/reviewed; un-ignore it or the gate silently disappears", it.Dest))
+		cmd := diff.NewReadOnlyGitCmd(ctx, target, "check-ignore", "-v", "-z", "--stdin")
+		cmd.Stdin = strings.NewReader(it.Dest + "\x00")
+		raw, err := cmd.Output()
+		if err != nil {
+			continue
 		}
+		fields := strings.Split(string(raw), "\x00")
+		if len(fields) < 4 || strings.HasPrefix(fields[2], "!") {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s ignores %s — adopted file will not be committed/reviewed; un-ignore it or the gate silently disappears", fields[0], fields[3]))
 	}
 	return out
 }

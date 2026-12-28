@@ -340,19 +340,34 @@ func TestSymlinkDestinationSkipped(t *testing.T) {
 	}
 }
 
-// TestGitignoreWarnings: adopted files matching .gitignore are warned about.
-func TestGitignoreWarnings(t *testing.T) {
+func initGitRepo(t *testing.T, dir string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	cmd := exec.CommandContext(context.Background(), "git", "init", "-q", dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("git init failed: %v\n%s", err, out)
+	}
+}
+
+func gitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestGitignoreWarnings: adopted files matching .gitignore are warned about.
+func TestGitignoreWarnings(t *testing.T) {
 	target := t.TempDir()
 	if err := os.WriteFile(filepath.Join(target, ".gitignore"), []byte(".golangci.yml\nAGENTS.md\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(context.Background(), "git", "init", "-q", target)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("git init failed: %v\n%s", err, out)
-	}
+	initGitRepo(t, target)
 	out, code, rep := run(t, target, "strict", false)
 	if code != 0 {
 		t.Fatalf("code=%d\n%s", code, out)
@@ -360,6 +375,112 @@ func TestGitignoreWarnings(t *testing.T) {
 	joined := strings.Join(rep.Warnings, "\n")
 	if !strings.Contains(joined, ".gitignore ignores .golangci.yml") || !strings.Contains(joined, ".gitignore ignores AGENTS.md") {
 		t.Fatalf("missing gitignore warnings:\n%s", out)
+	}
+}
+
+// TestGitignoreWarningsSources: the warning names the actual ignore source
+// (repo .gitignore, global excludesFile, or .git/info/exclude).
+func TestGitignoreWarningsSources(t *testing.T) {
+	target := t.TempDir()
+	initGitRepo(t, target)
+	if err := os.WriteFile(filepath.Join(target, ".gitignore"), []byte("archcheck.yaml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(t.TempDir(), "global:1:!prefs with space\tand tab")
+	if err := os.WriteFile(global, []byte("AGENTS.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, ".git", "info", "exclude"), []byte("Makefile.kit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, target, "config", "core.excludesFile", global)
+
+	out, code, rep := run(t, target, "strict", false)
+	if code != 0 {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	joined := strings.Join(rep.Warnings, "\n")
+	for _, want := range []string{
+		".gitignore ignores archcheck.yaml",
+		"global:1:!prefs with space\tand tab ignores AGENTS.md",
+		".git/info/exclude ignores Makefile.kit",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing source-aware warning %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, ".gitignore ignores AGENTS.md") || strings.Contains(joined, ".gitignore ignores Makefile.kit") {
+		t.Fatalf("warning falsely blamed .gitignore:\n%s", joined)
+	}
+}
+
+// TestGitignoreWarningsSkipsTrackedDestinations: tracked files are already
+// committed, so matching .gitignore patterns must not warn about them.
+func TestGitignoreWarningsSkipsTrackedDestinations(t *testing.T) {
+	target := t.TempDir()
+	initGitRepo(t, target)
+	if err := os.WriteFile(filepath.Join(target, ".gitignore"), []byte(".golangci.yml\nAGENTS.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, ".golangci.yml"), []byte(embedded(t, "standard", ".golangci.yml")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "AGENTS.md"), []byte(embedded(t, "standard", "AGENTS.md")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, target, "add", "-f", ".golangci.yml", "AGENTS.md")
+
+	out, code, rep := run(t, target, "standard", false)
+	if code != 0 {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	joined := strings.Join(rep.Warnings, "\n")
+	if strings.Contains(joined, ".gitignore ignores .golangci.yml") || strings.Contains(joined, ".gitignore ignores AGENTS.md") {
+		t.Fatalf("tracked destinations should not warn:\n%s", joined)
+	}
+}
+
+// TestGitignoreWarningsRespectsNegation: `!` negations un-ignore a
+// destination and must not warn even though `check-ignore -v` exits 0 on a
+// negated match.
+func TestGitignoreWarningsRespectsNegation(t *testing.T) {
+	target := t.TempDir()
+	initGitRepo(t, target)
+	if err := os.WriteFile(filepath.Join(target, ".gitignore"), []byte("archcheck.yaml\n!archcheck.yaml\nMakefile.kit\n!Makefile.kit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code, rep := run(t, target, "strict", false)
+	if code != 0 {
+		t.Fatalf("code=%d\n%s", code, out)
+	}
+	joined := strings.Join(rep.Warnings, "\n")
+	if strings.Contains(joined, "ignores archcheck.yaml") || strings.Contains(joined, "ignores Makefile.kit") {
+		t.Fatalf("negated destinations must not warn:\n%s", joined)
+	}
+}
+
+// TestGitignoreWarningsBestEffortOnGitError: a failing check-ignore is a
+// best-effort warning miss, not an adoption failure.
+func TestGitignoreWarningsBestEffortOnGitError(t *testing.T) {
+	target := t.TempDir()
+	initGitRepo(t, target)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "git")
+	script := "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"check-ignore\" ]; then\n    echo 'fatal: simulated check-ignore failure' >&2\n    exit 128\n  fi\ndone\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, code, rep := run(t, target, "standard", false)
+	if code != 0 {
+		t.Fatalf("best-effort preflight failure should still exit 0: code=%d\n%s", code, out)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("failing check-ignore should not emit warnings: %+v", rep.Warnings)
 	}
 }
 
