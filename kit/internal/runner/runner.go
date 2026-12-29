@@ -811,8 +811,8 @@ func (p *prepared) finalizeFinding(f report.Finding, rawFile string, m modules.M
 	return f, repoFile, true
 }
 
-func (p *prepared) render(rep *report.Report) (string, error) {
-	return report.Render(rep, p.format)
+func (p *prepared) render(rep *report.Report, exitCode int) (string, error) {
+	return report.RenderWithOptions(rep, p.format, report.RenderOptions{ExitCode: &exitCode})
 }
 
 func (p *prepared) baseEnv() []string {

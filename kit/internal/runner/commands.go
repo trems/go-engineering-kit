@@ -503,13 +503,10 @@ func Diff(opts Options) (string, int, error) {
 			}
 		}
 	}
-	out, err := p.render(rep)
+	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory, FailOnGate: opts.FailOnGate})
+	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
-	}
-	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
-	if code == 0 && opts.FailOnGate && !opts.ReportOnly && len(rep.GateFindings) > 0 {
-		code = 1
 	}
 	return out, code, nil
 }
@@ -633,11 +630,12 @@ func Audit(opts Options) (string, int, error) {
 			rep.DesignMetrics = dm
 		}
 	}
-	out, err := p.render(rep)
+	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
+	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
 	}
-	return out, DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory}), nil
+	return out, code, nil
 }
 
 // auditModule runs lint and archcheck for one module in full-audit mode:
@@ -746,11 +744,12 @@ func CheckArchitecture(opts Options) (string, int, error) {
 	rep.Context = p.reportContext()
 	rep.Versions = p.versions
 	rep.ToolStats = stats
-	out, err := p.render(rep)
+	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
+	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
 	}
-	return out, DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory}), nil
+	return out, code, nil
 }
 
 // archModuleCheck runs archcheck and the architecture test binary for one

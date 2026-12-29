@@ -266,7 +266,11 @@ func (p *prepared) runGoTest(m modules.Module, race bool) ([]report.Finding, rep
 	if gt.Summary != "" {
 		msg += ": " + gt.Summary
 	}
-	f := p.rawDevFinding("go-test", "go-test", "", 0, 0, m, msg)
+	tool := "go-test"
+	if race {
+		tool = "go-test-race"
+	}
+	f := p.rawDevFinding(tool, tool, "", 0, 0, m, msg)
 	return []report.Finding{f}, report.ToolStat{Ran: true, ExitCode: 1, Findings: 1}, nil
 }
 
@@ -357,14 +361,15 @@ func (s *devSession) finish(command string, opts Options) (string, int, error) {
 	for _, fatal := range s.fatals {
 		rep.Notes = append(rep.Notes, "error: "+fatal.Error())
 	}
-	out, err := p.render(rep)
+	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory, HasFatal: len(s.fatals) > 0})
+	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
 	}
 	if len(s.fatals) > 0 {
-		return out, 2, errors.Join(s.fatals...)
+		return out, code, errors.Join(s.fatals...)
 	}
-	return out, DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory}), nil
+	return out, code, nil
 }
 
 // Check runs gofmt, go vet, golangci-lint and (unless --fast) go test across
