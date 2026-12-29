@@ -70,7 +70,7 @@ Notes:
   (`exclusions.generated: strict`). `relative-path-mode` is `gomod` in Minimal
   and Standard; Strict uses `cfg` so an adopted root config keeps its
   `cmd`/`cli` exclusions aligned across nested modules. None enables
-  `issues.exclusions.presets` (in particular, **not** `std-error-handling`).
+  `linters.exclusions.presets` (in particular, **not** `std-error-handling`).
 - Minimal is intentionally narrower than Standard: `default: standard`
   (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`) plus
   `errorlint` and `nolintlint`. Architecture linters (`depguard`,

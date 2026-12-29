@@ -112,7 +112,12 @@ detector is unavailable.
    or `embedded`; `--profile` is shown as the fallback profile label when a
    local `.golangci.yml` overrides it), tool paths and versions (with
    `archcheck` reported as `built-in`), discovered/active modules,
-   `go.work`/orphan coverage, build tags, and a CGO race note. Config
+   `go.work`/orphan coverage, build tags, and a CGO race note. Every distinct
+   effective golangci config is verified with `golangci-lint config verify`
+   and every effective `archcheck.yaml` is strictly parsed: invalid configs
+   are problems (exit `1`), while risky settings (`std-error-handling`
+   preset, `issues.uniq-by-line: true`) and `go`/`golangci-lint` version
+   drift from the verified versions are warnings (exit stays `0`). Config
    resolution order: explicit `--config` → local `.golangci.yml`/`.yaml` →
    explicit `--kit-root/profiles/<profile>/.golangci.yml` → embedded default.
    `archcheck` runs via the built-in `gek archcheck` subcommand by default
