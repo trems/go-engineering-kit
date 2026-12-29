@@ -110,6 +110,16 @@ func (p *prepared) probeReportVersions() error {
 	if !shouldProbeVersions(p.format) {
 		return nil
 	}
+	return p.probeVersionsNow()
+}
+
+// probeVersionsNow records the tool identity versions regardless of the
+// output format; a no-op when prepare already probed (machine-readable
+// formats).
+func (p *prepared) probeVersionsNow() error {
+	if p.versions != nil {
+		return nil
+	}
 	cur := version.Current()
 	vers := map[string]string{
 		"gek":        cur.Version,
@@ -419,27 +429,47 @@ func (p *prepared) collectGateFindings(mergeBase string) ([]report.GateFinding, 
 	return findings, nil
 }
 
-// Diff implements the incremental changed-lines gate, including an integrated
-// gate-integrity check (run even when no Go files changed).
-func Diff(opts Options) (string, int, error) {
+// diffCollection is one shared diff collection: the rendered report plus the
+// raw change set and resolved baseline, shared by Diff and ReviewPack so
+// both commands run the tools exactly once.
+type diffCollection struct {
+	p            *prepared
+	rep          *report.Report
+	changes      *diff.Set
+	baseline     *diff.Baseline
+	baselineMods []modules.Module
+}
+
+// collectDiff runs the single collection behind `gek diff` (lint/archcheck on
+// changed lines + gate-integrity + optional design-metrics delta) and returns
+// the report with the raw diff evidence. Callers own exit-code decision and
+// rendering.
+func collectDiff(opts Options, forceVersionProbe bool) (*diffCollection, error) {
 	p, err := prepare(opts, true, true, projectcfg.ApplyDiff())
 	if err != nil {
-		return "", 2, err
+		return nil, err
+	}
+	// ReviewPack probes versions in markdown mode too; json probes ran in
+	// prepare and probeVersionsNow is a no-op then.
+	if forceVersionProbe {
+		if err := p.probeVersionsNow(); err != nil {
+			return nil, err
+		}
 	}
 	baseline, err := diff.ResolveBaseline(p.ctx, p.gitRoot, p.opts.Base, getenvFunc(p.env))
 	if err != nil {
-		return "", 2, err
+		return nil, err
 	}
 	changes, err := diff.Compute(p.ctx, p.gitRoot, baseline.MergeBase)
 	if err != nil {
-		return "", 2, err
+		return nil, err
 	}
 	byModule, totalChanged, err := p.attributeModuleChanges(changes)
 	if err != nil {
-		return "", 2, err
+		return nil, err
 	}
 	if err := formatGoWorkError(p.goWorkPath, p.goWorkMissing, p.goWorkInvalid); err != nil {
-		return "", 2, fmt.Errorf("%w — fix go.work or pass --multi-module off", err)
+		return nil, fmt.Errorf("%w — fix go.work or pass --multi-module off", err)
 	}
 
 	var findings []report.Finding
@@ -452,12 +482,12 @@ func Diff(opts Options) (string, int, error) {
 		checked[m.RelDir] = true
 		moduleFindings, err := p.checkModuleChanges(m, changes, &stats)
 		if err != nil {
-			return "", 2, err
+			return nil, err
 		}
 		findings = append(findings, moduleFindings...)
 	}
 	if err := p.ctx.Err(); err != nil {
-		return "", 2, err
+		return nil, err
 	}
 	findings = dedupeFindings(findings)
 	checkedMods := make([]string, 0, len(p.mods))
@@ -484,28 +514,53 @@ func Diff(opts Options) (string, int, error) {
 	} else {
 		gateFindings, gateErr := p.collectGateFindings(baseline.MergeBase)
 		if gateErr != nil {
-			return "", 2, gateErr
+			return nil, gateErr
 		}
 		rep.GateChecked = true
 		rep.GateFindings = gateFindings
 	}
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
-	if p.opts.DesignMetrics {
-		baselineMods, bmErr := metrics.BaselineModules(p.ctx, p.gitRoot, baseline.MergeBase, p.root)
-		if bmErr != nil {
-			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+bmErr.Error())
-		} else {
-			filtered := p.filterActiveChanges(baselineMods, changes)
-			if dmd, dmErr := metrics.CollectDeltaWithBaseline(p.ctx, p.gitRoot, baseline.MergeBase, p.root, p.mods, baselineMods, p.opts.MultiModule != "off", p.tags, filtered); dmErr != nil {
-				rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
-			} else {
-				rep.DesignMetricsDelta = dmd
-			}
-		}
+	baselineMods := p.collectDesignMetricsDelta(rep, baseline.MergeBase, changes)
+	// Cancellation during the advisory metrics block must still exit 2, not
+	// render a success-shaped report/pack.
+	if err := p.ctx.Err(); err != nil {
+		return nil, err
 	}
-	code := DecideExit(rep, PolicyOptions{ReportOnly: p.opts.ReportOnly, FailOnAdvisory: p.opts.FailOnAdvisory, FailOnGate: p.opts.FailOnGate})
-	out, err := p.render(rep, code)
+	return &diffCollection{p: p, rep: rep, changes: changes, baseline: baseline, baselineMods: baselineMods}, nil
+}
+
+// collectDesignMetricsDelta collects the optional design-metrics delta,
+// degrading any failure to a report note (never an exit-code change), and
+// returns the baseline module discovery for reuse by pack scoping.
+func (p *prepared) collectDesignMetricsDelta(rep *report.Report, mergeBase string, changes *diff.Set) []modules.Module {
+	if !p.opts.DesignMetrics {
+		return nil
+	}
+	baselineMods, bmErr := metrics.BaselineModules(p.ctx, p.gitRoot, mergeBase, p.root)
+	if bmErr != nil {
+		rep.Notes = append(rep.Notes, "design metrics delta skipped: "+bmErr.Error())
+		return nil
+	}
+	filtered := p.filterActiveChanges(baselineMods, changes)
+	if dmd, dmErr := metrics.CollectDeltaWithBaseline(p.ctx, p.gitRoot, mergeBase, p.root, p.mods, baselineMods, p.opts.MultiModule != "off", p.tags, filtered); dmErr != nil {
+		rep.Notes = append(rep.Notes, "design metrics delta skipped: "+dmErr.Error())
+		return baselineMods
+	} else {
+		rep.DesignMetricsDelta = dmd
+	}
+	return baselineMods
+}
+
+// Diff implements the incremental changed-lines gate, including an integrated
+// gate-integrity check (run even when no Go files changed).
+func Diff(opts Options) (string, int, error) {
+	col, err := collectDiff(opts, false)
+	if err != nil {
+		return "", 2, err
+	}
+	code := DecideExit(col.rep, PolicyOptions{ReportOnly: col.p.opts.ReportOnly, FailOnAdvisory: col.p.opts.FailOnAdvisory, FailOnGate: col.p.opts.FailOnGate})
+	out, err := col.p.render(col.rep, code)
 	if err != nil {
 		return "", 2, err
 	}

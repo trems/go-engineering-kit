@@ -477,6 +477,78 @@ order-independent); line shifts stay `existing`; `--rename old=new` (repeatable)
 maps a baseline path to its new path so findings survive file renames —
 without it, a renamed file's findings show as `fixed` + `new`.
 
+## Review Pack (`gek review-pack`)
+
+```sh
+gek review-pack --base <rev> [--dir <path>] [--profile <p>] [--tags <t>] \
+    [--multi-module auto|on|off] [--format markdown|json]
+```
+
+`gek review-pack` assembles a deterministic reviewer evidence bundle from ONE
+diff collection — the exact `gek diff --design-metrics` collection
+(changed-line lint, changed-line archcheck, integrated gate integrity,
+design-metrics delta), never run twice and never re-parsed from text.
+
+Flags reuse the diff defaults and validation: `--base` resolves through
+`diff.ResolveBaseline` (missing base → exit 2), `--format` is `markdown`
+(default) or `json`. There is no output-file, `--apply`, or
+`--no-gate-integrity` flag; the gate check always runs.
+
+**Exit semantics (source gate vs pack):**
+
+| Situation | Exit code |
+|---|---|
+| Pack produced (regardless of source findings) | `0` — the source verdict is carried as `source_exit_code` (`0`/`1`) and severity counts |
+| Invalid flags/format, missing base, shallow clone, invalid `archcheck.yaml`, tool error, cancellation | `2`, empty output, no pack |
+
+The embedded `report` is the typed diff report with `complete` never forced
+to `true` — a diff report is never comparable to an audit snapshot.
+
+**Scope:** changed files follow the active module selection (`--multi-module
+off` drops inactive nested modules) plus module-less repo files, so gate-only
+and non-Go changes (e.g. `.golangci.yml`) stay in the manifest. Status values
+are `added`, `modified`, `deleted`, `renamed`, `copied`, `untracked`; `old_path`
+is set for renames/copies and a `binary` flag marks binary files.
+
+**Architecture contracts:** one record per active module — `not_configured`
+when no `archcheck.yaml` exists (still a complete pack), or the projected
+contract (`config_path`, `architecture_summary`, `protected_packages`,
+boundaries with `from`/`deny_imports`/`allow_imports`/`ignore_tests`/`reason`)
+with the effective boundary severity: `--rule-severity` and severity-config
+overrides win over the configured boundary severity; a configured `"off"`
+stays `off`. An invalid/unreadable discovered config fails closed (exit 2).
+
+**Checklist triggers (MVP, each at most once, sorted unique evidence):**
+`gate-changes` (any gate finding), `suppressions` (positive per-kind
+suppression delta or a `BARE-NOLINT`/`DTO-MARKER`/`TEST-SKIP`/
+`SUPPRESSION-ADDED` gate finding), `api-impact` (positive exported-symbol
+delta or a `high-impact-radius`/`exported-api-growth` signal), `boundary-flow`
+(changed `.go` file plus a contract declaring boundaries). No trigger → no
+entry; no directory-name guesses.
+
+**Unavailable sections:** a failed (advisory) design-metrics collection keeps
+`complete: false` and emits `design_metrics_delta: unavailable` with the
+reason plus `impact_radius: not_available` — never zero values. When metrics
+succeed but a touched package has no measured impact radius (optional `#17`),
+an `impact_radius: not_available` entry is emitted while the pack stays
+`complete: true`; the radius is never inferred from fan-in.
+
+**Trust boundary:** trusted content is kit-produced section names, field
+names, checklist IDs, and fixed questions. Every repository-supplied string
+(file paths, finding messages, gate text, config summaries/reasons,
+dependency fields, notes, and the baseline revision) is escaped in the
+Markdown rendering — control characters and newlines collapse so nothing can
+start a line, `<`, `>`, backslash, `` ` ``, and `|` are neutralized (so no
+raw blockquotes/HTML, no fence spoofing, and no `\|` table-delimiter
+splitting), and `STATUS:`-style labels are defanged — so untrusted data can
+never spoof a heading, code fence, HTML, or a status/exit-code line. The JSON
+pack keeps normal encoding. Pack-generated fields (manifest, contracts,
+checklist, unavailable entries) are byte-stable for equal source evidence
+(sorted slices; no timestamps or temp paths); the embedded source
+`report.context` intentionally preserves the invocation environment as the
+gate reported it, which may include absolute `dir`/`git_root`/`go_work`
+paths.
+
 ## Rule Lifecycle Audit: Retained, Modified, and Rejected
 
 Comparison against the Experiment 2 prototype configuration (kept for honest

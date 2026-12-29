@@ -236,6 +236,7 @@ exposes:
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
 | `archcheck` | run the built-in `go/analysis` architecture analyzers directly (`-config`, `-min-severity`, `-json`, `-version`, `./...`) |
 | `diff` | incremental changed-line check + integrated gate-integrity check against `--base`; fails closed if base is missing |
+| `review-pack` | one-collection reviewer evidence bundle (`--base` required for a meaningful pack, `--format markdown\|json`): typed diff report, changed-file manifest, architecture contracts, review checklist; pack exits 0 with `source_exit_code` as evidence, exit 2 on fatal setup |
 | `gate-integrity` | detect enforcement-file edits and newly added suppressions/markers/exclusions |
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
 | `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
@@ -331,6 +332,33 @@ boundaries change.
 [Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
 are strictly informational and never affect exit codes. Ordinary blocking
 findings still fail the incremental check.
+
+### Review packs for agents
+
+```sh
+gek review-pack --base origin/main                    # Markdown pack to stdout
+gek review-pack --base origin/main --format json      # schema_version 1 JSON pack
+```
+
+`gek review-pack` assembles one deterministic reviewer evidence bundle from a
+single diff collection (lint + archcheck on changed lines, gate integrity, and
+the design-metrics delta — exactly what `gek diff --design-metrics` collects,
+never run twice). The pack embeds the typed diff `report`, the changed-file
+manifest (status, old path, binary flag; scope follows the active modules,
+with a missing `archcheck.yaml` recorded as `not_configured`), the effective
+architecture contracts per module, and a small evidence-triggered review
+checklist (`gate-changes`, `suppressions`, `api-impact`, `boundary-flow`).
+
+Exit semantics: the pack itself exits `0` whenever it is produced — even when
+the source gate found blocking findings — and carries the source result as
+`source_exit_code` (`0`/`1`) plus severity counts so a passing pack is never
+mistaken for a passing gate. Fatal setup problems (invalid flags, unresolved
+base, invalid `archcheck.yaml`, tool errors, cancellation) exit `2` with no
+pack. Optional design metrics that fail keep `complete: false` with explicit
+`unavailable` entries; the absent `#17` impact radius is reported as
+`not_available`, never inferred from fan-in. Untrusted repository strings
+(paths, messages, config text) are escaped in the Markdown pack so they can
+never spoof section headers, fences, or status lines; JSON stays plain data.
 
 ### Report formats and cross-revision comparison
 
