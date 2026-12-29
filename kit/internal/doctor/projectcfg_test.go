@@ -46,6 +46,8 @@ multi_module: off
 severity_config: sev.yaml
 fail_on_advisory: true
 fail_on_gate: true
+clean_packages:
+  - ./internal/clean/
 `
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -70,6 +72,7 @@ fail_on_gate: true
 		"severity_config":  "project",
 		"fail_on_advisory": "project",
 		"fail_on_gate":     "project",
+		"clean_packages":   "project",
 	}
 	for k, want := range wantSources {
 		if got := rep.ProjectConfig.Sources[k]; got != want {
@@ -77,25 +80,27 @@ fail_on_gate: true
 		}
 	}
 	if !rep.ProjectConfig.Values.FailOnAdvisory || !rep.ProjectConfig.Values.FailOnGate ||
-		!strings.HasSuffix(rep.ProjectConfig.Values.SeverityConfig, "sev.yaml") {
+		!strings.HasSuffix(rep.ProjectConfig.Values.SeverityConfig, "sev.yaml") ||
+		len(rep.ProjectConfig.Values.CleanPackages) != 1 || rep.ProjectConfig.Values.CleanPackages[0] != "internal/clean" {
 		t.Fatalf("unexpected project_config values: %+v", rep.ProjectConfig.Values)
 	}
 
 	// Text and markdown display project config path, effective values, and provenance.
 	outText, code, _ := run(t, Options{Dir: dir, Format: "text", Env: env})
-	for _, want := range []string{"gek.yaml", "project", "sev.yaml", "fail_on_advisory: true", "fail_on_gate: true", "tags: none"} {
+	for _, want := range []string{"gek.yaml", "project", "sev.yaml", "fail_on_advisory: true", "fail_on_gate: true", "tags: none", "clean_packages: internal/clean [project]"} {
 		if code != 0 || !strings.Contains(outText, want) {
 			t.Fatalf("text output missing %q (code=%d):\n%s", want, code, outText)
 		}
 	}
 	outMD, code, _ := run(t, Options{Dir: dir, Format: "markdown", Env: env})
-	for _, want := range []string{"gek.yaml", "sev.yaml", "fail_on_advisory: true [project]", "fail_on_gate: true [project]", "tags: none [project]"} {
+	for _, want := range []string{"gek.yaml", "sev.yaml", "fail_on_advisory: true [project]", "fail_on_gate: true [project]", "tags: none [project]", "clean_packages: internal/clean [project]"} {
 		if code != 0 || !strings.Contains(outMD, want) {
 			t.Fatalf("markdown output missing %q (code=%d):\n%s", want, code, outMD)
 		}
 	}
 
-	// JSON values.tags is present as [] (not omitted) for explicit empty tags.
+	// JSON values.tags is present as [] (not omitted) for explicit empty tags,
+	// and values.clean_packages contains normalized patterns.
 	var rawDoc struct {
 		ProjectConfig struct {
 			Values map[string]json.RawMessage `json:"values"`
@@ -106,6 +111,13 @@ fail_on_gate: true
 	}
 	if string(rawDoc.ProjectConfig.Values["tags"]) != "[]" {
 		t.Fatalf("JSON project_config.values.tags = %q, want []", string(rawDoc.ProjectConfig.Values["tags"]))
+	}
+	var gotClean []string
+	if err := json.Unmarshal(rawDoc.ProjectConfig.Values["clean_packages"], &gotClean); err != nil {
+		t.Fatalf("invalid JSON project_config.values.clean_packages %q: %v", string(rawDoc.ProjectConfig.Values["clean_packages"]), err)
+	}
+	if len(gotClean) != 1 || gotClean[0] != "internal/clean" {
+		t.Fatalf("JSON project_config.values.clean_packages = %v, want [internal/clean]", gotClean)
 	}
 
 	// Explicit CLI false overrides project true and shows source "flag" and false value in JSON and text.

@@ -66,8 +66,11 @@ commit; agents and reviewers cannot tell which diff caused a regression.
 
 Once a package is clean under a profile, protect it:
 
-- Add a full-mode (`golangci-lint run ./internal/clean/...`) CI job or rule for
-  that package; failures block.
+- Add a full-mode (`golangci-lint run ./internal/clean/...` or `gek audit` /
+  `gek verify`) CI job or rule for that package; failures block. For a lighter
+  PR-time touched-file ratchet, list cleaned directories under `clean_packages`
+  in `gek.yaml` (remember: unchanged siblings and untouched matching packages
+  stay out of `gek diff`; see [Project defaults for brownfield rollout](#project-defaults-for-brownfield-rollout)).
 - Keep `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, `Makefile.kit`, and CI
   configs under CODEOWNERS and gate-integrity review (`gek diff` runs it
   automatically; standalone: `gek gate-integrity`).
@@ -267,6 +270,12 @@ case.
   linters and `archcheck` still need per-module invocation (`gek` handles this).
 - `archcheck` is built into `gek` (`gek archcheck`), so there is no separate
   analyzer binary to install or copy into service modules.
+- `clean_packages` patterns are resolved relative to the config file's
+  directory. A root `gek.yaml` governing subdirectory modules must prefix its
+  patterns with the module path (`services/payments/internal/core/**`), while
+  a `gek.yaml` inside the module uses plain paths (`internal/core/**`).
+  Matching never widens `--dir`: modules outside the selected scope stay
+  unchecked even when a pattern names them.
 
 ### Project defaults for brownfield rollout
 
@@ -283,9 +292,16 @@ resolved value and its source; `gek audit` folds the file's SHA-256 into its
 comparability digests, and gate-integrity protects the file from silent
 edits. See the
 [Rule Catalog](rule-catalog.md#project-defaults-gekyaml--gekyaml)
-for the full schema and precedence. The reserved `clean_packages` key is not
-accepted here — baseline ratcheting is tracked in
-[issue #27](https://github.com/trems/go-engineering-kit/issues/27).
+for the full schema and precedence.
+
+`clean_packages` is the Step 5 ratchet in file form: list the directories you
+have already cleaned and `gek diff` checks every touched file under them
+whole-file, so pre-existing debt in the same package cannot quietly survive a
+partial edit. It never widens scope: unchanged siblings, untouched matching
+packages, and files outside `--dir` stay out of the diff run. Removing or
+narrowing the list weakens the ratchet — treat such edits as policy changes
+requiring review (semantic weakening detection is tracked in
+[issue #32](https://github.com/trems/go-engineering-kit/issues/32)).
 
 ## 6. Walkthrough: brownfield legacy
 

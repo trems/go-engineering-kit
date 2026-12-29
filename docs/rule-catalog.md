@@ -272,10 +272,7 @@ errors exit `2`.
 Commands that run tools (`diff`, `check`, `verify`, `audit`,
 `check-architecture`, `test`, `test-race`, `doctor`) read optional project
 defaults from `gek.yaml` or `.gek.yaml`. Schema (strict, single YAML document,
-`version: 1` required, unknown keys rejected — the reserved `clean_packages`
-key is deliberately not accepted here; see
-[issue #27](https://github.com/trems/go-engineering-kit/issues/27) for the
-planned ratchet):
+`version: 1` required, unknown keys rejected):
 
 | Key | Type / enum | Default | Applies to |
 |---|---|---|---|
@@ -285,6 +282,29 @@ planned ratchet):
 | `severity_config` | path, relative to the config file's directory | none | `diff`, `verify`, `audit`, `check-architecture` (`doctor`: report-only) |
 | `fail_on_advisory` | bool | `false` | `diff`, `verify`, `audit`, `check-architecture` (`doctor`: report-only) |
 | `fail_on_gate` | bool | `false` | `diff` (exit code); `audit` (digest only, never the exit code); `doctor` (report-only) |
+| `clean_packages` | list of path glob patterns (or `[]`) | none | `diff` (touched-file ratchet); `audit` (digest only); `doctor` (report-only) |
+
+`clean_packages` pattern rules: relative to the config file's directory, `/`-separated (never
+`\`), no absolute or drive-qualified paths, no `.`/`..`/empty segments, at
+most one leading `./` and one trailing `/` (stripped), standalone `**`
+segments allowed (embedded `**` like `a**b` rejected), and `*`/`?`/`[...]`
+per segment (validated as `path.Match` globs). A literal pattern matches
+itself and segment-aligned descendants; `**` matches zero or more whole
+segments.
+
+Ratchet semantics and limits: on `gek diff`, a finding in a file under a
+matching pattern is reported regardless of which line changed (whole-file for
+that file), while unchanged lines in existing unmatched files stay hunk-scoped
+(new/untracked files and cross-directory renames remain whole-file). This is a touched-file
+ratchet, NOT full-package enforcement: unchanged sibling files and untouched
+matching packages are outside the diff run entirely — use `gek audit` or
+`gek verify` for full-repo enforcement. Patterns are relative to the config
+file's directory: a root `gek.yaml` in a monorepo needs module prefixes
+(`services/payments/internal/core/**`), a module-local `gek.yaml` does not
+(`internal/core/**`); matching never widens `--dir`. Removing or narrowing
+the list weakens the ratchet and needs policy review (semantic weakening
+detection is tracked in
+[issue #32](https://github.com/trems/go-engineering-kit/issues/32)).
 
 Discovery walks ancestors from `--dir` inclusive up to the Git worktree root
 (outside Git: up to the nearest ancestor containing `go.mod`, inclusive; with
@@ -307,10 +327,11 @@ inherited `GOFLAGS` so every tool agrees on one tag set.
 
 Comparability: `gek audit` records the project config's raw-file SHA-256 in
 `config_digests["project:gek"]` (never an absolute path) and folds its
-presence, raw digest, and resolved `fail_on_gate` into `policy_digest`; a
-comment-only edit therefore makes two audit reports non-comparable for `gek
-compare`. Gate-integrity protects both file names as `GATE-CONFIG` and flags
-them when hidden by `.gitignore`.
+presence, raw digest, resolved `fail_on_gate`, and the resolved
+`clean_packages` list into `policy_digest`; a comment-only edit or a changed
+`clean_packages` list therefore makes two audit reports non-comparable for
+`gek compare`. Gate-integrity protects both file names as `GATE-CONFIG` and
+flags them when hidden by `.gitignore`.
 
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 

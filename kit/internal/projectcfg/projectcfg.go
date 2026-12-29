@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/trems/go-engineering-kit/internal/pathmatch"
 	"github.com/trems/go-engineering-kit/kit/internal/diff"
 	"gopkg.in/yaml.v3"
 )
@@ -30,6 +31,7 @@ type Config struct {
 	SeverityConfig *string   `yaml:"severity_config"`
 	FailOnAdvisory *bool     `yaml:"fail_on_advisory"`
 	FailOnGate     *bool     `yaml:"fail_on_gate"`
+	CleanPackages  *[]string `yaml:"clean_packages"`
 }
 
 // Presence records which CLI flags were explicitly set (flag.Set semantics).
@@ -81,6 +83,10 @@ type Result struct {
 	AdvisorySource string
 	FailOnGate     bool
 	GateSource     string
+	CleanPackages  []string
+	// CleanPackagesSource is "project" when the key is present (including
+	// an empty list) and "default" when omitted.
+	CleanPackagesSource string
 }
 
 // Apply selects which resolved fields a command copies into its options.
@@ -123,7 +129,7 @@ func ApplyDoctor() Apply {
 
 func knownKey(k string) bool {
 	switch k {
-	case "version", "profile", "tags", "multi_module", "severity_config", "fail_on_advisory", "fail_on_gate":
+	case "version", "profile", "tags", "multi_module", "severity_config", "fail_on_advisory", "fail_on_gate", "clean_packages":
 		return true
 	}
 	return false
@@ -221,7 +227,112 @@ func validateConfig(cfg *Config, root yaml.Node, name string) error {
 			return fmt.Errorf("%s: %s must be true or false", name, item.tag)
 		}
 	}
-	return validateTags(root, name)
+	if err := validateTags(root, name); err != nil {
+		return err
+	}
+	return validateCleanPackages(root, name)
+}
+
+// ValidateCleanPackagePattern validates and normalizes one clean_packages
+// pattern: repo-relative, slash-separated, "." / ".." / empty segments
+// rejected, backslashes and absolute/drive paths rejected, standalone "**"
+// segments allowed. Returns the normalized pattern (at most one leading "./"
+// and one trailing "/" stripped).
+func ValidateCleanPackagePattern(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("clean_packages pattern must not be empty")
+	}
+	if strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("clean_packages pattern must not contain NUL bytes")
+	}
+	if strings.ContainsRune(raw, '\\') {
+		return "", fmt.Errorf("clean_packages pattern %q must use / separators, not \\", raw)
+	}
+	if strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("clean_packages pattern %q must be relative to the config directory", raw)
+	}
+	if len(raw) >= 2 && isASCIIAlpha(raw[0]) && raw[1] == ':' {
+		return "", fmt.Errorf("clean_packages pattern %q must not be drive-qualified", raw)
+	}
+	norm := strings.TrimSuffix(strings.TrimPrefix(raw, "./"), "/")
+	if strings.TrimSpace(norm) == "" {
+		return "", fmt.Errorf("clean_packages pattern %q normalizes to an empty path", raw)
+	}
+	if len(norm) >= 2 && isASCIIAlpha(norm[0]) && norm[1] == ':' {
+		return "", fmt.Errorf("clean_packages pattern %q must not be drive-qualified", raw)
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		switch {
+		case seg == "":
+			return "", fmt.Errorf("clean_packages pattern %q has an empty path segment", raw)
+		case seg == ".":
+			return "", fmt.Errorf("clean_packages pattern %q must not contain \".\" segments", raw)
+		case seg == "..":
+			return "", fmt.Errorf("clean_packages pattern %q must not contain \"..\" segments", raw)
+		case seg == "**":
+			continue
+		case strings.Contains(seg, "**"):
+			return "", fmt.Errorf("clean_packages pattern %q: \"**\" is only valid as a whole path segment", raw)
+		}
+		if err := pathmatch.ValidateSegment(seg); err != nil {
+			return "", fmt.Errorf("clean_packages pattern %q: %w", raw, err)
+		}
+	}
+	return norm, nil
+}
+
+func isASCIIAlpha(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// validateCleanPackages enforces clean_packages as a list of valid patterns.
+func validateCleanPackages(root yaml.Node, name string) error {
+	node := nodeOf(root, "clean_packages")
+	if node == nil {
+		return nil
+	}
+	if node.Tag != "!!seq" {
+		return fmt.Errorf("%s: clean_packages must be a list of strings", name)
+	}
+	for _, el := range node.Content {
+		if el.Tag != "!!str" {
+			return fmt.Errorf("%s: clean_packages must be a list of strings", name)
+		}
+		if _, err := ValidateCleanPackagePattern(el.Value); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// MatchCleanPackage reports whether repoFile (git-root-relative slash path)
+// falls under any clean_packages pattern. Patterns are relative to the
+// config directory; files outside it never match.
+func MatchCleanPackage(patterns []string, configDir, gitRoot, repoFile string) bool {
+	if len(patterns) == 0 || configDir == "" || repoFile == "" {
+		return false
+	}
+	var absFile string
+	if filepath.IsAbs(repoFile) {
+		absFile = filepath.Clean(repoFile)
+	} else {
+		absFile = filepath.Join(gitRoot, filepath.FromSlash(repoFile))
+	}
+	rel, err := filepath.Rel(configDir, absFile)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	for _, pattern := range patterns {
+		norm, err := ValidateCleanPackagePattern(pattern)
+		if err != nil {
+			continue
+		}
+		if pathmatch.MatchRelative(norm, rel) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateKeys rejects merge keys, duplicate keys, unknown keys and null
@@ -503,23 +614,7 @@ func Resolve(sel Selection, in Input) (Result, error) {
 		res.MultiModule, res.MultiSource = "auto", "default"
 	}
 
-	projectTags := cfg != nil && cfg.Tags != nil
-	switch {
-	case in.Set.Tags:
-		res.Tags = ParseTags(in.Tags)
-		res.TagSource = "flag"
-		res.ClearEnvTags = true
-	case in.Tags != "":
-		res.Tags = ParseTags(in.Tags)
-		res.TagSource = "flag"
-		res.ClearEnvTags = true
-	case projectTags:
-		res.Tags = append([]string{}, *cfg.Tags...)
-		res.TagSource = "project"
-		res.ClearEnvTags = len(res.Tags) == 0
-	default:
-		res.Tags, res.TagSource = envTags(in.Env)
-	}
+	resolveTags(cfg, in, &res)
 
 	switch {
 	case in.Set.SeverityConfig:
@@ -563,7 +658,58 @@ func Resolve(sel Selection, in Input) (Result, error) {
 	default:
 		res.GateSource = "default"
 	}
+
+	if err := applyCleanPackages(cfg, &res); err != nil {
+		return res, err
+	}
 	return res, nil
+}
+
+// applyCleanPackages resolves the clean_packages list: "project" when the key
+// is present (including an empty list), "default" when omitted.
+func applyCleanPackages(cfg *Config, res *Result) error {
+	if cfg == nil || cfg.CleanPackages == nil {
+		res.CleanPackagesSource = "default"
+		return nil
+	}
+	norm, err := normalizeCleanPackages(*cfg.CleanPackages)
+	if err != nil {
+		return err
+	}
+	res.CleanPackages, res.CleanPackagesSource = norm, "project"
+	return nil
+}
+
+// normalizeCleanPackages validates and normalizes every pattern (Parse
+// already validated the document, but Resolve also accepts direct Config
+// values from callers).
+func normalizeCleanPackages(raw []string) ([]string, error) {
+	out := make([]string, len(raw))
+	for i, pattern := range raw {
+		norm, err := ValidateCleanPackagePattern(pattern)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = norm
+	}
+	return out, nil
+}
+
+// resolveTags applies the tags precedence chain: flag > project key > env.
+func resolveTags(cfg *Config, in Input, res *Result) {
+	projectTags := cfg != nil && cfg.Tags != nil
+	switch {
+	case in.Set.Tags, in.Tags != "":
+		res.Tags = ParseTags(in.Tags)
+		res.TagSource = "flag"
+		res.ClearEnvTags = true
+	case projectTags:
+		res.Tags = append([]string{}, *cfg.Tags...)
+		res.TagSource = "project"
+		res.ClearEnvTags = len(res.Tags) == 0
+	default:
+		res.Tags, res.TagSource = envTags(in.Env)
+	}
 }
 
 // envTags resolves build tags from KIT_GO_TAGS then GOFLAGS -tags, matching
