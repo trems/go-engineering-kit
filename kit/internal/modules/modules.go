@@ -204,21 +204,15 @@ func Discover(root string) ([]Module, error) {
 			return filepath.SkipDir
 		}
 		gomod := filepath.Join(path, "go.mod")
-		if fi, statErr := os.Stat(gomod); statErr == nil && !fi.IsDir() {
-			mp, readErr := ReadModulePath(gomod)
-			if readErr != nil {
-				return readErr
-			}
-			rel, relErr := filepath.Rel(absRoot, path)
-			if relErr != nil {
-				return relErr
-			}
-			mods = append(mods, Module{
-				AbsDir:     path,
-				RelDir:     filepath.ToSlash(rel),
-				ModulePath: mp,
-				GoModPath:  gomod,
-			})
+		mod, modErr := moduleAt(absRoot, path, gomod)
+		if errors.Is(modErr, errNoModule) {
+			mod, modErr = nil, nil
+		}
+		if modErr != nil {
+			return modErr
+		}
+		if mod != nil {
+			mods = append(mods, *mod)
 		}
 		return nil
 	})
@@ -235,6 +229,41 @@ func Discover(root string) ([]Module, error) {
 		return mods[i].RelDir < mods[j].RelDir
 	})
 	return mods, nil
+}
+
+// errNoModule marks a directory without a go.mod entry (sentinel, never
+// escapes Discover).
+var errNoModule = errors.New("no go.mod")
+
+// moduleAt reports the module rooted at path, reading gomod only when it is a
+// regular file. Any other go.mod entry fails closed without being opened:
+// symlinks (file, directory or dangling) may point outside the target, and
+// non-regular files (FIFOs, sockets, devices) could block or misbehave on
+// read. An absent go.mod means "no module here".
+func moduleAt(absRoot, path, gomod string) (*Module, error) {
+	lfi, lstatErr := os.Lstat(gomod)
+	if lstatErr != nil {
+		if !errors.Is(lstatErr, os.ErrNotExist) {
+			// EACCES/EIO/ENOTDIR etc: fail closed instead of guessing.
+			return nil, lstatErr
+		}
+		return nil, errNoModule
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to read symlinked go.mod (may point outside the target): %s", gomod)
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to read non-regular go.mod: %s", gomod)
+	}
+	mp, err := ReadModulePath(gomod)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(absRoot, path)
+	if err != nil {
+		return nil, err
+	}
+	return &Module{AbsDir: path, RelDir: filepath.ToSlash(rel), ModulePath: mp, GoModPath: gomod}, nil
 }
 
 // ReadModulePath extracts the module directive from a go.mod file.

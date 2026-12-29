@@ -85,6 +85,35 @@ detector is unavailable.
    version to upgrade; existing customized files stay intact and new versions
    arrive as `*.kit-new` for manual review.
 
+   **Strict + brownfield: `--discover`.** With `--profile strict`, add
+   `--discover` to propose a tailored `archcheck.yaml` per discovered Go
+   module instead of the generic embedded one:
+
+   ```sh
+   gek init --profile strict --discover            # preview (dry-run)
+   gek init --profile strict --discover --apply
+   ```
+
+   Discovery inspects package directory names by complete segments
+   (`domain`/`model`/`core` → domain, `service`/`usecase`/`app` → service,
+   `transport`/`http`/`grpc` → transport, `adapter`/`adapters`/`storage`/
+   `repo`/`infra` → other outer layers, `cmd`/`cli` → entry points), never
+   follows symlinked directories or
+   `go.mod` files outside the target, and attributes packages to their nearest
+   module. Each proposed config keeps the strict defaults, protects the
+   inferred domain roots, and adds named boundaries: the domain boundary
+   denies the service, outer, transport and entry-point roots plus direct I/O
+   imports (`database/sql`, `net/http`, `os/exec`); a service boundary denies
+   transport/entry-point roots and `net/http` (never persistence layers). Every proposal is validated with the shared archcheck
+   validator before preview or apply; a module where no domain is inferred
+   gets `protected_packages: []` with empty boundaries plus a warning that
+   manual configuration is required — nothing is fabricated. The output is a
+   reviewable heuristic, not proof of a dependency direction: review every
+   inferred root (the full content is shown in the text preview and exposed
+   as `discovered_configs` in `--format json`) and keep
+   `crossconv.allow_to_basic: false`; the brownfield escape hatch remains a
+   manual, reviewed config edit.
+
 3. **Add optional starter files with `gek template`.** Print verbatim embedded
    templates or profile configs to stdout (read-only, no kit checkout needed):
 
