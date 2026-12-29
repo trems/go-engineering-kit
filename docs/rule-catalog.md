@@ -204,23 +204,47 @@ finding.
 `gek` provides opt-in, **informational-only** structural telemetry
 and a built-in Review Radar:
 
-- `gek audit --design-metrics`: full-module package metrics, top functions, and
-  Review Radar `signals`.
+- `gek audit --design-metrics`: full-module package metrics, top functions,
+  Review Radar `signals`, plus the M8 audit-only signals:
+  - `layer-cycle` (`design_metrics.layer_cycles`): directed cycles between
+    distinct logical layers (`internal/<layer>`, `pkg/<layer>`, `cmd/<layer>`,
+    or first non-root directory segment) with sample concrete package edges.
+  - `temporal-coupling` (`design_metrics.temporal_coupling`): package pairs
+    frequently modified together in bounded read-only git history (last 200
+    non-merge commits, ignoring bulk commits touching >20 packages; gracefully
+    skipped outside git or in shallow/single-commit repos, never mutating
+    `.git/index`).
+  - `suppression-inventory` (`design_metrics.suppressions`): per-package counts
+    of non-generated `//nolint`, `// archcheck:dto`, and testing
+    `Skip`/`Skipf`/`SkipNow` directives (Review Radar signal fires at >= 3).
+  - `dependencies` (`design_metrics.dependencies`): direct, indirect, and
+    `replace` counts parsed from each active `go.mod` using stdlib only.
 - `gek diff --base <rev> --design-metrics`: read-only PR diff delta
   (`design_metrics_delta`) computed in-memory from merge-base for touched
-  packages only (`added`/`modified`/`deleted` + regression cues and signals).
-  Packages with zero selected files on both sides are skipped, and `go.mod`
-  boundary changes (dissolution and inverse split) track both baseline and
-  working-tree ownership without double-counting.
+  packages only (`added`/`modified`/`deleted` + regression cues and signals),
+  plus the M8 diff cues:
+  - `exported-api-growth`: meaningful exported symbol growth on modified or
+    added packages even when `depth_ratio` does not drop.
+  - `new-suppressions` (`design_metrics_delta.suppression_deltas`): newly added
+    non-generated `//nolint`, `// archcheck:dto`, or testing
+    `Skip`/`Skipf`/`SkipNow` calls in touched packages (including test-only
+    changes).
+  - `dependency-drift` (`design_metrics_delta.dependency_drift`): added,
+    removed, or version-changed direct module requirements in `go.mod` vs
+    merge-base.
+  Packages with zero selected files on both sides are skipped for structural
+  deltas, and `go.mod` boundary changes (dissolution and inverse split) track
+  both baseline and working-tree ownership without double-counting.
 - `gek audit --explain-metrics` (or `gek diff --explain-metrics`, with
   `--format text|json|markdown`): prints every metric definition, formula,
   threshold, legitimate exception, and anti-gaming note straight from the Go
   SSOT (`kit/internal/metrics/spec.go`) and exits `0` without needing a Go
   module or git repo.
 
-`design_metrics` and `design_metrics_delta` are omitted when `--design-metrics`
-is not passed, and they **never** affect `DecideExit` or exit codes. Treat
-them as a human-review radar, not a pass/fail gate.
+`design_metrics` and `design_metrics_delta` (and all M8 sub-blocks) are omitted
+when empty or when `--design-metrics` is not passed, render cleanly across
+`text`, `json`, `markdown`, and `summary`, and **never** affect `DecideExit` or
+exit codes. Treat them as a human-review radar, not a pass/fail gate.
 
 ## Report Formats (`--format`) and Cross-Revision Comparison (`gek compare`)
 

@@ -154,12 +154,44 @@ Shipped as [v0.5.0](https://github.com/trems/go-engineering-kit/releases/tag/v0.
    adopter pilot (a private adopter repository, see the [changelog](CHANGELOG.md));
    M8 and v1.0 stabilization remain future work.
 
+## v0.6.0 — M8, audit-only review signals (tagged 2026-12-29)
+
+Implemented under `--design-metrics` and documented via `--explain-metrics`
+(code-as-SSOT in `kit/internal/metrics/spec.go`). Every M8 signal is
+**strictly informational / audit-only** and never affects `DecideExit` or exit
+codes (`0`/`1`/`2`); keeping or promoting any signal remains subject to
+further pilot evidence.
+
+1. **Logical layer dependency cycles (`layer-cycle`)** — derives logical layers
+   from intra-module package paths (`internal/<layer>`, `pkg/<layer>`,
+   `cmd/<layer>`, or the first non-root directory segment) and reports directed
+   cycles between distinct logical layers along with sample package import
+   edges (`gek audit --design-metrics`).
+2. **Exported API growth (`exported-api-growth`)** — detects meaningful
+   exported symbol surface expansion on modified or newly added packages even
+   when `depth_ratio` does not drop (`gek diff --design-metrics`).
+3. **Temporal coupling (`temporal-coupling`)** — inspects bounded read-only
+   git history (last 200 non-merge commits, ignoring bulk commits touching >20
+   packages; gracefully skipped outside git or in shallow/single-commit repos,
+   never mutating `.git/index`) to surface package pairs frequently changed
+   together (`gek audit --design-metrics`).
+4. **Suppressions inventory & new suppressions (`suppression-inventory`,
+   `new-suppressions`)** — counts non-generated `//nolint`, `// archcheck:dto`,
+   and testing `Skip`/`Skipf`/`SkipNow` directives per package in `audit` and
+   reports newly added suppressions in touched packages in `diff` (including
+   test-only changes).
+5. **Dependency drift (`dependency-drift`)** — stdlib-only `go.mod` parser
+   summarizing direct/indirect/replace counts in `audit` and reporting
+   added/removed/version-changed direct module requirements vs merge-base in
+   `diff`.
+
 ## Later experiments and v1.0
 
-- **M8** — evaluate audit-only signals for dependency cycles between logical
-  layers, exported API growth, packages frequently changed together, new
-  suppressions and dependency drift. Keep only signals that help reviewers
-  make a concrete decision. **Not started** — pending further pilot evidence.
+- **M8** — **implemented in v0.6.0** (audit-only signals for logical layer
+  cycles, exported API growth, temporal coupling, suppressions inventory/delta,
+  and direct dependency drift). All signals remain opt-in and audit-only
+  pending further pilot evidence; keep only signals that help reviewers make a
+  concrete decision.
 - **M9** — repeat the pilot after changes and compare against the original
   sample. A first pilot + repeat-pilot round is complete in a single adopter
   (a private adopter repository: `v0.5.0` upgrade/rollback exercised, 4/4 exit 0,

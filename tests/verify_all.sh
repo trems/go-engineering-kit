@@ -167,6 +167,12 @@ else
 	skip_step "suite: m7 reports" "test_m7_reports.sh missing"
 fi
 
+if [ -f "$TESTS_DIR/test_m8_audit_signals.sh" ]; then
+	step "suite: m8 audit signals" "sh '$TESTS_DIR/test_m8_audit_signals.sh'"
+else
+	skip_step "suite: m8 audit signals" "test_m8_audit_signals.sh missing"
+fi
+
 if [ -f "$TESTS_DIR/test_e2e_consumer.sh" ]; then
 	step "suite: consumer e2e" "sh '$TESTS_DIR/test_e2e_consumer.sh'"
 else

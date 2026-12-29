@@ -625,7 +625,7 @@ func Audit(opts Options) (string, int, error) {
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
 	if opts.DesignMetrics {
-		dm, dmErr := metrics.Collect(p.mods, p.tags)
+		dm, dmErr := metrics.CollectAudit(p.ctx, p.gitRoot, p.mods, p.tags)
 		if dmErr != nil {
 			rep.Notes = append(rep.Notes, "design metrics skipped: "+dmErr.Error())
 		} else {

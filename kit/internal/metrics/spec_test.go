@@ -59,11 +59,21 @@ func TestExplainFormatsAndThresholdSync(t *testing.T) {
 	for _, want := range []string{
 		"depth_ratio", "internal_fan_out", "max_interface_methods",
 		"shallow-api", "wide-interface", "high-fan-out", "long-function",
+		"layer-cycle", "temporal-coupling", "suppression-inventory",
+		"exported-api-growth", "new-suppressions", "dependency-drift",
 		fmt.Sprintf("%d", ShallowAPIMinExported),
 		fmt.Sprintf("%.1f", ShallowAPIMaxDepth),
 		fmt.Sprintf("%d", WideInterfaceMinMethods),
 		fmt.Sprintf("%d", HighFanOutMin),
 		fmt.Sprintf("%d", LongFunctionMinLines),
+		fmt.Sprintf("%d", LayerCycleMaxReported),
+		fmt.Sprintf("%d", ExportedAPIGrowthMinDelta),
+		fmt.Sprintf("%d", ExportedAPIAddedMin),
+		fmt.Sprintf("%d", TemporalCouplingMaxCommits),
+		fmt.Sprintf("%d", TemporalCouplingMaxPkgsPerCommit),
+		fmt.Sprintf("%d", TemporalCouplingMinCoChanges),
+		fmt.Sprintf("%.2f", TemporalCouplingMinRatio),
+		fmt.Sprintf("%d", SuppressionInventoryMinCount),
 	} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("Explain(text) missing %q:\n%s", want, txt)
@@ -74,21 +84,46 @@ func TestExplainFormatsAndThresholdSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Explain(markdown): %v", err)
 	}
-	if !strings.Contains(md, "# ") || !strings.Contains(md, "shallow-api") {
-		t.Errorf("Explain(markdown) incomplete:\n%s", md)
+	for _, want := range []string{"# ", "shallow-api", "layer-cycle", "temporal-coupling", "suppression-inventory", "exported-api-growth", "new-suppressions", "dependency-drift"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Explain(markdown) missing %q:\n%s", want, md)
+		}
 	}
 
 	js, err := Explain("json")
 	if err != nil {
 		t.Fatalf("Explain(json): %v", err)
 	}
-	var decoded map[string]any
+	var decoded struct {
+		Metrics   []MetricSpec   `json:"metrics"`
+		Signals   []SignalSpec   `json:"signals"`
+		DeltaCues []DeltaCueSpec `json:"delta_cues"`
+	}
 	if err := json.Unmarshal([]byte(js), &decoded); err != nil {
 		t.Fatalf("Explain(json) invalid JSON: %v\n%s", err, js)
 	}
-	for _, key := range []string{"metrics", "signals", "delta_cues"} {
-		if _, ok := decoded[key]; !ok {
-			t.Errorf("Explain(json) missing key %q", key)
+	sigIDs := map[string]bool{}
+	for _, s := range decoded.Signals {
+		if sigIDs[s.ID] {
+			t.Errorf("duplicate SignalSpec %q", s.ID)
+		}
+		sigIDs[s.ID] = true
+	}
+	for _, want := range []string{"shallow-api", "wide-interface", "high-fan-out", "long-function", "layer-cycle", "temporal-coupling", "suppression-inventory"} {
+		if !sigIDs[want] {
+			t.Errorf("SignalSpecs missing %q", want)
+		}
+	}
+	cueIDs := map[string]bool{}
+	for _, c := range decoded.DeltaCues {
+		if cueIDs[c.ID] {
+			t.Errorf("duplicate DeltaCueSpec %q", c.ID)
+		}
+		cueIDs[c.ID] = true
+	}
+	for _, want := range []string{"depth-ratio-drop", "fan-out-growth", "interface-widening", "new-long-function", "exported-api-growth", "new-suppressions", "dependency-drift"} {
+		if !cueIDs[want] {
+			t.Errorf("DeltaCueSpecs missing %q", want)
 		}
 	}
 

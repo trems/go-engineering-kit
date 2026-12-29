@@ -140,17 +140,82 @@ type PackageMetricsDelta struct {
 	Regressions []string             `json:"regressions,omitempty"`
 }
 
+// LayerCycle describes a directed dependency cycle between distinct logical
+// layers inside one Go module.
+type LayerCycle struct {
+	Module string   `json:"module"`
+	Layers []string `json:"layers"`
+	Edges  []string `json:"edges"`
+}
+
+// TemporalCouplingPair describes two Go packages frequently modified in the
+// same non-merge commits.
+type TemporalCouplingPair struct {
+	PackageA      string  `json:"package_a"`
+	PackageB      string  `json:"package_b"`
+	CoChanges     int     `json:"co_changes"`
+	CommitsA      int     `json:"commits_a"`
+	CommitsB      int     `json:"commits_b"`
+	CouplingRatio float64 `json:"coupling_ratio"`
+}
+
+// SuppressionCount inventories non-generated Go suppressions in one package.
+type SuppressionCount struct {
+	Module       string `json:"module"`
+	Package      string `json:"package"`
+	Nolint       int    `json:"nolint"`
+	ArchcheckDTO int    `json:"archcheck_dto"`
+	TestSkip     int    `json:"test_skip"`
+	Total        int    `json:"total"`
+}
+
+// SuppressionDelta compares suppression counts before and after a diff for one
+// touched package.
+type SuppressionDelta struct {
+	Module      string `json:"module"`
+	Package     string `json:"package"`
+	Before      int    `json:"before"`
+	After       int    `json:"after"`
+	Delta       int    `json:"delta"`
+	NolintDelta int    `json:"nolint_delta,omitempty"`
+	DTODelta    int    `json:"archcheck_dto_delta,omitempty"`
+	SkipDelta   int    `json:"test_skip_delta,omitempty"`
+}
+
+// ModuleDepsSummary summarizes direct and indirect module requirements in go.mod.
+type ModuleDepsSummary struct {
+	Module   string `json:"module"`
+	Direct   int    `json:"direct"`
+	Indirect int    `json:"indirect"`
+	Replace  int    `json:"replace,omitempty"`
+}
+
+// DependencyChange describes one direct dependency change in go.mod.
+type DependencyChange struct {
+	Module     string `json:"module"`
+	Dependency string `json:"dependency"`
+	Status     string `json:"status"`
+	Before     string `json:"before,omitempty"`
+	After      string `json:"after,omitempty"`
+}
+
 // DesignMetricsDelta is the optional --design-metrics PR diff delta block.
 type DesignMetricsDelta struct {
-	Packages []PackageMetricsDelta `json:"packages"`
-	Signals  []DesignSignal        `json:"signals,omitempty"`
+	Packages          []PackageMetricsDelta `json:"packages"`
+	Signals           []DesignSignal        `json:"signals,omitempty"`
+	SuppressionDeltas []SuppressionDelta    `json:"suppression_deltas,omitempty"`
+	DependencyDrift   []DependencyChange    `json:"dependency_drift,omitempty"`
 }
 
 // DesignMetrics is the optional --design-metrics telemetry block.
 type DesignMetrics struct {
-	Packages     []PackageMetrics `json:"packages"`
-	TopFunctions []FunctionMetric `json:"top_functions"`
-	Signals      []DesignSignal   `json:"signals,omitempty"`
+	Packages         []PackageMetrics       `json:"packages"`
+	TopFunctions     []FunctionMetric       `json:"top_functions"`
+	Signals          []DesignSignal         `json:"signals,omitempty"`
+	LayerCycles      []LayerCycle           `json:"layer_cycles,omitempty"`
+	TemporalCoupling []TemporalCouplingPair `json:"temporal_coupling,omitempty"`
+	Suppressions     []SuppressionCount     `json:"suppressions,omitempty"`
+	Dependencies     []ModuleDepsSummary    `json:"dependencies,omitempty"`
 }
 
 // Report is the JSON output schema shared by all commands.
@@ -458,6 +523,36 @@ func writeDesignMetricsText(b *strings.Builder, dm *DesignMetrics) {
 	for _, fn := range dm.TopFunctions {
 		fmt.Fprintf(b, "  %s:%d %s (%d lines)\n", fn.File, fn.Line, fn.Name, fn.Lines)
 	}
+	if len(dm.LayerCycles) > 0 {
+		fmt.Fprintln(b, "Layer Cycles:")
+		for _, c := range dm.LayerCycles {
+			fmt.Fprintf(b, "  module %s: %s (edges: %s)\n", c.Module, strings.Join(c.Layers, " -> "), strings.Join(c.Edges, "; "))
+		}
+	}
+	if len(dm.TemporalCoupling) > 0 {
+		fmt.Fprintln(b, "Temporal Coupling:")
+		for _, tc := range dm.TemporalCoupling {
+			fmt.Fprintf(b, "  %s <-> %s: co_changes=%d commits_a=%d commits_b=%d ratio=%.2f\n",
+				tc.PackageA, tc.PackageB, tc.CoChanges, tc.CommitsA, tc.CommitsB, tc.CouplingRatio)
+		}
+	}
+	if len(dm.Suppressions) > 0 {
+		fmt.Fprintln(b, "Suppressions:")
+		for _, s := range dm.Suppressions {
+			fmt.Fprintf(b, "  %s (module %s): total=%d nolint=%d archcheck_dto=%d test_skip=%d\n",
+				s.Package, s.Module, s.Total, s.Nolint, s.ArchcheckDTO, s.TestSkip)
+		}
+	}
+	if len(dm.Dependencies) > 0 {
+		fmt.Fprintln(b, "Dependencies:")
+		for _, d := range dm.Dependencies {
+			if d.Replace > 0 {
+				fmt.Fprintf(b, "  module %s: direct=%d indirect=%d replace=%d\n", d.Module, d.Direct, d.Indirect, d.Replace)
+			} else {
+				fmt.Fprintf(b, "  module %s: direct=%d indirect=%d\n", d.Module, d.Direct, d.Indirect)
+			}
+		}
+	}
 }
 
 // writeReviewRadarText renders the Review Radar signals (when present) plus
@@ -490,6 +585,47 @@ func writeDesignMetricsDeltaText(b *strings.Builder, d *DesignMetricsDelta) {
 			fmt.Fprintf(b, "    regression: %s\n", reg)
 		}
 	}
+	if len(d.SuppressionDeltas) > 0 {
+		fmt.Fprintln(b, "Suppression Deltas:")
+		for _, s := range d.SuppressionDeltas {
+			fmt.Fprintf(b, "  %s (module %s): %d -> %d (%+d; %s)\n",
+				s.Package, s.Module, s.Before, s.After, s.Delta, formatSuppressionDeltaDetail(s))
+		}
+	}
+	if len(d.DependencyDrift) > 0 {
+		fmt.Fprintln(b, "Dependency Drift:")
+		for _, dc := range d.DependencyDrift {
+			fmt.Fprintf(b, "  module %s: %s %s (%s)\n", dc.Module, dc.Status, dc.Dependency, formatDependencyChangeVersion(dc))
+		}
+	}
+}
+
+func formatSuppressionDeltaDetail(s SuppressionDelta) string {
+	var parts []string
+	if s.NolintDelta != 0 {
+		parts = append(parts, fmt.Sprintf("nolint=%+d", s.NolintDelta))
+	}
+	if s.DTODelta != 0 {
+		parts = append(parts, fmt.Sprintf("archcheck_dto=%+d", s.DTODelta))
+	}
+	if s.SkipDelta != 0 {
+		parts = append(parts, fmt.Sprintf("test_skip=%+d", s.SkipDelta))
+	}
+	if len(parts) == 0 {
+		return "unchanged"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatDependencyChangeVersion(dc DependencyChange) string {
+	switch dc.Status {
+	case "added":
+		return dc.After
+	case "removed":
+		return dc.Before
+	default:
+		return dc.Before + " -> " + dc.After
+	}
 }
 
 // writeDesignMetricsMarkdown renders the design telemetry tables.
@@ -505,6 +641,34 @@ func writeDesignMetricsMarkdown(b *strings.Builder, dm *DesignMetrics) {
 	b.WriteString("\n**Top Functions**\n\n| Location | Name | Lines |\n|---|---|---:|\n")
 	for _, fn := range dm.TopFunctions {
 		fmt.Fprintf(b, "| `%s:%d` | `%s` | %d |\n", mdEscape(fn.File), fn.Line, mdEscape(fn.Name), fn.Lines)
+	}
+	if len(dm.LayerCycles) > 0 {
+		b.WriteString("\n**Layer Cycles**\n\n| Module | Cycle | Sample Edges |\n|---|---|---|\n")
+		for _, c := range dm.LayerCycles {
+			fmt.Fprintf(b, "| `%s` | `%s` | %s |\n",
+				mdEscape(c.Module), mdEscape(strings.Join(c.Layers, " -> ")), mdEscape(strings.Join(c.Edges, "; ")))
+		}
+	}
+	if len(dm.TemporalCoupling) > 0 {
+		b.WriteString("\n**Temporal Coupling**\n\n| Package A | Package B | Co-Changes | Commits A | Commits B | Ratio |\n|---|---|---:|---:|---:|---:|\n")
+		for _, tc := range dm.TemporalCoupling {
+			fmt.Fprintf(b, "| `%s` | `%s` | %d | %d | %d | %.2f |\n",
+				mdEscape(tc.PackageA), mdEscape(tc.PackageB), tc.CoChanges, tc.CommitsA, tc.CommitsB, tc.CouplingRatio)
+		}
+	}
+	if len(dm.Suppressions) > 0 {
+		b.WriteString("\n**Suppressions**\n\n| Package | Module | Total | nolint | archcheck:dto | t.Skip |\n|---|---|---:|---:|---:|---:|\n")
+		for _, s := range dm.Suppressions {
+			fmt.Fprintf(b, "| `%s` | `%s` | %d | %d | %d | %d |\n",
+				mdEscape(s.Package), mdEscape(s.Module), s.Total, s.Nolint, s.ArchcheckDTO, s.TestSkip)
+		}
+	}
+	if len(dm.Dependencies) > 0 {
+		b.WriteString("\n**Dependencies**\n\n| Module | Direct | Indirect | Replace |\n|---|---:|---:|---:|\n")
+		for _, d := range dm.Dependencies {
+			fmt.Fprintf(b, "| `%s` | %d | %d | %d |\n",
+				mdEscape(d.Module), d.Direct, d.Indirect, d.Replace)
+		}
 	}
 	b.WriteByte('\n')
 }
@@ -547,6 +711,20 @@ func writeDesignMetricsDeltaMarkdown(b *strings.Builder, d *DesignMetricsDelta) 
 		b.WriteString("\n**Regressions**\n\n")
 		for _, reg := range regs {
 			b.WriteString(reg + "\n")
+		}
+	}
+	if len(d.SuppressionDeltas) > 0 {
+		b.WriteString("\n**Suppression Deltas**\n\n| Package | Module | Before | After | Delta | Detail |\n|---|---|---:|---:|---:|---|\n")
+		for _, s := range d.SuppressionDeltas {
+			fmt.Fprintf(b, "| `%s` | `%s` | %d | %d | %+d | %s |\n",
+				mdEscape(s.Package), mdEscape(s.Module), s.Before, s.After, s.Delta, mdEscape(formatSuppressionDeltaDetail(s)))
+		}
+	}
+	if len(d.DependencyDrift) > 0 {
+		b.WriteString("\n**Dependency Drift**\n\n| Module | Status | Dependency | Before | After |\n|---|---|---|---|---|\n")
+		for _, dc := range d.DependencyDrift {
+			fmt.Fprintf(b, "| `%s` | %s | `%s` | `%s` | `%s` |\n",
+				mdEscape(dc.Module), mdEscape(dc.Status), mdEscape(dc.Dependency), mdEscape(dc.Before), mdEscape(dc.After))
 		}
 	}
 	b.WriteByte('\n')

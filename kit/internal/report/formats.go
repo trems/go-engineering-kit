@@ -622,6 +622,81 @@ func RenderSummary(r *Report) string {
 		}
 		b.WriteByte('\n')
 	}
+	if r.DesignMetrics != nil {
+		writeSummaryDesignMetrics(&b, r.DesignMetrics)
+	}
+	if r.DesignMetricsDelta != nil {
+		writeSummaryDesignMetricsDelta(&b, r.DesignMetricsDelta)
+	}
 	b.WriteString("comparison: unavailable (pass two comparable full reports to 'gek compare' for new/fixed/existing)\n")
 	return b.String()
+}
+
+func writeSummarySignals(b *strings.Builder, signals []DesignSignal) {
+	const maxSignals = 10
+	for i, s := range signals {
+		if i == maxSignals {
+			fmt.Fprintf(b, "- ... and %d more signals\n", len(signals)-maxSignals)
+			break
+		}
+		fmt.Fprintf(b, "- `%s` (%s): %s\n", mdEscape(s.ID), mdEscape(s.Package), mdEscape(s.Message))
+	}
+}
+
+func writeSummaryDesignMetrics(b *strings.Builder, dm *DesignMetrics) {
+	if len(dm.Signals) == 0 && len(dm.LayerCycles) == 0 && len(dm.TemporalCoupling) == 0 &&
+		len(dm.Suppressions) == 0 && len(dm.Dependencies) == 0 {
+		return
+	}
+	b.WriteString("## Design telemetry (audit-only)\n\n")
+	var parts []string
+	if len(dm.LayerCycles) > 0 {
+		parts = append(parts, fmt.Sprintf("%d layer cycle(s)", len(dm.LayerCycles)))
+	}
+	if len(dm.TemporalCoupling) > 0 {
+		parts = append(parts, fmt.Sprintf("%d coupled pair(s)", len(dm.TemporalCoupling)))
+	}
+	if len(dm.Suppressions) > 0 {
+		total := 0
+		for _, s := range dm.Suppressions {
+			total += s.Total
+		}
+		parts = append(parts, fmt.Sprintf("%d suppression(s) across %d package(s)", total, len(dm.Suppressions)))
+	}
+	if len(dm.Dependencies) > 0 {
+		direct, indirect := 0, 0
+		for _, d := range dm.Dependencies {
+			direct += d.Direct
+			indirect += d.Indirect
+		}
+		parts = append(parts, fmt.Sprintf("%d direct / %d indirect dep(s)", direct, indirect))
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "**Signals summary:** %s\n\n", strings.Join(parts, ", "))
+	}
+	if len(dm.Signals) > 0 {
+		writeSummarySignals(b, dm.Signals)
+		b.WriteByte('\n')
+	}
+}
+
+func writeSummaryDesignMetricsDelta(b *strings.Builder, d *DesignMetricsDelta) {
+	if len(d.Signals) == 0 && len(d.SuppressionDeltas) == 0 && len(d.DependencyDrift) == 0 {
+		return
+	}
+	b.WriteString("## Design telemetry delta (audit-only)\n\n")
+	var parts []string
+	if len(d.SuppressionDeltas) > 0 {
+		parts = append(parts, fmt.Sprintf("%d package(s) with suppression changes", len(d.SuppressionDeltas)))
+	}
+	if len(d.DependencyDrift) > 0 {
+		parts = append(parts, fmt.Sprintf("%d direct dependency change(s)", len(d.DependencyDrift)))
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "**Delta summary:** %s\n\n", strings.Join(parts, ", "))
+	}
+	if len(d.Signals) > 0 {
+		writeSummarySignals(b, d.Signals)
+		b.WriteByte('\n')
+	}
 }

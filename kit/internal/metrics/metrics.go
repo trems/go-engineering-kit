@@ -4,6 +4,7 @@
 package metrics
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -62,32 +63,84 @@ func (a *pkgAccum) fold(fc *fileCounters) {
 	a.fns = append(a.fns, fc.fns...)
 }
 
-// Collect walks every selected module and computes design metrics. On
-// success it never returns a nil DesignMetrics: empty runs yield empty
-// (non-nil) slices; on error it returns (nil, err).
+// Collect walks every selected module and computes design metrics without
+// git-history signals. On success it never returns a nil DesignMetrics: empty
+// runs yield empty (non-nil) slices; on error it returns (nil, err).
 func Collect(mods []modules.Module, tags []string) (*report.DesignMetrics, error) {
+	return CollectAudit(context.Background(), "", mods, tags)
+}
+
+// CollectAudit walks every selected module and computes structural design
+// metrics plus M8 audit-only signals (logical layer cycles, suppression
+// inventory, go.mod dependency summary, and bounded read-only git temporal
+// coupling when gitRoot is non-empty).
+func CollectAudit(ctx context.Context, gitRoot string, mods []modules.Module, tags []string) (*report.DesignMetrics, error) {
 	dm := &report.DesignMetrics{
 		Packages:     []report.PackageMetrics{},
 		TopFunctions: []report.FunctionMetric{},
 	}
 	var top []report.FunctionMetric
+	var cycles []report.LayerCycle
+	var suppressions []report.SuppressionCount
 	for _, m := range mods {
-		pkgs, fns, err := collectModule(m, tags)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pkgs, fns, modCycles, err := collectModule(m, tags)
+		if err != nil {
+			return nil, err
+		}
+		modSupps, err := collectModuleSuppressions(m, tags)
 		if err != nil {
 			return nil, err
 		}
 		dm.Packages = append(dm.Packages, pkgs...)
 		top = append(top, fns...)
+		cycles = append(cycles, modCycles...)
+		suppressions = append(suppressions, modSupps...)
 	}
 	sortPackages(dm.Packages)
-	dm.Signals = evaluateSignals(dm.Packages, top)
+	sortLayerCycles(cycles)
+	if len(cycles) > 0 {
+		dm.LayerCycles = cycles
+	}
+	if len(suppressions) > 0 {
+		dm.Suppressions = suppressions
+	}
+	deps, err := collectModuleDeps(mods)
+	if err != nil {
+		return nil, err
+	}
+	if len(deps) > 0 {
+		dm.Dependencies = deps
+	}
+	activePkgs := make(map[string]bool, len(dm.Packages))
+	for _, p := range dm.Packages {
+		activePkgs[qualifyPkg(p.Module, p.Package)] = true
+	}
+	tcPairs, tcSignals, err := collectTemporalCoupling(ctx, gitRoot, mods, activePkgs)
+	if err != nil {
+		return nil, err
+	}
+	if len(tcPairs) > 0 {
+		dm.TemporalCoupling = tcPairs
+	}
+	signals := evaluateSignals(dm.Packages, top)
+	signals = append(signals, layerCycleSignals(dm.LayerCycles)...)
+	signals = append(signals, tcSignals...)
+	signals = append(signals, suppressionInventorySignals(dm.Suppressions)...)
+	if len(signals) > 0 {
+		sortSignals(signals)
+		dm.Signals = signals
+	}
 	dm.TopFunctions = topFunctions(top)
 	return dm, nil
 }
 
 // collectModule walks one module directory and returns its package metrics
-// (fan-in/out resolved) and its candidate top functions.
-func collectModule(m modules.Module, tags []string) ([]report.PackageMetrics, []report.FunctionMetric, error) {
+// (fan-in/out resolved), candidate top functions, and detected logical layer
+// cycles.
+func collectModule(m modules.Module, tags []string) ([]report.PackageMetrics, []report.FunctionMetric, []report.LayerCycle, error) {
 	bctx := build.Default
 	bctx.BuildTags = tags
 	bctx.Dir = m.AbsDir
@@ -116,10 +169,11 @@ func collectModule(m modules.Module, tags []string) ([]report.PackageMetrics, []
 		return collectDir(&bctx, m, fset, path, filepath.ToSlash(rel), acc)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	pkgs, fns := finalize(m, acc)
-	return pkgs, fns, nil
+	cycles := detectLayerCycles(m, acc)
+	return pkgs, fns, cycles, nil
 }
 
 // collectDir parses every selectable .go file in one package directory and

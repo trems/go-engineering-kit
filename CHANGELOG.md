@@ -8,6 +8,53 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Nothing yet.
 
+## [v0.6.0] - 2026-12-29
+
+Milestone M8: opt-in, strictly audit-only review signals integrated into
+`--design-metrics` and documented via `--explain-metrics` (code-as-SSOT in
+`kit/internal/metrics/spec.go`). Zero new external dependencies; M8 signals
+never affect `DecideExit` or exit codes (`0`/`1`/`2`). Tagged at `v0.6.0` and
+`archcheck/v0.6.0` for `go install` (no new prebuilt GitHub Release archives
+attached yet; `v0.5.1` remains the latest release with published checksummed
+tarballs).
+
+### Added
+
+- **Logical layer dependency cycles (`layer-cycle`)** — `gek audit
+  --design-metrics` projects intra-module imports onto logical layers
+  (`internal/<layer>`, `pkg/<layer>`, `cmd/<layer>`, or the first non-root
+  directory segment) and detects directed cycles between distinct layers with
+  sample concrete package edges (`design_metrics.layer_cycles`).
+- **Exported API growth (`exported-api-growth`)** — `gek diff --design-metrics`
+  flags meaningful exported symbol growth on modified or newly added packages
+  even when `depth_ratio` stays flat or increases.
+- **Temporal coupling (`temporal-coupling`)** — `gek audit --design-metrics`
+  inspects bounded read-only git history (last 200 non-merge commits, ignoring
+  bulk commits touching >20 packages; gracefully skipped outside git or in
+  shallow/single-commit repos, never mutating `.git/index`) to identify
+  co-changing package pairs (`design_metrics.temporal_coupling`).
+- **Suppressions inventory & new suppressions (`suppression-inventory`,
+  `new-suppressions`)** — AST-based counting of non-generated `//nolint`,
+  `// archcheck:dto`, and testing `Skip`/`Skipf`/`SkipNow` calls per package
+  in `audit` (`design_metrics.suppressions`) and per touched package delta in
+  `diff` (`design_metrics_delta.suppression_deltas`, including test-only PRs).
+- **Dependency drift (`dependency-drift`)** — stdlib-only `go.mod` parser
+  summarizing direct, indirect, and replace counts per active module in `audit`
+  (`design_metrics.dependencies`) and reporting added/removed/version-changed
+  direct module dependencies vs merge-base in `diff`
+  (`design_metrics_delta.dependency_drift`).
+- **Renderers & verification** — `text`, `json`, `markdown`, and `summary`
+  render the new optional blocks cleanly (strictly omitted when empty or when
+  `--design-metrics` is unset), keeping `gek compare` compatibility intact;
+  added unit tests (`kit/internal/metrics/m8_signals_test.go`,
+  `kit/internal/report/m8_render_test.go`) and E2E suite
+  `tests/test_m8_audit_signals.sh` wired into `tests/verify_all.sh`.
+
+### Fixed
+
+- `gek gate-integrity` reports only existing untracked gitignored gate files
+  (previously committed after `v0.5.1`).
+
 ## [v0.5.1] - 2026-12-27
 
 Released at

@@ -524,7 +524,7 @@ make_verify_sandbox() {
 	for s in test_profiles.sh test_s38_semantic.sh test_gate_integrity.sh \
 		test_makefile_and_ci.sh test_m6_gek.sh test_m0_reliability.sh \
 		test_m1_incremental.sh test_m2_coverage.sh test_m3_policy_and_adoption.sh \
-		test_m4_design_quality.sh test_m5_telemetry.sh test_m7_reports.sh test_e2e_consumer.sh test_brownfield.sh \
+		test_m4_design_quality.sh test_m5_telemetry.sh test_m7_reports.sh test_m8_audit_signals.sh test_e2e_consumer.sh test_brownfield.sh \
 		test_negative_safety.sh; do
 		printf '#!/bin/sh\nexit 0\n' >"$_root/tests/$s"
 		chmod +x "$_root/tests/$s"
