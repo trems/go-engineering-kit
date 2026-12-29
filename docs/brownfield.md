@@ -399,9 +399,13 @@ Known limitations — keep them in mind when presenting replay numbers:
   binary/version.
 - Real pilot evidence now exists for v0.5.0: an internal adopter
   pilot and repeat-pilot (0 false blocks, upgrade/rollback exercised, see
-  the [changelog](../CHANGELOG.md); details private). Do not present replay counts as pilot
-  results, and note that M8 experiments and v1.0 contract stabilization are
-  still future work requiring further evidence.
+  the [changelog](../CHANGELOG.md); details private). Do not present replay
+  counts as pilot results, or one private pilot as a universal rate. M8
+  audit-only signals require pilot evidence before promotion, wider M9
+  adoption is tracked in
+  [#28](https://github.com/trems/go-engineering-kit/issues/28), and v1.0
+  contract stabilization is tracked in
+  [#33](https://github.com/trems/go-engineering-kit/issues/33).
 
 ## 8. Rollout Checklist
 

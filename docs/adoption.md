@@ -4,7 +4,7 @@ Two paths: start a new Go repo with the kit from commit one, or retrofit an
 existing repo incrementally ([Brownfield](brownfield.md)). This page covers the
 greenfield workflow using the unified `gek` CLI (implemented in v0.3.0 / M6,
 shipped in v0.5.0; see
-[roadmap](../ROADMAP.md)), mixed-tree adoption, and how to distribute and
+[changelog](../CHANGELOG.md)), mixed-tree adoption, and how to distribute and
 version kit files.
 
 ## Greenfield Adoption Workflow

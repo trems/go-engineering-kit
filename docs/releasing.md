@@ -13,7 +13,8 @@ packager, and no nested `archcheck/vX.Y.Z` tags are required.
 
 Nothing in this repository publishes automatically. Tags and GitHub Releases
 remain manual maintainer actions. See [Adoption and Distribution](adoption.md)
-for the adopter workflow and [ROADMAP](../ROADMAP.md) for milestone status.
+for the adopter workflow and [ROADMAP](../ROADMAP.md) for direction and
+backlog links.
 
 ## Maintainer CI vs consumer CI
 
