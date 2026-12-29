@@ -31,6 +31,7 @@ All checks are exposed through one CLI, `gek`, and wrapped thinly by `make`
 | `gek check` | `gofmt` + `go vet` + configured `golangci-lint` profile + unit tests | yes |
 | `gek check-architecture` | configured `archcheck` rules + dependency/architecture tests | yes |
 | `gek diff --base <rev>` | Brownfield incremental check on changed/new code + integrated gate-integrity check ([Brownfield](brownfield.md)); fails closed if base missing | yes |
+| `gek review-pack --base <rev>` | One-collection reviewer bundle: source diff report, changed-file manifest, architecture contracts, review checklist; always exits 0 with `source_exit_code` carried as evidence (exit 2 on fatal setup) | no |
 | `gek audit` | Read-only full-codebase scan with summary counts; `--report-only` prints without failing | report-only optional |
 | `gek test` | `go test ./...` across active modules | yes |
 | `gek test-race` | `go test -race ./...` across active modules (`-race` may require `CGO_ENABLED=1` and a C compiler depending on platform and packages; fails closed exit `2` when unavailable) | yes |
@@ -148,6 +149,34 @@ gek template --list
 gek template skills/gek-review/SKILL.md
 gek template skills/gek-design/SKILL.md
 ```
+
+## Optional: `gek review-pack` for Reviewer Context
+
+Before handing a change to a reviewer agent (or starting [§10](#10-anti-gaming-and-independent-review)),
+generate one evidence bundle instead of re-running the gate:
+
+```sh
+gek review-pack --base <merge-base>                 # Markdown for humans/agents
+gek review-pack --base <merge-base> --format json   # schema_version 1 for tooling
+```
+
+The pack collects the diff gate exactly once (`gek diff --design-metrics`
+scope: changed-line lint, archcheck, gate integrity, design-metrics delta) and
+adds the changed-file manifest, each module's effective architecture contract
+(a missing `archcheck.yaml` is `not_configured`, an invalid one fails closed
+with exit 2), and a small evidence-triggered checklist (`gate-changes`,
+`suppressions`, `api-impact`, `boundary-flow`).
+
+Trust boundary: pack section names, checklist IDs, and questions are trusted
+kit output; every repository-supplied string (paths, finding messages, config
+summaries, gate text) is escaped data in the Markdown rendering and can never
+spoof a heading, code fence, or `STATUS:`/exit-code line. The JSON pack keeps
+normal encoding. Exit semantics: pack produced → exit 0 with the source gate
+verdict carried as `source_exit_code` (0/1) and severity counts; optional
+design metrics that fail yield `complete: false` with explicit `unavailable`
+entries; a missing optional `#17` impact radius is `not_available`, never
+inferred from fan-in; fatal setup errors exit 2 with no pack. Optional
+sections that could not be produced are listed under `## Unavailable Sections`.
 
 ## 10. Anti-Gaming and Independent Review
 

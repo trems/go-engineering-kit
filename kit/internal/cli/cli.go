@@ -39,6 +39,7 @@ Subcommands:
   doctor              diagnose configs (verify + warnings), tools, modules, tags and coverage
   template            print an embedded template or profile config to stdout
   diff                lint/archcheck on changed lines + gate-integrity check
+  review-pack         agent review pack from one diff collection (markdown|json)
   check               gofmt, go vet, golangci-lint, go test across modules
   verify              full gate: check + architecture checks + race tests
   audit               full golangci-lint + archcheck report across modules
@@ -85,6 +86,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runTemplate(args[1:], stdout, stderr)
 	case "diff":
 		code = runDiff(ctx, args[1:], stdout, stderr)
+	case "review-pack":
+		code = runReviewPack(ctx, args[1:], stdout, stderr)
 	case "check":
 		code = runCheck(ctx, args[1:], stdout, stderr)
 	case "verify":
@@ -253,6 +256,36 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return explainMetrics(opts.Format, stdout, stderr)
 	}
 	out, code, err := runner.Diff(opts)
+	return emit(out, code, err, stdout, stderr)
+}
+
+// runReviewPack assembles the agent review pack; the pack itself always
+// exits 0 on success and 2 on fatal setup errors (no findings exit path).
+func runReviewPack(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("review-pack --base <rev> --dir <path> --profile <minimal|standard|strict> --tags <tags> --multi-module <auto|on|off> --format markdown|json", stderr, "review-pack --base <rev> --dir <path> --profile <minimal|standard|strict> --tags <tags> --multi-module <auto|on|off> --format markdown|json")
+	var opts runner.Options
+	opts.Context = ctx
+	var rules stringList
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Base, "base", "", "base git revision")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
+	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
+	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
+	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
+	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
+	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
+	fs.StringVar(&opts.Format, "format", "markdown", "markdown | json")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	runnerPresence(fs, &opts)
+	opts.RuleSeverity = rules
+	out, code, err := runner.ReviewPack(opts)
 	return emit(out, code, err, stdout, stderr)
 }
 
