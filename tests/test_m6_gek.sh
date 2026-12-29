@@ -32,10 +32,6 @@ t "offline warm-cache build: CGO_ENABLED=0 GOPROXY=off go build ./kit/cmd/gek"
 run_capture out rc env -C "$KIT_ROOT" CGO_ENABLED=0 GOPROXY=off go build -o "$TMPBIN/gek" ./kit/cmd/gek
 assert_rc "offline gek build from warm cache" 0 "$rc"
 
-t "offline warm-cache build: CGO_ENABLED=0 GOPROXY=off go build archcheck"
-run_capture out rc env -C "$KIT_ROOT/archcheck" CGO_ENABLED=0 GOPROXY=off go build -o "$TMPBIN/archcheck" ./cmd/archcheck
-assert_rc "offline archcheck build from warm cache" 0 "$rc"
-
 PATH="$TMPBIN:$PATH"
 export PATH
 
@@ -273,7 +269,7 @@ export DECOY CLEAN_M
 t "doctor: unrelated CWD decoys (profiles/, bin/archcheck) are ignored"
 run_capture out rc sh -c 'cd "$DECOY" && exec gek doctor --dir "$CLEAN_M"'
 assert_rc "doctor clean with decoy CWD" 0 "$rc"
-assert_contains "real archcheck resolved (sibling of gek)" "$TMPBIN/archcheck" "$out"
+assert_contains "built-in archcheck resolved" "built-in" "$out"
 assert_not_contains "decoy archcheck ignored" "decoy" "$out"
 
 t "doctor: no kit checkout is consulted (zero-kit standalone)"
@@ -295,7 +291,7 @@ assert_rc "partial go.work is a problem" 1 "$rc"
 assert_contains "go.work problem reported" "missing use entries" "$out"
 rm -f "$CLEAN_M/go.work"
 
-t "doctor: missing archcheck when archcheck.yaml is configured (exit 1)"
+t "doctor: built-in archcheck satisfies archcheck.yaml with no separate archcheck binary on PATH"
 GEKONLY="$WORK/gekonly"
 mkdir -p "$GEKONLY"
 cp "$TMPBIN/gek" "$GEKONLY/gek"
@@ -303,8 +299,8 @@ GODIR=$(dirname "$(command -v go)")
 GLDIR=$(dirname "$(command -v golangci-lint)")
 run_capture out rc env PATH="$GEKONLY:$GODIR:$GLDIR:/usr/bin:/bin" \
 	gek doctor --dir "$ARCH_M"
-assert_rc "configured archcheck missing is a problem" 1 "$rc"
-assert_contains "missing archcheck reported" "archcheck" "$out"
+assert_rc "configured archcheck satisfied by built-in gek archcheck" 0 "$rc"
+assert_contains "built-in archcheck reported" "built-in" "$out"
 
 # --- diff gate-only JSON --------------------------------------------------------
 

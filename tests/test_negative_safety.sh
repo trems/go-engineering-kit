@@ -24,16 +24,6 @@ if [ ! -x "$GEK" ]; then
 	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || { echo "gek build failed" >&2; exit 1; }
 	GEK="$WORK/gek"
 fi
-ARCHCHECK="$KIT_ROOT/bin/archcheck"
-if [ ! -x "$ARCHCHECK" ]; then
-	if [ -f "$KIT_ROOT/archcheck/cmd/archcheck/main.go" ]; then
-		echo "building archcheck..."
-		(cd "$KIT_ROOT/archcheck" && go build -o "$ARCHCHECK" ./cmd/archcheck) || { echo "archcheck build failed" >&2; exit 1; }
-	else
-		echo "archcheck module not found; run 'make build-archcheck' once archcheck/ exists" >&2
-		exit 1
-	fi
-fi
 
 LAYERED="$KIT_ROOT/fixtures/layered-service"
 NONSTD="$KIT_ROOT/fixtures/nonstandard-layout"
@@ -55,7 +45,7 @@ fresh_examples() {
 expect_arch() {
 	t "$1"
 	set +e
-	out=$(cd "$2" && "$ARCHCHECK" -config archcheck.yaml ./... 2>&1)
+	out=$(cd "$2" && "$GEK" archcheck -config archcheck.yaml ./... 2>&1)
 	rc=$?
 	set -e
 	if [ "$rc" = "1" ]; then
@@ -101,7 +91,7 @@ expect_lint() {
 t "positive control: layered-service archcheck clean"
 fresh_layered pristine-layered
 set +e
-out=$(cd "$WORK/pristine-layered" && "$ARCHCHECK" -config archcheck.yaml ./... 2>&1)
+out=$(cd "$WORK/pristine-layered" && "$GEK" archcheck -config archcheck.yaml ./... 2>&1)
 rc=$?
 set -e
 assert_rc "pristine archcheck exit 0" 0 "$rc"

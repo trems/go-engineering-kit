@@ -52,7 +52,7 @@ func TestHelpUnknownAndRetiredSubcommand(t *testing.T) {
 	if code := Run([]string{"--help"}, &out, &errb); code != 0 {
 		t.Fatalf("help code=%d", code)
 	}
-	for _, want := range []string{"diff", "check", "verify", "audit", "check-architecture", "gate-integrity", "modules", "test-race"} {
+	for _, want := range []string{"diff", "check", "verify", "audit", "check-architecture", "archcheck", "gate-integrity", "modules", "test-race"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help missing %q", want)
 		}
@@ -60,7 +60,7 @@ func TestHelpUnknownAndRetiredSubcommand(t *testing.T) {
 	if strings.Contains(out.String(), retiredEngine) || strings.Contains(out.String(), retiredDiff) {
 		t.Errorf("help must not mention retired names:\n%s", out.String())
 	}
-	for _, sub := range []string{"diff", "check", "verify", "audit", "check-architecture", "gate-integrity", "modules", "test", "test-race"} {
+	for _, sub := range []string{"diff", "check", "verify", "audit", "check-architecture", "archcheck", "gate-integrity", "modules", "test", "test-race"} {
 		out.Reset()
 		errb.Reset()
 		if code := Run([]string{sub, "-h"}, &out, &errb); code != 0 {

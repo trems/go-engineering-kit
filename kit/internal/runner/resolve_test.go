@@ -13,11 +13,11 @@ import (
 )
 
 // TestMain doubles as the helper-process entry point for the symlinked
-// executable sibling test.
+// executable built-in archcheck resolution test.
 func TestMain(m *testing.M) {
 	if os.Getenv("GEK_RESOLVE_HELPER") == "1" {
-		path, source, err := FindArchcheckBin("", "")
-		fmt.Printf("%s|%s|%v\n", path, source, err == nil)
+		inv, err := ResolveArchcheck("")
+		fmt.Printf("%s|%s|%s|%v\n", inv.Bin, strings.Join(inv.Prefix, ","), inv.Source, err == nil)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -41,66 +41,58 @@ func writeExecT(t *testing.T, path string) {
 	}
 }
 
-func TestFindArchcheckBinExplicitFlag(t *testing.T) {
+func TestResolveArchcheckExplicitFlag(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "archcheck")
 	writeExecT(t, bin)
-	path, source, err := FindArchcheckBin(bin, "")
-	if err != nil || path != bin || source != "flag" {
-		t.Fatalf("got %q %q %v", path, source, err)
+	inv, err := ResolveArchcheck(bin)
+	if err != nil || inv.Bin != bin || len(inv.Prefix) != 0 || inv.Source != "flag" {
+		t.Fatalf("got %+v err=%v", inv, err)
 	}
 	// A non-executable or missing explicit binary must fail closed.
 	if err := os.Chmod(bin, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := FindArchcheckBin(bin, ""); err == nil {
+	if _, err := ResolveArchcheck(bin); err == nil {
 		t.Fatal("want error for non-executable --archcheck-bin")
 	}
-	if _, _, err := FindArchcheckBin(filepath.Join(dir, "nope"), ""); err == nil {
+	if _, err := ResolveArchcheck(filepath.Join(dir, "nope")); err == nil {
 		t.Fatal("want error for missing --archcheck-bin")
 	}
 }
 
-func TestFindArchcheckBinKitRoot(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin", "archcheck")
-	writeExecT(t, bin)
-	path, source, err := FindArchcheckBin("", dir)
-	if err != nil || path != bin || source != "kit-root" {
-		t.Fatalf("got %q %q %v", path, source, err)
-	}
-	// Explicit flag wins over kit-root.
-	other := filepath.Join(dir, "other")
-	writeExecT(t, other)
-	path, source, err = FindArchcheckBin(other, dir)
-	if err != nil || path != other || source != "flag" {
-		t.Fatalf("flag precedence: got %q %q %v", path, source, err)
-	}
-}
-
-// TestFindArchcheckBinIgnoresCwdDecoy pins the no-implicit-CWD-discovery
-// rule: a decoy bin/archcheck and profiles/ tree in the CWD must never be
-// consulted.
-func TestFindArchcheckBinIgnoresCwdDecoy(t *testing.T) {
+// TestResolveArchcheckDefaultsToBuiltInAndIgnoresDecoys pins the single-binary
+// default and the no-implicit-CWD-discovery rule: decoy bin/archcheck on CWD
+// or PATH is never consulted, and decoy profiles/ in CWD is ignored.
+func TestResolveArchcheckDefaultsToBuiltInAndIgnoresDecoys(t *testing.T) {
 	decoy := t.TempDir()
 	writeExecT(t, filepath.Join(decoy, "bin", "archcheck"))
+	writeExecT(t, filepath.Join(decoy, "archcheck"))
 	writeFileT(t, filepath.Join(decoy, "profiles", "standard", ".golangci.yml"), "decoy: true\n")
 	t.Chdir(decoy)
-	t.Setenv("PATH", "")
+	t.Setenv("PATH", decoy)
 
-	if _, _, err := FindArchcheckBin("", ""); err == nil {
-		t.Fatal("cwd bin/archcheck must not be discovered")
+	inv, err := ResolveArchcheck("")
+	if err != nil {
+		t.Fatalf("ResolveArchcheck default: %v", err)
 	}
+	if inv.Source != "built-in" || strings.Join(inv.Prefix, ",") != "archcheck" {
+		t.Fatalf("want built-in gek archcheck, got %+v", inv)
+	}
+	if strings.HasPrefix(inv.Bin, diff.EvalSymlinks(decoy)) {
+		t.Fatalf("decoy archcheck leaked into resolution: %+v", inv)
+	}
+
 	path, source, err := ResolveEffectiveGolangciConfig(decoy, decoy, "standard", "", "")
 	if err != nil || path != embeddedConfigPath("standard") || source != "embedded" {
 		t.Fatalf("cwd profiles/ must be ignored: got %q %q %v", path, source, err)
 	}
 }
 
-// TestFindArchcheckBinSiblingCanonicalized runs a helper process through a
-// symlinked executable: the sibling lookup must happen next to the
-// canonicalized binary, and a decoy sibling next to the symlink is ignored.
-func TestFindArchcheckBinSiblingCanonicalized(t *testing.T) {
+// TestResolveArchcheckCanonicalizesSymlinkedExecutable runs a helper process
+// through a symlinked executable: built-in resolution canonicalizes the
+// running executable and ignores decoy archcheck binaries in either directory.
+func TestResolveArchcheckCanonicalizesSymlinkedExecutable(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip("cannot locate test binary")
@@ -116,7 +108,7 @@ func TestFindArchcheckBinSiblingCanonicalized(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeExecT(t, filepath.Join(realDir, "archcheck"))
-	writeExecT(t, filepath.Join(linkDir, "archcheck")) // decoy next to the symlink
+	writeExecT(t, filepath.Join(linkDir, "archcheck"))
 	if err := os.Symlink(realExe, filepath.Join(linkDir, "gek")); err != nil {
 		t.Fatal(err)
 	}
@@ -128,46 +120,9 @@ func TestFindArchcheckBinSiblingCanonicalized(t *testing.T) {
 		t.Fatalf("helper: %v\n%s", err, out)
 	}
 	got := strings.TrimSpace(string(out))
-	want := fmt.Sprintf("%s|%s|%v", filepath.Join(diff.EvalSymlinks(realDir), "archcheck"), "sibling", true)
+	want := fmt.Sprintf("%s|archcheck|built-in|true", filepath.Join(diff.EvalSymlinks(realDir), "worker.test"))
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-// TestFindArchcheckBinEnvPATH pins env-scoped PATH resolution: last-wins
-// PATH=, relative/empty entries skipped, and no leakage from the process
-// PATH even when archcheck is installed there.
-func TestFindArchcheckBinEnvPATH(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "archcheck")
-	writeExecT(t, bin)
-
-	// Relative PATH entries (e.g. cwd/bin) are never consulted.
-	decoy := t.TempDir()
-	writeExecT(t, filepath.Join(decoy, "bin", "archcheck"))
-	t.Chdir(decoy)
-	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=bin"}); err == nil {
-		t.Fatal("relative PATH entry must be skipped")
-	}
-
-	// A single absolute entry resolves with source "path".
-	path, source, err := FindArchcheckBinEnv("", "", []string{"PATH=" + dir})
-	if err != nil || path != bin || source != "path" {
-		t.Fatalf("got %q %q %v", path, source, err)
-	}
-
-	// Last PATH= wins in both directions.
-	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=/nonexistent", "PATH=" + dir}); err != nil {
-		t.Fatalf("last-wins lookup failed: %v", err)
-	}
-	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=" + dir, "PATH=/nonexistent"}); err == nil {
-		t.Fatal("stale first PATH entry must not win")
-	}
-
-	// Isolation: a PATH without archcheck must fail even though the process
-	// PATH (this host's) may contain one.
-	if _, _, err := FindArchcheckBinEnv("", "", []string{"PATH=/nonexistent"}); err == nil {
-		t.Fatal("process PATH leaked into the env-scoped lookup")
 	}
 }
 

@@ -8,11 +8,10 @@ The first real pilot in a private adopter repository is complete: initial
 pilot, repeat-pilot, and the `v0.5.0` upgrade/rollback flow all passed, and
 live hosted consumer CI is green with `gek 0.5.0` (details private; issues
 `#1`–`#7` closed). Breaking changes remain welcome when they remove duplicate work or
-make the checks easier to understand. Releases are published at
-`github.com/trems/go-engineering-kit`: **v0.5.1** shipped 2026-12-27 with
-the canonical Go module paths (enabling `go install`; `v0.5.0` remains
-available with the previous module path) and checksummed archives; tags and
-GitHub Releases remain manual maintainer actions
+make the checks easier to understand. Distribution uses the single root Go
+module `github.com/trems/go-engineering-kit` via standard Go tooling
+(`go install` and Go 1.24+ `go get -tool` / `go tool gek`) with `archcheck`
+embedded as `gek archcheck`; tags remain manual maintainer actions
 (see [Releasing and Rollback](docs/releasing.md)). Maintainer CI for
 this repository itself is `.github/workflows/ci.yml` (see
 GitHub Actions runs for actual status), distinct from the consumer example

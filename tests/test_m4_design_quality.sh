@@ -27,11 +27,6 @@ if [ ! -x "$GEK" ]; then
 	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
 	GEK="$WORK/gek"
 fi
-ARCHCHECK="$KIT_ROOT/bin/archcheck"
-if [ ! -x "$ARCHCHECK" ]; then
-	(cd "$KIT_ROOT/archcheck" && go build -o "$WORK/archcheck" ./cmd/archcheck) || exit 1
-	ARCHCHECK="$WORK/archcheck"
-fi
 
 ISOBIN="$WORK/isobin"
 mkdir -p "$ISOBIN"
@@ -252,7 +247,7 @@ make_probe_mod "$MIX"
 cp "$NEG_IB/bloat.go" "$MIX/bloat.go"
 cp "$NEG_NI/deep.go" "$MIX/deep.go"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
-	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
+	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" \
 	--rule-severity interfacebloat=advisory --rule-severity nestif=advisory
 assert_rc "advisory override exits 0 without --fail-on-advisory" 0 "$rc"
 assert_contains "advisory section printed" "ADVISORY" "$out"
@@ -260,7 +255,7 @@ assert_contains "interfacebloat reported" "interfacebloat" "$out"
 assert_contains "nestif reported" "nestif" "$out"
 
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
-	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
+	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" \
 	--rule-severity interfacebloat=advisory --rule-severity nestif=advisory --fail-on-advisory
 assert_rc "advisory override exits 1 with --fail-on-advisory" 1 "$rc"
 
@@ -272,7 +267,7 @@ rules:
   nestif: audit
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit \
-	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" \
+	--dir "$MIX" --profile strict --kit-root "$KIT_ROOT" \
 	--severity-config "$SEV_CFG"
 assert_rc "severity-config with version: 1 exits 0" 0 "$rc"
 assert_contains "severity-config prints ADVISORY" "ADVISORY" "$out"

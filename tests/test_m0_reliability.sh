@@ -179,15 +179,10 @@ run_capture out rc "$GEK" audit --dir "$MOD" --report-only --config "$WORK/badli
 assert_rc "unknown-linter config error is fail-closed in report-only" 2 "$rc"
 
 t "audit --report-only with invalid archcheck.yaml (archcheck exit 1) exits 2"
-ARCHCHECK="$WORK/archcheck-bin"
-if [ ! -x "$ARCHCHECK" ]; then
-	( cd "$KIT_ROOT/archcheck" && go build -o "$ARCHCHECK" ./cmd/archcheck ) \
-		|| { echo "archcheck build failed" >&2; exit 1; }
-fi
 MOD=$(new_mod badarch "$PLAINCFG")
 printf 'bogus-key: true\n' >"$MOD/archcheck.yaml"
 run_capture out rc "$GEK" audit --dir "$MOD" --report-only \
-	--config "$PLAINCFG" --archcheck-bin "$ARCHCHECK"
+	--config "$PLAINCFG"
 assert_rc "invalid archcheck config is fail-closed in report-only" 2 "$rc"
 
 # --- 8. diagnostic limits must not hide new issues -----------------------------

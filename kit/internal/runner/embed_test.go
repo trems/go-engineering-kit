@@ -203,14 +203,14 @@ func TestNoImplicitCWDDiscoveryDecoysIgnored(t *testing.T) {
 	}
 	// 2. Binary resolution: explicit --archcheck-bin wins over everything.
 	p2 := &prepared{opts: Options{ArchcheckBin: marker}}
-	if bin, err := p2.resolveArchcheckBin(); err != nil || bin != marker {
-		t.Fatalf("explicit --archcheck-bin = %q err=%v", bin, err)
+	if inv, err := p2.resolveArchcheckInvocation(); err != nil || inv.Bin != marker || inv.Source != "flag" {
+		t.Fatalf("explicit --archcheck-bin = %+v err=%v", inv, err)
 	}
-	// 3. Without explicit flags the PATH archcheck wins, never cwd/bin/archcheck.
+	// 3. Without explicit flags the built-in gek archcheck wins, never cwd/bin/archcheck or PATH.
 	t.Setenv("PATH", pathBin)
 	p3 := &prepared{}
-	if bin, err := p3.resolveArchcheckBin(); err != nil || bin != marker {
-		t.Fatalf("PATH archcheck = %q err=%v (decoy %q must be ignored)", bin, err, decoyBin)
+	if inv, err := p3.resolveArchcheckInvocation(); err != nil || inv.Source != "built-in" || inv.Bin == decoyBin || inv.Bin == marker {
+		t.Fatalf("built-in archcheck = %+v err=%v (decoys %q / %q must be ignored)", inv, err, decoyBin, marker)
 	}
 	// 4. Full flow from the decoy cwd: embedded profile materialized to a
 	// temp file, not the decoy config.

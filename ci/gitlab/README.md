@@ -1,9 +1,9 @@
 # GitLab CI Setup Notes
 
-`ci/gitlab/.gitlab-ci.yml` is an example pipeline wiring `gek` (and optional
-`archcheck`) into a merge-request-first GitLab workflow. Every visible job has a
-`script:` block with its real work (job-level `extend`ed `before_script` only
-sets up cached tools).
+`ci/gitlab/.gitlab-ci.yml` is an example pipeline wiring `gek` (with built-in
+`gek archcheck`) into a merge-request-first GitLab workflow. Every visible job
+has a `script:` block with its real work (job-level `extend`ed `before_script`
+only sets up cached tools).
 
 > **Test status:** `gek` subcommands and gate-integrity logic are tested
 > locally by the kit's Go and shell test suites. Both CI examples (GitLab
@@ -26,15 +26,12 @@ sets up cached tools).
 and JSON/Markdown reports — no copied shell scripts and no default kit source
 checkout inside the consuming repository root.
 
-The pipeline uses a **preinstalled-binary model**: jobs expect `gek` (and
-optional `archcheck` — note that configured `archcheck.yaml` without an
-`archcheck` binary fails closed with exit `2`) to be preinstalled on the
-runner image or on `PATH`. Bootstrap either by downloading a checksummed
-archive from the
-[`v0.5.0` GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.0)
-and preinstalling `gek` in your runner image, or by setting
-out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` to build from source outside
-the consumer repo root.
+The pipeline installs pinned `gek` and `golangci-lint` via `go install` (or
+uses preinstalled binaries on the runner image). `gek` embeds the `archcheck`
+analyzers (`gek archcheck`), linter profiles, and templates in a single binary,
+so no separate `archcheck` install or kit checkout is needed. Teams on Go 1.24+
+can alternatively pin `gek` via `go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@<version>`
+and invoke `go tool gek` directly.
 
 Validate the pipeline with CI Lint on the target instance. Keep
 `cache:key:files` within your instance's entry limit (e.g. `go.sum` on
@@ -45,7 +42,7 @@ instances with a two-entry limit). See
 
 | Job | Stage | When | What |
 |---|---|---|---|
-| `prepare-tools` | prepare | every pipeline | Verifies preinstalled `golangci-lint` v2.16.0, `gek`, and optional `archcheck` (building from optional out-of-tree `GEK_SRC_DIR` / `ARCHCHECK_SRC_DIR` only if configured) into `bin/` artifacts; verifies `.golangci.yml` |
+| `prepare-tools` | prepare | every pipeline | Installs pinned `golangci-lint` v2.16.0 and `gek` via `go install` (or reuses preinstalled binaries) into `bin/` artifacts; verifies `.golangci.yml` |
 | `mr-incremental` | fast | merge request | Resolves merge-base from `CI_MERGE_REQUEST_DIFF_BASE_SHA` (or target branch), fails closed if missing, runs `gek diff --base "$MERGE_BASE"` (changed code only + gate integrity — never full-repo lint) |
 | `mr-incremental-whole-files` | fast | MR with `KIT_WHOLE_FILES=1` | Same with `--whole-files` (strict "clean modified files" mode) |
 | `mr-test-race` | validate | MR with `KIT_MODE=brownfield` (default) | `gek test-race` — runs race tests (in a CGO-enabled job where platform/packages require it) without blocking on historical lint debt in untouched files |
@@ -58,13 +55,12 @@ instances with a two-entry limit). See
 
 - Default image: `golang:1.27.4-bookworm`, matching the kit's verified Go
   toolchain. Override `GO_IMAGE` to an internal mirror or digest-pinned image.
-- `golangci-lint` is installed with `go install ...@v2.16.0` when not already
-  present at the pinned version. If your runners are offline or use an internal
-  proxy, preinstall/mirror `golangci-lint`, `gek`, and `archcheck` in an
-  internal image (keep versions pinned).
-- **CGO and race tests:** `gek` builds with `go build -o bin/gek ./kit/cmd/gek`
-  (offline with `CGO_ENABLED=0 GOPROXY=off` given a warm module cache after
-  `go mod download` for `yaml.v3`).
+- `golangci-lint` and `gek` are installed with `go install ...@<version>` when
+  not already present on the runner image. If your runners are offline or use an
+  internal proxy, preinstall/mirror `golangci-lint` and `gek` in an internal
+  image or configure `GOPROXY` (keep versions pinned).
+- **CGO and race tests:** `gek` builds cleanly with `CGO_ENABLED=0` (and
+  offline with `GOPROXY=off` given a warm module cache).
   For `gek test-race` and `gek verify`, `-race` may require `CGO_ENABLED=1` and
   a C compiler depending on platform and packages (e.g. on Linux with
   `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4 `darwin/arm64`
@@ -72,8 +68,9 @@ instances with a two-entry limit). See
   exit `2`, never silent green. `gek check`/`gek diff` CGO needs likewise
   depend on whether target packages import C. On platforms/packages requiring
   CGO for `-race`, run `gek test-race` in a separate CGO-enabled job.
-- `gek` resolves `archcheck` via explicit `--archcheck-bin`,
-  `--kit-root/bin/archcheck`, a sibling next to `gek`, or `PATH` (never CWD).
+- `archcheck` is built into `gek` (`gek archcheck`), so `gek` invokes itself by
+  default (`--archcheck-bin` remains available as an explicit override, never
+  CWD).
 - `prepare-tools` uses `needs` artifacts so downstream jobs do not rebuild
   tools. If your runner image already has all tools, you can collapse
   `prepare-tools` and the `bin/` artifact logic.
@@ -166,9 +163,9 @@ idiomatic Go contracts.
 
 ## Adapting to Your Repo
 
-- If you do not use `archcheck`, skip building/installing it and keep the
-  dependency test (`gek template arch_dep_test.go.tmpl > arch_dep_test.go`) in
-  `gek check-architecture`.
+- If you do not configure `archcheck.yaml`, `gek check-architecture` runs any
+  dependency tests (`gek template arch_dep_test.go.tmpl > arch_dep_test.go`)
+  and skips `archcheck`.
 - For a Go module nested inside a non-Go repo, pass `--dir <subdir>` to `gek`
   commands.
 - If your default branch is not `main`, rules compare against

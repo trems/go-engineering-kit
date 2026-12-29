@@ -166,7 +166,7 @@ func (p *prepared) runArchcheck(m modules.Module, config string) (lintRun, error
 	if err := p.ctx.Err(); err != nil {
 		return lintRun{}, err
 	}
-	bin, err := p.resolveArchcheckBin()
+	inv, err := p.resolveArchcheckInvocation()
 	if err != nil {
 		return lintRun{}, err
 	}
@@ -174,8 +174,10 @@ func (p *prepared) runArchcheck(m modules.Module, config string) (lintRun, error
 	// error. It never uses the text-mode 0/1/3 contract. -min-severity=audit
 	// overrides the caller's ARCHCHECK_MIN_SEVERITY so the policy layer (not
 	// the environment) decides what fails.
-	args := []string{"-json", "-config", config, "-min-severity=audit", "./..."}
-	res := p.exec.Run(p.ctx, m.AbsDir, p.goflagsEnv(), bin, args...)
+	args := make([]string, 0, len(inv.Prefix)+5)
+	args = append(args, inv.Prefix...)
+	args = append(args, "-json", "-config", config, "-min-severity=audit", "./...")
+	res := p.exec.Run(p.ctx, m.AbsDir, p.goflagsEnv(), inv.Bin, args...)
 	if res.Err != nil {
 		return lintRun{}, runError("archcheck", res, "")
 	}

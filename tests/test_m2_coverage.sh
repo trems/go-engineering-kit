@@ -15,11 +15,6 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 not found" >&2; exit 1; }
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-ARCHCHECK="$KIT_ROOT/bin/archcheck"
-if [ ! -x "$ARCHCHECK" ]; then
-	(cd "$KIT_ROOT/archcheck" && go build -o "$WORK/archcheck" ./cmd/archcheck) || exit 1
-	ARCHCHECK="$WORK/archcheck"
-fi
 GEK="$KIT_ROOT/bin/gek"
 if [ ! -x "$GEK" ]; then
 	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
@@ -92,7 +87,7 @@ func main() {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$NESTED" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$NESTED" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module on fails on nested errcheck" 1 "$rc"
 assert_contains "verify output mentions cmd/sub or errcheck" "errcheck" "$out"
 
@@ -248,7 +243,7 @@ func TestMain(m *testing.M) {
 func TestDummy(t *testing.T) {}
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" "$GEK" check-architecture \
-	--dir "$TAGR" --tags integration --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$TAGR" --tags integration --kit-root "$KIT_ROOT"
 assert_rc "gek check-architecture --tags integration exits 0" 0 "$rc"
 if [ -e "$TAGR/ran-integration" ] || [ -e "$TAGR/ran-init" ]; then
 	fail "gek check-architecture ran integration TestMain or init"
@@ -257,7 +252,7 @@ else
 fi
 # Embedded-profile path (no --kit-root, copied standalone binary) behaves the same.
 run_capture out rc env PATH="$CLEAN_PATH" GOFLAGS="-mod=readonly" "$STANDALONE/gek" check-architecture \
-	--dir "$TAGR" --tags integration --archcheck-bin "$ARCHCHECK"
+	--dir "$TAGR" --tags integration
 assert_rc "standalone gek check-architecture --tags integration exits 0" 0 "$rc"
 if [ -e "$TAGR/ran-integration" ] || [ -e "$TAGR/ran-init" ]; then
 	fail "standalone gek check-architecture ran integration TestMain or init"
@@ -280,20 +275,20 @@ MMFULL=$(new_nested_repo m2fullverify)
 # Unformatted file in root module with clean errcheck.
 printf 'package root\n\nfunc   BadFmt( )  {}\n' >"$MMFULL/x.go"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module on fails on unformatted file" 1 "$rc"
 assert_contains "gofmt failure reported" "gofmt" "$out"
 gofmt -w "$MMFULL/x.go"
 # Failing unit test in nested module with clean lint/fmt.
 printf 'package main\n\nimport "testing"\n\nfunc TestBoom(t *testing.T) { t.Fatal("boom") }\n' >"$MMFULL/cmd/sub/main_test.go"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module on fails on failing nested go test" 1 "$rc"
 assert_contains "failing unit test reported" "TestBoom" "$out"
 rm -f "$MMFULL/cmd/sub/main_test.go"
 # Passing clean multi-module verify exits 0.
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$MMFULL" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "clean verify --multi-module on exits 0" 0 "$rc"
 
 t "verify --multi-module auto detects direct-child nested module sub/ (C2)"
@@ -321,7 +316,7 @@ func main() {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$DIRECT" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$DIRECT" --kit-root "$KIT_ROOT"
 assert_rc "auto verify catches errcheck in direct-child sub/" 1 "$rc"
 assert_contains "errcheck reported for sub/" "errcheck" "$out"
 
@@ -357,7 +352,7 @@ import "testing"
 func TestArchTagged(t *testing.T) {}
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
-	--dir "$I1DIR" --tags integration --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$I1DIR" --tags integration --kit-root "$KIT_ROOT"
 assert_rc "gek check-architecture exits 0" 0 "$rc"
 if [ -e "$I1DIR/ran-main" ]; then
 	fail "gek check-architecture ran TestMain due to tagged arch test file"
@@ -390,7 +385,7 @@ func TestIntgRaceMarker(t *testing.T) {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$I2DIR" --tags integration --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$I2DIR" --tags integration --kit-root "$KIT_ROOT"
 assert_rc "gek verify --tags integration exits 0" 0 "$rc"
 if [ -e "$I2DIR/ran-race-tag" ]; then
 	ok
@@ -422,7 +417,7 @@ func Code() int {
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
 	--dir "$I4DIR" --multi-module on --rule-severity ARCH004=off \
-	--kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module on honors --rule-severity ARCH004=off" 0 "$rc"
 
 t "multi-module loop preserves repo-root .golangci.yml in adopted repo (I5)"
@@ -460,7 +455,7 @@ func main() {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$I6DIR" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$I6DIR" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "spaced module dir caught by verify --multi-module on" 1 "$rc"
 assert_contains "errcheck reported in spaced module" "errcheck" "$out"
 
@@ -544,7 +539,7 @@ func Code() int {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" verify \
-	--dir "$A2" --multi-module on --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$A2" --multi-module on --kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module on enforces nested sub/archcheck.yaml" 1 "$rc"
 assert_contains "nested boundary name reported" "sub-no-http" "$out"
 
@@ -584,7 +579,7 @@ go 1.26.0
 EOF
 printf 'package m3b\n\nfunc Broken( {\n' >"$M3B/bad_test.go"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
-	--dir "$M3B" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$M3B" --kit-root "$KIT_ROOT"
 assert_rc "gek check-architecture fails closed on syntax error in _test.go" 2 "$rc"
 
 # --- 8. t2br M2 Round 2 regressions (ARCH_TEST_SIG, symlink KIT_ROOT) ---------
@@ -607,18 +602,18 @@ func TestArchitectureInternalPackageDependencies(t *testing.T) {
 }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
-	--dir "$TPLMOD" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$TPLMOD" --kit-root "$KIT_ROOT"
 assert_rc "gek must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
 assert_contains "failure message surfaced" "FORBIDDEN IMPORT VIOLATION" "$out"
 
 # Default --dir (.) must canonicalize cleanly and still run arch tests!
-run_capture out rc sh -c 'cd "$1" && env PATH="$2" "$3" check-architecture --archcheck-bin "$4" --kit-root "$5"' _ "$TPLMOD" "$CLEAN_PATH" "$GEK" "$ARCHCHECK" "$KIT_ROOT"
+run_capture out rc sh -c 'cd "$1" && env PATH="$2" "$3" check-architecture --kit-root "$4"' _ "$TPLMOD" "$CLEAN_PATH" "$GEK" "$KIT_ROOT"
 assert_rc "gek with default --dir (.) must run and fail on TestArchitectureInternalPackageDependencies" 1 "$rc"
 assert_contains "default --dir (.) failure message surfaced" "FORBIDDEN IMPORT VIOLATION" "$out"
 
 t "I1 positive control: gek --run-tagged-tests actually runs TestArchTagged"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
-	--dir "$I1DIR" --tags integration --run-tagged-tests --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$I1DIR" --tags integration --run-tagged-tests --kit-root "$KIT_ROOT"
 assert_rc "gek check-architecture --run-tagged-tests exits 0" 0 "$rc"
 if [ -e "$I1DIR/ran-main" ]; then
 	ok
@@ -646,7 +641,7 @@ import (
 func TestArchCompileFail(t *testing.T) {}
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" check-architecture \
-	--dir "$BERR" --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--dir "$BERR" --kit-root "$KIT_ROOT"
 assert_rc "gek compile error in TestArch* must exit 2 (fail-closed)" 2 "$rc"
 
 t "symlinked kit root + explicit --config strict catches forbidigo under /cmd/"

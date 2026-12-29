@@ -422,13 +422,8 @@ func (p *prepared) resolveArchcheckConfig(m modules.Module) string {
 	return modules.ResolveArchcheckConfig(m.AbsDir, p.root)
 }
 
-func (p *prepared) resolveArchcheckBin() (string, error) {
-	env := p.env
-	if env == nil {
-		env = os.Environ()
-	}
-	bin, _, err := FindArchcheckBinEnv(p.opts.ArchcheckBin, p.kitRoot, env)
-	return bin, err
+func (p *prepared) resolveArchcheckInvocation() (ArchcheckInvocation, error) {
+	return ResolveArchcheck(p.opts.ArchcheckBin)
 }
 
 func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {

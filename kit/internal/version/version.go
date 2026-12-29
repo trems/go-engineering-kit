@@ -1,5 +1,7 @@
 // Package version holds gek build metadata injected at link time via
-// -ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.<Var>=...".
+// -ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.<Var>=..."
+// or populated automatically from Go's runtime/debug.ReadBuildInfo when built
+// via `go install` or `go tool`.
 package version
 
 import (
@@ -7,15 +9,22 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"runtime/debug"
 	"strings"
 )
 
-// Build metadata; defaults apply to untagged (source) builds and are never
-// derived from git at runtime.
+const (
+	defaultVersion = "dev"
+	defaultCommit  = "unknown"
+	defaultDate    = "unknown"
+)
+
+// Build metadata; defaults apply to untagged (source) builds when neither
+// -ldflags -X nor runtime/debug.ReadBuildInfo provides a value.
 var (
-	Version = "0.4.0-dev" //nolint:gochecknoglobals // injected at link time via -ldflags -X
-	Commit  = "unknown"   //nolint:gochecknoglobals // injected at link time via -ldflags -X
-	Date    = "unknown"   //nolint:gochecknoglobals // injected at link time via -ldflags -X
+	Version = defaultVersion //nolint:gochecknoglobals // injected at link time via -ldflags -X
+	Commit  = defaultCommit  //nolint:gochecknoglobals // injected at link time via -ldflags -X
+	Date    = defaultDate    //nolint:gochecknoglobals // injected at link time via -ldflags -X
 )
 
 // Supported toolchain versions this release is verified against.
@@ -43,22 +52,68 @@ type Info struct {
 }
 
 // Current reports the build metadata of the running binary.
+// Explicit -ldflags -X overrides take precedence over runtime/debug.ReadBuildInfo.
 func Current() Info {
+	bi, _ := debug.ReadBuildInfo()
+	ver, commit, date := resolveMetadata(Version, Commit, Date, bi)
 	return Info{
-		Version:   Version,
-		Commit:    Commit,
-		Date:      Date,
+		Version:   ver,
+		Commit:    commit,
+		Date:      date,
 		GoVersion: runtime.Version(),
 		OS:        runtime.GOOS,
 		Arch:      runtime.GOARCH,
 		Supported: Supported{
 			Go:           SupportedGo,
 			GolangciLint: SupportedGolangciLint,
-			// -ldflags -X cannot inject consts, so the pinned archcheck
-			// version rides on the injectable kit Version itself.
-			Archcheck: Version,
+			// archcheck is built into gek, so its version tracks gek directly.
+			Archcheck: ver,
 		},
 	}
+}
+
+// ArchcheckBanner returns the single-line version banner for built-in
+// `gek archcheck -version` and audit comparability evidence.
+func ArchcheckBanner() string {
+	info := Current()
+	return fmt.Sprintf("archcheck %s (commit %s, built %s, %s)",
+		info.Version, info.Commit, info.Date, info.GoVersion)
+}
+
+func resolveMetadata(ver, commit, date string, bi *debug.BuildInfo) (resolvedVer, resolvedCommit, resolvedDate string) {
+	resolvedVer, resolvedCommit, resolvedDate = ver, commit, date
+	if bi == nil {
+		return resolvedVer, resolvedCommit, resolvedDate
+	}
+	if isUnset(resolvedVer, defaultVersion) && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		resolvedVer = bi.Main.Version
+	}
+	var vcsRev, vcsTime string
+	var vcsModified bool
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			vcsRev = s.Value
+		case "vcs.time":
+			vcsTime = s.Value
+		case "vcs.modified":
+			vcsModified = s.Value == "true"
+		}
+	}
+	if isUnset(resolvedCommit, defaultCommit) && vcsRev != "" {
+		resolvedCommit = vcsRev
+		if vcsModified {
+			resolvedCommit += "-dirty"
+		}
+	}
+	if isUnset(resolvedDate, defaultDate) && vcsTime != "" {
+		resolvedDate = vcsTime
+	}
+	return resolvedVer, resolvedCommit, resolvedDate
+}
+
+func isUnset(v, def string) bool {
+	return v == "" || v == def
 }
 
 // Render formats the info; format is "text" (the default) or "json".

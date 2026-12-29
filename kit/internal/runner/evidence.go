@@ -12,6 +12,7 @@ import (
 	"time"
 
 	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 const (
@@ -20,10 +21,10 @@ const (
 )
 
 // auditEvidence collects per-module config digests and the resolved archcheck
-// binary path during an audit run.
+// invocation during an audit run.
 type auditEvidence struct {
 	configDigests map[string]string
-	archBin       string
+	archInv       ArchcheckInvocation
 }
 
 type policyDigestInput struct {
@@ -104,7 +105,7 @@ func sortedUnique(in []string) []string {
 
 // probeAuditVersions attaches probed golangci-lint and archcheck version
 // strings to versions when the output format benefits from comparability evidence.
-func probeAuditVersions(ctx context.Context, p *prepared, versions map[string]string, stats toolStats, archBin string) {
+func probeAuditVersions(ctx context.Context, p *prepared, versions map[string]string, stats toolStats, archInv ArchcheckInvocation) {
 	if !shouldProbeVersions(p.format) {
 		return
 	}
@@ -113,9 +114,13 @@ func probeAuditVersions(ctx context.Context, p *prepared, versions map[string]st
 			versions["golangci-lint"] = v
 		}
 	}
-	if stats.arch.Ran && archBin != "" {
-		if v := probeToolVersion(ctx, p, archBin, "-version"); v != "" {
-			versions["archcheck"] = v
+	if stats.arch.Ran {
+		if archInv.Source == "built-in" {
+			versions["archcheck"] = version.ArchcheckBanner()
+		} else if archInv.Bin != "" {
+			if v := probeToolVersion(ctx, p, archInv.Bin, "-version"); v != "" {
+				versions["archcheck"] = v
+			}
 		}
 	}
 }
