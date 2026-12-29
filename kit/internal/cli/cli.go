@@ -96,6 +96,19 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "check-architecture":
 		code = runCheckArchitecture(ctx, args[1:], stdout, stderr)
 	case "archcheck":
+		// multichecker's flag.Parse os.Exits on unknown flags, killing the
+		// calling process (and the test harness); reject gek-level flags
+		// before dispatch.
+		for _, a := range args[1:] {
+			if a == "--" {
+				break
+			}
+			if a == "-gek-config" || a == "--gek-config" ||
+				strings.HasPrefix(a, "-gek-config=") || strings.HasPrefix(a, "--gek-config=") {
+				fmt.Fprintf(stderr, "gek archcheck: unknown flag -gek-config (project defaults are not used by archcheck)\n")
+				return 2
+			}
+		}
 		code = archcheck.Run(args[1:], version.ArchcheckBanner(), stdout, stderr)
 	case "gate-integrity":
 		code = runGateIntegrity(ctx, args[1:], stdout, stderr)
@@ -155,6 +168,45 @@ func emit(out string, code int, err error, stdout, stderr io.Writer) int {
 	return code
 }
 
+// runnerPresence records which policy-relevant flags were explicitly passed
+// so an explicit zero value can override the project config (flag.Set).
+func runnerPresence(fs *flag.FlagSet, opts *runner.Options) {
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "gek-config":
+			opts.GekConfigSet = true
+		case "profile":
+			opts.Set.Profile = true
+		case "tags":
+			opts.Set.Tags = true
+		case "multi-module":
+			opts.Set.MultiModule = true
+		case "severity-config":
+			opts.Set.SeverityConfig = true
+		case "fail-on-advisory":
+			opts.Set.FailOnAdvisory = true
+		case "fail-on-gate":
+			opts.Set.FailOnGate = true
+		}
+	})
+}
+
+// doctorPresence is runnerPresence for doctor.Options.
+func doctorPresence(fs *flag.FlagSet, opts *doctor.Options) {
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "gek-config":
+			opts.GekConfigSet = true
+		case "profile":
+			opts.Set.Profile = true
+		case "tags":
+			opts.Set.Tags = true
+		case "multi-module":
+			opts.Set.MultiModule = true
+		}
+	})
+}
+
 // explainMetrics prints the code-as-SSOT metric reference and exits without
 // touching go.mod, git, or any linter.
 func explainMetrics(format string, stdout, stderr io.Writer) int {
@@ -172,14 +224,15 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var rules stringList
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
 	fs.StringVar(&opts.Base, "base", "", "base git revision")
-	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
 	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.BoolVar(&opts.WholeFiles, "whole-files", false, "disable hunk filtering")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
@@ -193,6 +246,8 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
+
 	opts.RuleSeverity = rules
 	if explain {
 		return explainMetrics(opts.Format, stdout, stderr)
@@ -206,17 +261,19 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var opts runner.Options
 	opts.Context = ctx
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
-	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.BoolVar(&opts.Fast, "fast", false, "skip go test (gofmt + go vet + golangci-lint only)")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
 	out, code, err := runner.Check(opts)
 	return emit(out, code, err, stdout, stderr)
 }
@@ -227,22 +284,24 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	opts.Context = ctx
 	var rules stringList
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
-	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
 	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
 	opts.RuleSeverity = rules
 	out, code, err := runner.Verify(opts)
 	return emit(out, code, err, stdout, stderr)
@@ -254,11 +313,13 @@ func runTest(ctx context.Context, name string, race bool, args []string, stdout,
 	opts.Context = ctx
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
 	var out string
 	var code int
 	var err error
@@ -276,13 +337,13 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	opts.Context = ctx
 	var rules stringList
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
-	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
 	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.ReportOnly, "report-only", false, "always exit 0 after printing the report")
@@ -292,9 +353,11 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	var explain bool
 	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
 	opts.RuleSeverity = rules
 	if explain {
 		return explainMetrics(opts.Format, stdout, stderr)
@@ -313,15 +376,17 @@ func runCheckArchitecture(ctx context.Context, args []string, stdout, stderr io.
 	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	runnerPresence(fs, &opts)
 	opts.RuleSeverity = rules
 	out, code, err := runner.CheckArchitecture(opts)
 	return emit(out, code, err, stdout, stderr)
@@ -400,17 +465,19 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs := newFlagSet("doctor", stderr, "doctor [flags]")
 	var opts doctor.Options
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
-	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
+	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (default standard)")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
 	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
 	fs.StringVar(&opts.KitRoot, "kit-root", "", "explicit go-engineering-kit root")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
-	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
 	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered)")
 	if code, done := parse(fs, args); done {
 		return code
 	}
+	doctorPresence(fs, &opts)
 	out, code, err := doctor.Run(ctx, opts)
 	return emit(out, code, err, stdout, stderr)
 }

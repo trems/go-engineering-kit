@@ -11,6 +11,7 @@ import (
 
 	"github.com/trems/go-engineering-kit/kit/internal/diff"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/report"
 	"github.com/trems/go-engineering-kit/kit/internal/severity"
 )
@@ -342,7 +343,7 @@ func (s *devSession) checkModule(m modules.Module, fast bool) {
 	}
 }
 
-func (s *devSession) finish(command string, opts Options) (string, int, error) {
+func (s *devSession) finish(command string) (string, int, error) {
 	p := s.p
 	if err := p.ctx.Err(); err != nil {
 		s.addFatal(err)
@@ -361,7 +362,7 @@ func (s *devSession) finish(command string, opts Options) (string, int, error) {
 	for _, fatal := range s.fatals {
 		rep.Notes = append(rep.Notes, "error: "+fatal.Error())
 	}
-	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory, HasFatal: len(s.fatals) > 0})
+	code := DecideExit(rep, PolicyOptions{ReportOnly: p.opts.ReportOnly, FailOnAdvisory: p.opts.FailOnAdvisory, HasFatal: len(s.fatals) > 0})
 	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
@@ -375,7 +376,7 @@ func (s *devSession) finish(command string, opts Options) (string, int, error) {
 // Check runs gofmt, go vet, golangci-lint and (unless --fast) go test across
 // all active modules.
 func Check(opts Options) (string, int, error) {
-	p, err := prepare(opts, false, true)
+	p, err := prepare(opts, false, true, projectcfg.ApplyCheck())
 	if err != nil {
 		return "", 2, err
 	}
@@ -385,15 +386,15 @@ func Check(opts Options) (string, int, error) {
 	s := newDevSession(p)
 	for _, m := range p.mods {
 		s.checked = append(s.checked, m.RelDir)
-		s.checkModule(m, opts.Fast)
+		s.checkModule(m, p.opts.Fast)
 	}
-	return s.finish("check", opts)
+	return s.finish("check")
 }
 
 // Verify runs the full gate: check steps, go test -race, and one
 // archModuleCheck per module.
 func Verify(opts Options) (string, int, error) {
-	p, err := prepare(opts, false, true)
+	p, err := prepare(opts, false, true, projectcfg.ApplyVerify())
 	if err != nil {
 		return "", 2, err
 	}
@@ -407,11 +408,11 @@ func Verify(opts Options) (string, int, error) {
 		s.stepTest(m, true)
 		s.stepArch(m)
 	}
-	return s.finish("verify", opts)
+	return s.finish("verify")
 }
 
 func runDevTests(command string, opts Options, race bool) (string, int, error) {
-	p, err := prepare(opts, false, true)
+	p, err := prepare(opts, false, true, projectcfg.ApplyTest())
 	if err != nil {
 		return "", 2, err
 	}
@@ -423,7 +424,7 @@ func runDevTests(command string, opts Options, race bool) (string, int, error) {
 		s.checked = append(s.checked, m.RelDir)
 		s.stepTest(m, race)
 	}
-	return s.finish(command, opts)
+	return s.finish(command)
 }
 
 // Test runs `go test ./...` across all active modules.

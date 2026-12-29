@@ -251,7 +251,7 @@ errors exit `2`.
 
 | Tag | `High` | Trigger | Notes |
 |---|---|---|---|
-| `GATE-CONFIG` | `true` | Modified, added, renamed-into, or deleted linter/policy config (`.golangci.yml`/`.yaml`, `.archcheck.yml`/`.yaml`, `archcheck.yaml`, `kit-severity.yml`/`.yaml`) | High-risk enforcement file change |
+| `GATE-CONFIG` | `true` | Modified, added, renamed-into, or deleted linter/policy config (`.golangci.yml`/`.yaml`, `.archcheck.yml`/`.yaml`, `archcheck.yaml`, `kit-severity.yml`/`.yaml`, `gek.yaml`/`.gek.yaml`) | High-risk enforcement file change |
 | `GATE-FILE` | `true` | Touched enforcement/CI/governance path (`AGENTS.md`, `.gitlab-ci*.yml`, `.github/workflows/`, `ci/`, `docs/project-specific-rules.md`, `templates/`, `Makefile.kit`, `.go-kit-version`, `*_dep_test.go`, `archcheck/`, `kit/`) | High-risk gate file change |
 | `BUILD-TAG-ADDED` | `true` | Added `//go:build` or `// +build` (including `//+build` and optional leading spaces/tabs) directive in a non-generated `.go` file (including `*_test.go`) | Generated status uses stdlib `go/ast.IsGenerated`. Modified and renamed files are excluded only when both pre-change (merge-base/`HEAD`/index, following rename chains) and post-change headers are generated; adding or removing `// Code generated ... DO NOT EDIT.` does not bypass the check. Brand-new generated files are excluded |
 | `TEST-FILE-DELETED` | `true` | Deleted `*_test.go` file in `git diff -M`, or a runnable `*_test.go` renamed to a non-test or Go-ignored (`_`, `.`, `testdata`) path | Pure runnable test-to-test renames detected by `git diff -M` are not flagged; deleted `*_dep_test.go` emits both `GATE-FILE` and `TEST-FILE-DELETED` |
@@ -266,6 +266,51 @@ errors exit `2`.
 | `EXEMPTION-WIDEN` | `false` | Added `ignore-package-globs:`, `ignore-pkg-globs:`, `exclude-rules:`, `check-blank: false`, `check-type-assertions: false`, `exclude_tests: true`, `ignore_tests: true`, `allow_in_paths:`, `allow_in_funcs:`, or `allow_target_packages:` in YAML; or a top-level `package_layout.allowed_packages` list in a touched YAML file gaining patterns vs the pre-image (block-list with unchanged key, inline-list, wildcard, or newly added block with allowlist) | Review exemption width; pure removals and quote/comment-only edits are not flagged |
 | `SEVERITY-DOWNGRADE` | `false` | Added `severity: advisory|audit|off` in YAML | Review downgrade reason |
 | `GITIGNORE-HIDDEN` | `false` | Existing untracked gate candidate matched by per-directory `.gitignore` | Ignores tracked, absent, global excludesFile, and `.git/info/exclude` |
+
+## Project Defaults (`gek.yaml` / `.gek.yaml`)
+
+Commands that run tools (`diff`, `check`, `verify`, `audit`,
+`check-architecture`, `test`, `test-race`, `doctor`) read optional project
+defaults from `gek.yaml` or `.gek.yaml`. Schema (strict, single YAML document,
+`version: 1` required, unknown keys rejected — the reserved `clean_packages`
+key is deliberately not accepted here; see
+[issue #27](https://github.com/trems/go-engineering-kit/issues/27) for the
+planned ratchet):
+
+| Key | Type / enum | Default | Applies to |
+|---|---|---|---|
+| `profile` | `minimal` \| `standard` \| `strict` | `standard` | `diff`, `check`, `verify`, `audit`, `doctor` |
+| `tags` | list of non-empty strings (or `[]`) | env fallback | all tool commands (never `archcheck`) |
+| `multi_module` | `auto` \| `on` \| `off` | `auto` | all tool commands (never `archcheck`) |
+| `severity_config` | path, relative to the config file's directory | none | `diff`, `verify`, `audit`, `check-architecture` (`doctor`: report-only) |
+| `fail_on_advisory` | bool | `false` | `diff`, `verify`, `audit`, `check-architecture` (`doctor`: report-only) |
+| `fail_on_gate` | bool | `false` | `diff` (exit code); `audit` (digest only, never the exit code); `doctor` (report-only) |
+
+Discovery walks ancestors from `--dir` inclusive up to the Git worktree root
+(outside Git: up to the nearest ancestor containing `go.mod`, inclusive; with
+neither, only `--dir` itself). The nearest file wins; there is no merge or
+inheritance. Both names in one directory, a directory or broken symlink named
+like a config, or any invalid document fails closed with exit 2 before tools
+run. Explicit `--gek-config <file>` (CWD-relative, symlinks resolved) bypasses
+discovery and is accepted only by the wired commands above.
+
+Precedence per field, highest first: explicit CLI flag (including explicit
+zero values — `--tags=""`, `--severity-config=""`, `--fail-on-gate=false`) →
+internal caller value → project config key → `KIT_GO_TAGS` then `GOFLAGS
+-tags` → default. A missing non-empty project `severity_config` fails
+`Resolve` itself, so even commands that ignore the severity layer exit 2
+until the file exists. `gek doctor` reports every resolved value and its
+source (`project_config.path`, per-field effective `values`, and a per-field
+`sources` map; path `"none"` when absent — report-only, unenforced). An
+explicit `tags: []` or `--tags=""` also strips `-tags`/`--tags` tokens from
+inherited `GOFLAGS` so every tool agrees on one tag set.
+
+Comparability: `gek audit` records the project config's raw-file SHA-256 in
+`config_digests["project:gek"]` (never an absolute path) and folds its
+presence, raw digest, and resolved `fail_on_gate` into `policy_digest`; a
+comment-only edit therefore makes two audit reports non-comparable for `gek
+compare`. Gate-integrity protects both file names as `GATE-CONFIG` and flags
+them when hidden by `.gitignore`.
 
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
@@ -350,7 +395,10 @@ Comparability is verified before any counts are produced:
 - `config_digests` — digests of the effective `.golangci.yml`/`archcheck.yaml`
   bytes (including embedded defaults) must match;
 - `policy_digest` — profile, multi-module setting, tags, fail-on-advisory,
-  severity config bytes, and sorted rule overrides must match;
+  fail-on-gate, severity config bytes, sorted rule overrides, and the project
+  config's presence and raw SHA-256 must match;
+- `config_digests["project:gek"]` — when a `gek.yaml`/`.gek.yaml` was
+  selected, its raw-file SHA-256 (e.g. a comment-only edit) must match;
 - `versions` — `gek`, `gek_commit`, `go`, `go_platform` (effective target
   `GOOS/GOARCH` from `go env`), `cgo_enabled` (effective `CGO_ENABLED` from
   `go env`), and `golangci-lint` (plus `archcheck` when configured) must

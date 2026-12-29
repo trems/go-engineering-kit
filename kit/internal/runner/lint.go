@@ -146,7 +146,7 @@ func (p *prepared) runGolangci(m modules.Module, config, newFromRev string, whol
 		// Insert extra flags before the trailing "./..." pattern.
 		args = append(args[:len(args)-1], append(extra, args[len(args)-1:]...)...)
 	}
-	res := p.exec.Run(p.ctx, m.AbsDir, p.baseEnv(), "golangci-lint", args...)
+	res := p.exec.Run(p.ctx, m.AbsDir, p.golangciEnv(), "golangci-lint", args...)
 	if res.Err != nil {
 		return lintRun{}, runError("golangci-lint", res, "")
 	}

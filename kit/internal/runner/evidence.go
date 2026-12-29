@@ -12,6 +12,7 @@ import (
 	"time"
 
 	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
@@ -28,12 +29,15 @@ type auditEvidence struct {
 }
 
 type policyDigestInput struct {
-	Profile            string   `json:"profile"`
-	MultiModule        string   `json:"multi_module"`
-	Tags               []string `json:"tags"`
-	FailOnAdvisory     bool     `json:"fail_on_advisory"`
-	SeverityConfigHash string   `json:"severity_config_sha256"`
-	RuleSeverity       []string `json:"rule_severity"`
+	Profile              string   `json:"profile"`
+	MultiModule          string   `json:"multi_module"`
+	Tags                 []string `json:"tags"`
+	FailOnAdvisory       bool     `json:"fail_on_advisory"`
+	FailOnGate           bool     `json:"fail_on_gate"`
+	SeverityConfigHash   string   `json:"severity_config_sha256"`
+	RuleSeverity         []string `json:"rule_severity"`
+	ProjectConfigPresent bool     `json:"project_config_present"`
+	ProjectConfigSHA256  string   `json:"project_config_sha256,omitempty"`
 }
 
 func sha256Hex(data []byte) string {
@@ -61,6 +65,12 @@ func configDigest(cfg string) (string, error) {
 // policyDigest returns a deterministic SHA-256 hex digest over the effective
 // policy inputs. Unreadable severity config files fail closed.
 func policyDigest(opts Options, tags []string) (string, error) {
+	return policyDigestWithProject(opts, tags, projectcfg.Result{})
+}
+
+// policyDigestWithProject is policyDigest plus the resolved project config
+// contribution (presence, raw SHA-256, resolved fail_on_gate).
+func policyDigestWithProject(opts Options, tags []string, pc projectcfg.Result) (string, error) {
 	var sevHash string
 	if opts.SeverityConfig != "" {
 		data, err := os.ReadFile(opts.SeverityConfig)
@@ -74,12 +84,15 @@ func policyDigest(opts Options, tags []string) (string, error) {
 	sort.Strings(rules)
 
 	payload, err := json.Marshal(policyDigestInput{
-		Profile:            opts.Profile,
-		MultiModule:        opts.MultiModule,
-		Tags:               sortedUnique(tags),
-		FailOnAdvisory:     opts.FailOnAdvisory,
-		SeverityConfigHash: sevHash,
-		RuleSeverity:       rules,
+		Profile:              opts.Profile,
+		MultiModule:          opts.MultiModule,
+		Tags:                 sortedUnique(tags),
+		FailOnAdvisory:       opts.FailOnAdvisory,
+		FailOnGate:           pc.FailOnGate,
+		SeverityConfigHash:   sevHash,
+		RuleSeverity:         rules,
+		ProjectConfigPresent: pc.Present,
+		ProjectConfigSHA256:  pc.ConfigSHA256,
 	})
 	if err != nil {
 		return "", fmt.Errorf("policy digest marshal: %w", err)

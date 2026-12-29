@@ -20,6 +20,7 @@ import (
 	kitassets "github.com/trems/go-engineering-kit"
 	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/runner"
 	"github.com/trems/go-engineering-kit/kit/internal/version"
 	"gopkg.in/yaml.v3"
@@ -37,6 +38,9 @@ type Options struct {
 	MultiModule     string // auto | on | off (default "auto")
 	Format          string // text | json | markdown (default "text")
 	Env             []string
+	GekConfig       string
+	GekConfigSet    bool
+	Set             projectcfg.Presence
 }
 
 // Tool is one external tool diagnostic.
@@ -65,23 +69,43 @@ type GoWorkReport struct {
 	Invalid []string `json:"invalid,omitempty"`
 }
 
+// ProjectConfigValues are the resolved effective values contributed by the
+// project config layer.
+type ProjectConfigValues struct {
+	Profile        string   `json:"profile"`
+	Tags           []string `json:"tags"`
+	MultiModule    string   `json:"multi_module"`
+	SeverityConfig string   `json:"severity_config"`
+	FailOnAdvisory bool     `json:"fail_on_advisory"`
+	FailOnGate     bool     `json:"fail_on_gate"`
+}
+
+// ProjectConfigReport reports the discovered gek.yaml and the provenance of
+// every resolved field.
+type ProjectConfigReport struct {
+	Path    string              `json:"path"`
+	Sources map[string]string   `json:"sources"`
+	Values  ProjectConfigValues `json:"values"`
+}
+
 // Report is the full doctor diagnostic (also the JSON document).
 type Report struct {
-	Dir         string         `json:"dir"`
-	Profile     string         `json:"profile"`
-	MultiModule string         `json:"multi_module"`
-	Tags        []string       `json:"tags,omitempty"`
-	TagSource   string         `json:"tag_source"`
-	CgoEnabled  string         `json:"cgo_enabled,omitempty"`
-	RaceNote    string         `json:"race_note,omitempty"`
-	Tools       []Tool         `json:"tools"`
-	Modules     []ModuleReport `json:"modules"`
-	Discovered  int            `json:"discovered_modules"`
-	Active      int            `json:"active_modules"`
-	GoWork      *GoWorkReport  `json:"go_work,omitempty"`
-	Orphans     []string       `json:"orphan_go_files,omitempty"`
-	Problems    []string       `json:"problems,omitempty"`
-	Warnings    []string       `json:"warnings,omitempty"`
+	Dir           string               `json:"dir"`
+	Profile       string               `json:"profile"`
+	MultiModule   string               `json:"multi_module"`
+	Tags          []string             `json:"tags,omitempty"`
+	TagSource     string               `json:"tag_source"`
+	ProjectConfig *ProjectConfigReport `json:"project_config"`
+	CgoEnabled    string               `json:"cgo_enabled,omitempty"`
+	RaceNote      string               `json:"race_note,omitempty"`
+	Tools         []Tool               `json:"tools"`
+	Modules       []ModuleReport       `json:"modules"`
+	Discovered    int                  `json:"discovered_modules"`
+	Active        int                  `json:"active_modules"`
+	GoWork        *GoWorkReport        `json:"go_work,omitempty"`
+	Orphans       []string             `json:"orphan_go_files,omitempty"`
+	Problems      []string             `json:"problems,omitempty"`
+	Warnings      []string             `json:"warnings,omitempty"`
 }
 
 // Run collects diagnostics and returns the rendered report, the process
@@ -121,12 +145,6 @@ func validateOptions(opts *Options) error {
 	if opts.Dir == "" {
 		opts.Dir = "."
 	}
-	if opts.Profile == "" {
-		opts.Profile = "standard"
-	}
-	if opts.MultiModule == "" {
-		opts.MultiModule = "auto"
-	}
 	if opts.Format == "" {
 		opts.Format = "text"
 	}
@@ -135,16 +153,8 @@ func validateOptions(opts *Options) error {
 	default:
 		return fmt.Errorf("invalid --format %q (want text, json or markdown)", opts.Format)
 	}
-	switch opts.Profile {
-	case "minimal", "standard", "strict":
-	default:
-		return fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", opts.Profile)
-	}
-	switch opts.MultiModule {
-	case "auto", "on", "off":
-	default:
-		return fmt.Errorf("invalid --multi-module %q (want auto, on or off)", opts.MultiModule)
-	}
+	// profile/multi-module defaults and enum validation happen in
+	// projectcfg.Resolve, which also distinguishes explicit empty flags.
 	dir, err := filepath.Abs(opts.Dir)
 	if err != nil {
 		return err
@@ -186,13 +196,51 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 	if env == nil {
 		env = os.Environ()
 	}
+	// Project config resolves before anything else: a broken gek.yaml must
+	// fail closed (exit 2) and its values feed every reported default.
+	sel, err := projectcfg.Discover(ctx, opts.Dir, opts.GekConfig, opts.GekConfigSet)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	res, err := projectcfg.Resolve(sel, projectcfg.Input{
+		Profile:        opts.Profile,
+		Tags:           opts.Tags,
+		MultiModule:    opts.MultiModule,
+		SeverityConfig: "",
+		Env:            env,
+		Set:            opts.Set,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	opts.Profile = res.Profile
+	opts.MultiModule = res.MultiModule
 	dir := opts.Dir
 	rep := &Report{
 		Dir:         dir,
 		Profile:     opts.Profile,
 		MultiModule: opts.MultiModule,
-		Tools:       make([]Tool, 0, 4),
-		Modules:     make([]ModuleReport, 0),
+		ProjectConfig: &ProjectConfigReport{
+			Path: orNonePath(sel.Path),
+			Sources: map[string]string{
+				"profile":          res.ProfileSource,
+				"tags":             res.TagSource,
+				"multi_module":     res.MultiSource,
+				"severity_config":  res.SeveritySource,
+				"fail_on_advisory": res.AdvisorySource,
+				"fail_on_gate":     res.GateSource,
+			},
+			Values: ProjectConfigValues{
+				Profile:        res.Profile,
+				Tags:           nonNilStrings(res.Tags),
+				MultiModule:    res.MultiModule,
+				SeverityConfig: res.SeverityConfig,
+				FailOnAdvisory: res.FailOnAdvisory,
+				FailOnGate:     res.FailOnGate,
+			},
+		},
+		Tools:   make([]Tool, 0, 4),
+		Modules: make([]ModuleReport, 0),
 	}
 	active, problems, err := diagnoseModules(opts, rep)
 	if err != nil {
@@ -206,7 +254,7 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	rep.Tags, rep.TagSource = runner.ResolveTagsSource(opts.Tags, env)
+	rep.Tags, rep.TagSource = res.Tags, res.TagSource
 	// CGO is not a problem: requirements depend on platform and packages
 	// (e.g. Go 1.27+ darwin/arm64 supports -race with CGO_ENABLED=0, whereas
 	// Linux requires CGO_ENABLED=1; packages importing "C" always need CGO).
@@ -770,7 +818,14 @@ func renderText(rep Report) string {
 	if len(rep.Tags) > 0 {
 		fmt.Fprintf(&b, " (%s)", strings.Join(rep.Tags, ","))
 	}
-	b.WriteString("\n\nTools:\n")
+	b.WriteString("\n")
+	if rep.ProjectConfig != nil {
+		fmt.Fprintf(&b, "project config: %s\n", rep.ProjectConfig.Path)
+		for _, kv := range projectConfigLines(rep.ProjectConfig) {
+			fmt.Fprintf(&b, "  %s: %s\n", kv[0], kv[1])
+		}
+	}
+	b.WriteString("\nTools:\n")
 	for _, tl := range rep.Tools {
 		fmt.Fprintf(&b, "  %-14s %s", tl.Name, orNone(tl.Path))
 		if tl.Source != "" && tl.Found {
@@ -828,6 +883,12 @@ func renderMarkdown(rep Report) string {
 	fmt.Fprintf(&b, "- %s: `%s`\n- multi-module: `%s`\n- tags: `%s`", profileLabel(rep), rep.Profile, rep.MultiModule, rep.TagSource)
 	if len(rep.Tags) > 0 {
 		fmt.Fprintf(&b, " (`%s`)", strings.Join(rep.Tags, ","))
+	}
+	if rep.ProjectConfig != nil {
+		fmt.Fprintf(&b, "\n- project config: `%s`", rep.ProjectConfig.Path)
+		for _, kv := range projectConfigLines(rep.ProjectConfig) {
+			fmt.Fprintf(&b, "\n  - %s: %s", kv[0], kv[1])
+		}
 	}
 	if rep.RaceNote != "" {
 		fmt.Fprintf(&b, "\n- race note: %s", rep.RaceNote)
@@ -887,4 +948,42 @@ func orNone(s string) string {
 		return "(not found)"
 	}
 	return s
+}
+
+// orNonePath renders an absent project config path as "none".
+func orNonePath(p string) string {
+	if p == "" {
+		return "none"
+	}
+	return p
+}
+
+// nonNilStrings guarantees a non-nil slice so JSON always emits "tags": [].
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+// projectConfigLines renders the effective value and source of every
+// resolved project-config field (explicit empty values stay visible).
+func projectConfigLines(pc *ProjectConfigReport) [][2]string {
+	v := pc.Values
+	tags := strings.Join(v.Tags, ",")
+	if len(v.Tags) == 0 {
+		tags = "none"
+	}
+	sev := v.SeverityConfig
+	if sev == "" {
+		sev = "(none)"
+	}
+	return [][2]string{
+		{"profile", fmt.Sprintf("%s [%s]", v.Profile, pc.Sources["profile"])},
+		{"tags", fmt.Sprintf("%s [%s]", tags, pc.Sources["tags"])},
+		{"multi_module", fmt.Sprintf("%s [%s]", v.MultiModule, pc.Sources["multi_module"])},
+		{"severity_config", fmt.Sprintf("%s [%s]", sev, pc.Sources["severity_config"])},
+		{"fail_on_advisory", fmt.Sprintf("%t [%s]", v.FailOnAdvisory, pc.Sources["fail_on_advisory"])},
+		{"fail_on_gate", fmt.Sprintf("%t [%s]", v.FailOnGate, pc.Sources["fail_on_gate"])},
+	}
 }
