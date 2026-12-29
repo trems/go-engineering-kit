@@ -1,0 +1,9 @@
+version: 1
+architecture_summary: "transport -> service -> domain; adapters live in internal/storage"
+boundaries:
+  - name: "domain-no-infra"
+    from:
+      - "**/domain"
+    deny_imports:
+      - "database/sql"
+    reason: "domain must stay independent of infrastructure"

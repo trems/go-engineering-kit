@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"fmt"
 	"go/ast"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 		return nil, err
 	}
 	pkgPath := pass.Pkg.Path()
+	archSummary := strings.Join(strings.Fields(cfg.ArchitectureSummary), " ")
 	applicable := applicableBoundaries(cfg.Boundaries, pkgPath)
 	if len(applicable) == 0 {
 		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
@@ -37,7 +39,7 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 		}
 		isTest := config.IsTestFile(filename)
 		for _, spec := range file.Imports {
-			checkBoundaryImport(pass, minSev, pkgPath, applicable, spec, isTest)
+			checkBoundaryImport(pass, minSev, pkgPath, applicable, spec, isTest, archSummary)
 		}
 	}
 	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
@@ -53,7 +55,7 @@ func applicableBoundaries(all []config.Boundary, pkgPath string) []config.Bounda
 	return applicable
 }
 
-func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath string, boundaries []config.Boundary, spec *ast.ImportSpec, isTest bool) {
+func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath string, boundaries []config.Boundary, spec *ast.ImportSpec, isTest bool, archSummary string) {
 	imp, err := strconv.Unquote(spec.Path.Value)
 	if err != nil {
 		return
@@ -72,7 +74,17 @@ func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath st
 		// Every matching boundary reports: overlap must not depend on
 		// YAML order or hide lower-severity rules behind the first hit.
 		reportf(pass, b.EffectiveSeverity(), minSev, spec.Path.Pos(), RuleDomainBoundary,
-			"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional",
-			b.Name, pkgPath, imp, reason)
+			"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional%s",
+			b.Name, pkgPath, imp, reason, architectureSuffix(archSummary))
 	}
+}
+
+// architectureSuffix returns the configured architecture summary as a
+// diagnostic suffix, or "" when unset so the message stays byte-for-byte
+// identical to the pre-summary behavior.
+func architectureSuffix(archSummary string) string {
+	if archSummary == "" {
+		return ""
+	}
+	return fmt.Sprintf(" [Architecture: %s]", archSummary)
 }

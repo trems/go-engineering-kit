@@ -48,6 +48,9 @@ type Config struct {
 	DomainFields      DomainFieldsConfig `yaml:"domainfields"`
 	PassThrough       PassThroughConfig  `yaml:"passthrough"`
 	Boundaries        []Boundary         `yaml:"boundaries"`
+	// ArchitectureSummary is an optional one-line description of the intended
+	// architecture, appended to [ARCH004] diagnostics for agent context.
+	ArchitectureSummary string `yaml:"architecture_summary"`
 }
 
 // CtorBypassConfig configures the [ARCH001] ctorbypass analyzer.
@@ -353,10 +356,34 @@ func Parse(data []byte) (*Config, error) {
 	if !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	// architecture_summary must be a string (or null/omitted); the strictString
+	// wrapper fails closed on other YAML types, including values arriving via
+	// aliases or merge keys, using yaml.v3's native resolution semantics.
+	var check struct {
+		ArchitectureSummary strictString `yaml:"architecture_summary"`
+	}
+	if err := yaml.Unmarshal(data, &check); err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// strictString accepts only !!str or !!null YAML nodes, failing closed on
+// ints, floats, bools, sequences, mappings — including values arriving via
+// aliases or merge keys, which yaml.v3 resolves before calling UnmarshalYAML.
+type strictString string
+
+func (s *strictString) UnmarshalYAML(n *yaml.Node) error {
+	switch n.ShortTag() {
+	case "!!str", "!!null":
+		*s = strictString(n.Value)
+		return nil
+	default:
+		return fmt.Errorf("architecture_summary must be a string (got %s)", n.ShortTag())
+	}
 }
 
 // Validate checks semantic constraints and glob syntax.

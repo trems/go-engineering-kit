@@ -1,0 +1,11 @@
+version: 1
+architecture_summary: |
+  handlers call service;
+    service calls domain
+boundaries:
+  - name: "domain-no-infra"
+    from:
+      - "**/domain"
+    deny_imports:
+      - "database/sql"
+    reason: "domain must stay independent of infrastructure"

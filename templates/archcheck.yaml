@@ -15,6 +15,13 @@
 # remediation.
 version: 1
 
+# Optional one-line description of the intended architecture. When set, it is
+# appended as " [Architecture: <summary>]" to [ARCH004] domainboundary
+# diagnostics so agents and reviewers see the intended layering next to each
+# violation. Must be a string (or null/omitted); whitespace is collapsed in
+# diagnostics.
+# architecture_summary: "transport -> service -> domain; storage implements domain ports"
+
 # Skip generated files (// Code generated ... DO NOT EDIT.) in all analyzers.
 exclude_generated: true
 

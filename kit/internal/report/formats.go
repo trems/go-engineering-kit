@@ -34,8 +34,10 @@ func Render(r *Report, format string) (string, error) {
 		return string(data), err
 	case "summary":
 		return RenderSummary(r), nil
+	case "agent":
+		return RenderAgent(r), nil
 	default:
-		return "", fmt.Errorf("unknown format %q (want text, json, markdown, gitlab, sarif or summary)", format)
+		return "", fmt.Errorf("unknown format %q (want text, json, markdown, gitlab, sarif, summary or agent)", format)
 	}
 }
 
@@ -600,6 +602,7 @@ func RenderSummary(r *Report) string {
 	if r.GateChecked {
 		writeSummaryGate(&b, r.GateFindings)
 	}
+	writeSummaryExceptions(&b, r)
 	if len(r.Findings) > 0 {
 		rank := map[string]int{"blocking": 0, "advisory": 1, "audit": 2}
 		top := append([]Finding(nil), r.Findings...)
@@ -630,6 +633,45 @@ func RenderSummary(r *Report) string {
 	}
 	b.WriteString("comparison: unavailable (pass two comparable full reports to 'gek compare' for new/fixed/existing)\n")
 	return b.String()
+}
+
+// writeSummaryExceptions renders the Exceptions & Suppressions section: gate
+// findings and positive suppression deltas, so reviewers see enforcement
+// changes next to the findings. Omitted when there are none.
+func writeSummaryExceptions(b *strings.Builder, r *Report) {
+	deltas := suppressionDeltasOf(r)
+	n := len(r.GateFindings)
+	for _, d := range deltas {
+		if d.Delta > 0 {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Exceptions & Suppressions (%d)\n\n", n)
+	for _, g := range r.GateFindings {
+		detail := normalizeMessage(g.Text)
+		if detail == "" && g.High {
+			detail = "high-risk enforcement file modified"
+		}
+		line := ""
+		if g.Line > 0 {
+			line = ":" + strconv.Itoa(g.Line)
+		}
+		fmt.Fprintf(b, "- `%s` `%s%s`", mdEscape(g.Tag), mdEscape(CleanRelativePath(g.File, "")), line)
+		if detail != "" {
+			fmt.Fprintf(b, " — %s", mdEscape(detail))
+		}
+		b.WriteByte('\n')
+	}
+	for _, d := range deltas {
+		if d.Delta <= 0 {
+			continue
+		}
+		fmt.Fprintf(b, "- `SUPPRESSION-DELTA` `%s` — +%d (%s)\n", mdEscape(d.Package), d.Delta, mdEscape(formatSuppressionDeltaDetail(d)))
+	}
+	b.WriteByte('\n')
 }
 
 func writeSummarySignals(b *strings.Builder, signals []DesignSignal) {
