@@ -195,7 +195,7 @@ exposes:
 | Command | Scope |
 |---|---|
 | `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`); dry-run default |
-| `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
+| `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), verify them (`golangci-lint config verify` + strict archcheck parse; failures are problems, exit 1), warn about risky settings (`std-error-handling` preset, `issues.uniq-by-line: true`) and toolchain drift (exit stays 0; exit 2 = invalid input), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
 | `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |

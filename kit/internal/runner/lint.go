@@ -21,6 +21,13 @@ func embeddedConfigPath(profile string) string {
 	return embeddedConfigPrefix + profile
 }
 
+// EmbeddedProfileName reports the profile name behind an embedded sentinel
+// config path (embeddedConfigPrefix + profile); ok is false for any other
+// path, including plain on-disk configs.
+func EmbeddedProfileName(config string) (profile string, ok bool) {
+	return strings.CutPrefix(config, embeddedConfigPrefix)
+}
+
 type lintRun struct {
 	findings []report.Finding
 	exitCode int

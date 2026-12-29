@@ -36,7 +36,7 @@ Usage:
 
 Subcommands:
   init                preview or apply embedded configs (non-destructive)
-  doctor              diagnose configs, tools, modules, tags and coverage
+  doctor              diagnose configs (verify + warnings), tools, modules, tags and coverage
   template            print an embedded template or profile config to stdout
   diff                lint/archcheck on changed lines + gate-integrity check
   check               gofmt, go vet, golangci-lint, go test across modules

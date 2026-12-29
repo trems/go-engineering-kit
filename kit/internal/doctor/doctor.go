@@ -4,16 +4,25 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
+	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
 	"github.com/trems/go-engineering-kit/kit/internal/runner"
 	"github.com/trems/go-engineering-kit/kit/internal/version"
+	"gopkg.in/yaml.v3"
 )
 
 // Options configures a diagnostic run.
@@ -72,16 +81,18 @@ type Report struct {
 	GoWork      *GoWorkReport  `json:"go_work,omitempty"`
 	Orphans     []string       `json:"orphan_go_files,omitempty"`
 	Problems    []string       `json:"problems,omitempty"`
+	Warnings    []string       `json:"warnings,omitempty"`
 }
 
 // Run collects diagnostics and returns the rendered report, the process
-// exit code (0 healthy, 1 missing tool or incomplete coverage, 2 invalid
+// exit code (0 healthy or warnings-only, 1 any problem — missing tool,
+// invalid config, failed verify or incomplete coverage — and 2 invalid
 // input or cancellation), and an error for the exit-2 cases.
 func Run(ctx context.Context, opts Options) (string, int, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 2, err
 	}
-	rep, problems, err := diagnose(ctx, opts)
+	rep, problems, warnings, err := diagnose(ctx, opts)
 	if err != nil {
 		return "", 2, err
 	}
@@ -92,6 +103,7 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if len(problems) > 0 {
 		rep.Problems = problems
 	}
+	rep.Warnings = warnings
 	out, err := render(opts.Format, *rep)
 	if err != nil {
 		return "", 2, err
@@ -166,9 +178,9 @@ func validateOptions(opts *Options) error {
 }
 
 // diagnose collects the full report; error is reserved for exit-2 failures.
-func diagnose(ctx context.Context, opts Options) (*Report, []string, error) {
+func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, error) {
 	if err := validateOptions(&opts); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	env := opts.Env
 	if env == nil {
@@ -184,13 +196,16 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, error) {
 	}
 	active, problems, err := diagnoseModules(opts, rep)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	archcheckRequired, err := diagnoseConfigs(opts, dir, active, rep)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	diagnoseTools(ctx, opts, env, dir, archcheckRequired, rep, &problems)
+	warnings, err := diagnoseTools(ctx, opts, env, dir, archcheckRequired, rep, &problems)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	rep.Tags, rep.TagSource = runner.ResolveTagsSource(opts.Tags, env)
 	// CGO is not a problem: requirements depend on platform and packages
 	// (e.g. Go 1.27+ darwin/arm64 supports -race with CGO_ENABLED=0, whereas
@@ -202,7 +217,7 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, error) {
 	case "1":
 		rep.CgoEnabled = "1"
 	}
-	return rep, problems, nil
+	return rep, problems, warnings, nil
 }
 
 // diagnoseModules discovers modules, selects the active set and checks
@@ -284,8 +299,10 @@ func diagnoseConfigs(opts Options, dir string, active []modules.Module, rep *Rep
 
 // diagnoseTools probes go, golangci-lint, archcheck and git, appending a
 // problem for every required tool that is missing. Every lookup and probe is
-// bound to env: nothing resolves or executes via the process PATH.
-func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, archcheckRequired bool, rep *Report, problems *[]string) {
+// bound to env: nothing resolves or executes via the process PATH. It then
+// verifies the effective configs and checks toolchain drift, returning the
+// collected warnings; error is reserved for cancellation (exit 2).
+func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, archcheckRequired bool, rep *Report, problems *[]string) ([]string, error) {
 	execer := runner.OSExecutor{}
 	probeVersion := func(path string, args ...string) string {
 		if path == "" {
@@ -298,9 +315,11 @@ func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, 
 		return strings.TrimSpace(strings.SplitN(string(res.Stdout), "\n", 2)[0])
 	}
 	goPath := lookPath(env, "go")
-	rep.Tools = append(rep.Tools, toolInfo("go", goPath, true, "", probeVersion(goPath, "version")))
+	goBanner := probeVersion(goPath, "version")
+	rep.Tools = append(rep.Tools, toolInfo("go", goPath, true, "", goBanner))
 	glPath := lookPath(env, "golangci-lint")
-	rep.Tools = append(rep.Tools, toolInfo("golangci-lint", glPath, true, "", probeVersion(glPath, "version")))
+	glBanner := probeVersion(glPath, "version")
+	rep.Tools = append(rep.Tools, toolInfo("golangci-lint", glPath, true, "", glBanner))
 
 	var ac Tool
 	if opts.ArchcheckBin != "" {
@@ -329,6 +348,361 @@ func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, 
 			*problems = append(*problems, fmt.Sprintf("required tool %s not found", tl.Name))
 		}
 	}
+	warnings := driftWarnings(goPath != "", goBanner, glPath != "", glBanner)
+	cfgWarnings, err := verifyEffectiveConfigs(ctx, opts, env, dir, glPath, rep, problems)
+	if err != nil {
+		return nil, err
+	}
+	return append(warnings, cfgWarnings...), nil
+}
+
+// driftWarnings compares the detected tool versions against the verified
+// versions from kit/internal/version; any mismatch (or unparseable banner
+// from an installed tool) warns but never fails the run. Missing tools stay
+// problems only — no duplicate drift warning.
+func driftWarnings(goFound bool, goBanner string, glFound bool, glBanner string) []string {
+	var warnings []string
+	if goFound {
+		if detected, ok := parseGoBannerVersion(goBanner); ok {
+			if detected != version.SupportedGo {
+				warnings = append(warnings, fmt.Sprintf(
+					"toolchain drift: detected go %s, but the verified version is go%s — set 'toolchain go%s' in go.mod or install the matching Go toolchain",
+					detected, version.SupportedGo, version.SupportedGo))
+			}
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"could not parse go version banner %q; the verified version is go%s", goBanner, version.SupportedGo))
+		}
+	}
+	if glFound {
+		if detected, ok := parseGolangciBannerVersion(glBanner); ok {
+			if detected != version.SupportedGolangciLint {
+				warnings = append(warnings, fmt.Sprintf(
+					"toolchain drift: detected golangci-lint %s, but the verified version is %s — pin golangci-lint to the supported version",
+					detected, version.SupportedGolangciLint))
+			}
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"could not parse golangci-lint version banner %q; the verified version is %s", glBanner, version.SupportedGolangciLint))
+		}
+	}
+	return warnings
+}
+
+// bannerVersionPattern matches strict version tokens: digits separated by
+// single dots with an optional prerelease (rc/beta/alpha) or build suffix.
+var bannerVersionPattern = regexp.MustCompile(`^\d+(\.\d+)+((rc|beta|alpha)[0-9A-Za-z.-]*|[+-][0-9A-Za-z.:-]+)?$`)
+
+// parseGoBannerVersion extracts the version token after "go version go"
+// (no leading-v form: "go version gov1.2" is unparseable).
+func parseGoBannerVersion(banner string) (string, bool) {
+	rest, ok := strings.CutPrefix(banner, "go version go")
+	if !ok {
+		return "", false
+	}
+	return bannerVersionToken(rest)
+}
+
+// parseGolangciBannerVersion extracts the version token after
+// "golangci-lint has version " (stripping an optional leading v), never the
+// "built with goX.Y.Z" suffix.
+func parseGolangciBannerVersion(banner string) (string, bool) {
+	rest, ok := strings.CutPrefix(banner, "golangci-lint has version ")
+	if !ok {
+		return "", false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", false
+	}
+	return bannerVersionToken(strings.TrimPrefix(fields[0], "v"))
+}
+
+// bannerVersionToken takes the first whitespace-delimited token, trims
+// trailing ",;" punctuation, and accepts it only when it fully matches the
+// strict version pattern; prerelease and build suffixes are kept so they
+// compare as drift against the verified version.
+func bannerVersionToken(rest string) (string, bool) {
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", false
+	}
+	tok := strings.TrimRight(fields[0], ",;")
+	return tok, bannerVersionPattern.MatchString(tok)
+}
+
+// effectiveConfig groups one distinct effective golangci config with the
+// active modules that resolve to it.
+type effectiveConfig struct {
+	source  string   // display path or embedded:<profile> sentinel
+	modules []string // RelDir attribution
+}
+
+// verifyEffectiveConfigs validates every distinct effective golangci config
+// (config verify + risky-setting audit) and every distinct effective
+// archcheck config (strict parse), attributed to the modules using them.
+// Embedded profiles are materialized to a temp file for config verify and the
+// temp path is replaced by the logical sentinel in all output. error is
+// reserved for cancellation (exit 2).
+func verifyEffectiveConfigs(ctx context.Context, opts Options, env []string, dir, glPath string, rep *Report, problems *[]string) ([]string, error) {
+	golangci, archCfgs := collectEffectiveConfigs(opts, rep)
+
+	var warnings []string
+	execer := runner.OSExecutor{}
+	for _, key := range sortedKeys(golangci) {
+		w, err := verifyGolangciConfig(ctx, execer, env, dir, glPath, golangci[key], problems)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, w...)
+	}
+
+	for _, key := range sortedKeys(archCfgs) {
+		ec := archCfgs[key]
+		data, err := os.ReadFile(ec.source)
+		if err != nil {
+			*problems = append(*problems, fmt.Sprintf("archcheck config %s unreadable: %v (used by %s)", ec.source, err, attribution(ec.modules)))
+			continue
+		}
+		if err := archcheck.ValidateConfig(data); err != nil {
+			*problems = append(*problems, fmt.Sprintf(
+				"archcheck config %s invalid (used by %s): %v", ec.source, attribution(ec.modules), err))
+		}
+	}
+	return warnings, nil
+}
+
+// collectEffectiveConfigs deduplicates the distinct effective configs across
+// active modules (keyed by canonical path via modules.EvalSymlinks, or the
+// embedded:<profile> sentinel as-is), tracking module attribution; explicit
+// flags are always included so they are validated even without active modules.
+func collectEffectiveConfigs(opts Options, rep *Report) (map[string]*effectiveConfig, map[string]*effectiveConfig) {
+	golangci := map[string]*effectiveConfig{}
+	archcheck := map[string]*effectiveConfig{}
+	// key must be canonical for non-embedded paths so symlinked, relative, or
+	// /var/folders-vs-/private/var variants of one file collapse into one entry.
+	add := func(m map[string]*effectiveConfig, key, source, mod string) {
+		if key == "" {
+			return
+		}
+		if _, embedded := runner.EmbeddedProfileName(key); !embedded {
+			key = modules.EvalSymlinks(key)
+		}
+		ec := m[key]
+		if ec == nil {
+			ec = &effectiveConfig{source: source}
+			m[key] = ec
+		}
+		if mod != "" && !contains(ec.modules, mod) {
+			ec.modules = append(ec.modules, mod)
+		}
+	}
+	for _, mr := range rep.Modules {
+		add(golangci, mr.GolangciConfig, mr.GolangciConfig, mr.RelDir)
+		add(archcheck, mr.ArchcheckConf, mr.ArchcheckConf, mr.RelDir)
+	}
+	add(golangci, opts.Config, opts.Config, "")
+	add(archcheck, opts.ArchcheckConfig, opts.ArchcheckConfig, "")
+	return golangci, archcheck
+}
+
+// verifyGolangciConfig loads, verifies and audits one distinct effective
+// golangci config; returned warnings cover risky settings. error is reserved
+// for cancellation and temp-file failures (exit 2).
+func verifyGolangciConfig(ctx context.Context, execer runner.OSExecutor, env []string, dir, glPath string, ec *effectiveConfig, problems *[]string) ([]string, error) {
+	var data []byte
+	var verifyPath string
+	profile, embedded := runner.EmbeddedProfileName(ec.source)
+	if embedded {
+		b, err := kitassets.ProfileConfig(profile)
+		if err != nil {
+			*problems = append(*problems, fmt.Sprintf("golangci-lint config %s: %v (used by %s)", ec.source, err, attribution(ec.modules)))
+			return nil, nil
+		}
+		data = b
+	} else {
+		// The child resolves -c against dir, not the process CWD: always pass
+		// a canonical absolute path while displaying the original source.
+		verifyPath = modules.EvalSymlinks(ec.source)
+		b, err := os.ReadFile(verifyPath)
+		if err != nil {
+			*problems = append(*problems, fmt.Sprintf("golangci-lint config %s unreadable: %v (used by %s)", ec.source, err, attribution(ec.modules)))
+			return nil, nil
+		}
+		data = b
+	}
+	if glPath == "" {
+		return nil, nil // missing golangci-lint is already a problem
+	}
+	if embedded {
+		// config verify needs a real file; never leak the temp path.
+		tmpPath, err := materializeConfig(data)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.Remove(tmpPath) }()
+		verifyPath = tmpPath
+	}
+	res := execer.Run(ctx, dir, env, glPath, "config", "verify", "-c", verifyPath)
+	// Cancellation during verify must exit 2, not render as a problem.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if res.Err != nil || res.ExitCode != 0 {
+		out := strings.TrimSpace(verifyOutput(res))
+		// Never leak the temp profile filename; a real config's path stays.
+		if embedded {
+			out = sanitizeTempPath(out, verifyPath, ec.source)
+		}
+		*problems = append(*problems, fmt.Sprintf(
+			"golangci-lint config %s failed config verify (used by %s): %s",
+			ec.source, attribution(ec.modules), orSilent(out)))
+		return nil, nil
+	}
+	return auditGolangciSettings(ec.source, data), nil
+}
+
+// verifyOutput joins the non-empty trimmed stdout, stderr and exec error so a
+// failed run never degrades to "(no output)" while carrying the real cause.
+func verifyOutput(res runner.Result) string {
+	var parts []string
+	for _, part := range []string{string(res.Stdout), string(res.Stderr)} {
+		if s := strings.TrimSpace(part); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if res.Err != nil {
+		if s := strings.TrimSpace(res.Err.Error()); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// sanitizeTempPath replaces the temp file's raw path, its canonical form and
+// its basename with the logical source, whatever form the tool echoes back.
+func sanitizeTempPath(out, tmpPath, logicalSource string) string {
+	// Longest (canonical) form first: the raw path is a suffix of it.
+	out = strings.ReplaceAll(out, modules.EvalSymlinks(tmpPath), logicalSource)
+	out = strings.ReplaceAll(out, tmpPath, logicalSource)
+	out = strings.ReplaceAll(out, filepath.Base(tmpPath), logicalSource)
+	return out
+}
+
+// materializeConfig writes config bytes to a temp file for external tools
+// that require a path; the caller removes the file. Errors never carry the
+// temp filename (os errors unwrap to the bare errno).
+func materializeConfig(data []byte) (string, error) {
+	f, err := os.CreateTemp("", "kit-doctor-profile-*.golangci.yml")
+	if err != nil {
+		return "", fmt.Errorf("create temp profile config: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		// Report the bare errno: a *fs.PathError string would leak the temp path.
+		return "", fmt.Errorf("write temp profile config: %w", pathErrorCause(err))
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("close temp profile config: %w", pathErrorCause(err))
+	}
+	return f.Name(), nil
+}
+
+// pathErrorCause strips the path from a *fs.PathError so temp filenames never
+// reach error output.
+func pathErrorCause(err error) error {
+	var perr *fs.PathError
+	if errors.As(err, &perr) {
+		return perr.Err
+	}
+	return err
+}
+
+// auditGolangciSettings decodes valid golangci config bytes with structured
+// YAML (anchors, aliases and <<: merges handled by yaml.v3) and warns about
+// settings that silently suppress diagnostics. All YAML documents are
+// audited; decode errors are skipped: config verify already passed and the
+// audit must never invent problems.
+func auditGolangciSettings(source string, data []byte) []string {
+	var warnings []string
+	presetWarned, uniqWarned := false, false
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc struct {
+			Linters struct {
+				Exclusions struct {
+					Presets []string `yaml:"presets"`
+				} `yaml:"exclusions"`
+			} `yaml:"linters"`
+			Issues struct {
+				UniqByLine *bool `yaml:"uniq-by-line"`
+			} `yaml:"issues"`
+		}
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			// A *yaml.TypeError still leaves valid sibling fields decoded and
+			// the decoder advanced: audit this doc and continue.
+			var typeErr *yaml.TypeError
+			if !errors.As(err, &typeErr) {
+				break
+			}
+		}
+		if !presetWarned {
+			for _, preset := range doc.Linters.Exclusions.Presets {
+				if preset != "std-error-handling" {
+					continue
+				}
+				warnings = append(warnings, fmt.Sprintf(
+					"golangci-lint config %s: linters.exclusions.presets includes std-error-handling, which suppresses selected error-handling diagnostics (e.g. ignored Close() errors from errcheck); remove the preset and use narrowly justified exclusions instead",
+					source))
+				presetWarned = true
+				break
+			}
+		}
+		if !uniqWarned && doc.Issues.UniqByLine != nil && *doc.Issues.UniqByLine {
+			warnings = append(warnings, fmt.Sprintf(
+				"golangci-lint config %s: issues.uniq-by-line: true hides multiple diagnostics on one line; set issues.uniq-by-line: false",
+				source))
+			uniqWarned = true
+		}
+	}
+	return warnings
+}
+
+func attribution(modules []string) string {
+	if len(modules) == 0 {
+		return "no active module"
+	}
+	return strings.Join(modules, ", ")
+}
+
+func orSilent(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "(no output)"
+	}
+	return s
+}
+
+func contains(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedKeys(m map[string]*effectiveConfig) []string {
+	paths := make([]string, 0, len(m))
+	for p := range m {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // envLookup returns the last value for key in env (child-process env dedup
@@ -433,6 +807,12 @@ func renderText(rep Report) string {
 	if len(rep.Orphans) > 0 {
 		fmt.Fprintf(&b, "\nOrphan .go files: %s\n", strings.Join(rep.Orphans, ", "))
 	}
+	if len(rep.Warnings) > 0 {
+		b.WriteString("\nWarnings:\n")
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(&b, "  - %s\n", w)
+		}
+	}
 	if len(rep.Problems) > 0 {
 		b.WriteString("\nProblems:\n")
 		for _, p := range rep.Problems {
@@ -478,6 +858,12 @@ func renderMarkdown(rep Report) string {
 	}
 	if len(rep.Orphans) > 0 {
 		fmt.Fprintf(&b, "\n## Orphan .go files\n\n%s\n", strings.Join(mapList(rep.Orphans), " "))
+	}
+	if len(rep.Warnings) > 0 {
+		b.WriteString("\n## Warnings\n\n")
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(&b, "- %s\n", w)
+		}
 	}
 	if len(rep.Problems) > 0 {
 		b.WriteString("\n## Problems\n\n")

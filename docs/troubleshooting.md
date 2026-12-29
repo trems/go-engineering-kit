@@ -71,8 +71,11 @@ Consequences:
 
 ### `std-error-handling` preset neuters `errcheck`
 
-`issues.exclusions.presets: [std-error-handling]` excludes common `Close()`
-errors from `errcheck` (in experiments, findings dropped from 15 to 0). None of the
+`linters.exclusions.presets: [std-error-handling]` excludes common `Close()`
+errors from `errcheck` (in experiments, findings dropped from 15 to 0). Note
+that golangci-lint v2 rejects the old v1 location `issues.exclusions.presets` —
+the presets live under `linters.exclusions`. `gek doctor` warns about this
+preset in every effective config (see below). None of the
 kit profiles enables it (Minimal excludes only `fmt.Print*` output calls from
 `errcheck`). If an existing brownfield config has it,
 remove it or keep it only in a transitional profile and list your own narrow
@@ -103,6 +106,28 @@ exclusions instead (for example `fmt.Print*` output calls in `cmd/`/`cli/`).
 - If your config is still v1, run `golangci-lint migrate` and review the diff
   before enabling the kit profiles. `golangci-lint config verify -c <file>` must
   pass before committing config changes.
+
+### `gek doctor` config verification and warnings
+
+`gek doctor` validates every **distinct effective** golangci-lint config
+(local `.golangci.yml`, explicit `--config`, kit-root profile, or embedded
+profile — deduplicated and attributed to the active modules using them) by
+running `golangci-lint config verify` with the resolved binary. It also
+strictly parses every effective `archcheck.yaml`. Findings split into:
+
+- **Problems** (exit `1`): unreadable or invalid configs (malformed YAML,
+  missing/non-v2 `version`, unknown keys such as `issues.exclusions.presets`,
+  failed `config verify`), missing required tools, and coverage gaps. Each
+  names the config source and the modules it applies to. Exit `2` is reserved
+  for invalid flags/paths or cancellation.
+- **Warnings** (exit stays `0`): risky settings that silently suppress
+  diagnostics — `linters.exclusions.presets: [std-error-handling]` (neuters
+  `errcheck` Close() checks; see above) and `issues.uniq-by-line: true`
+  (hides multiple findings on one line) — plus toolchain drift when the
+  detected `go` or `golangci-lint` version differs from the verified versions
+  reported by `gek version`. Warnings render in a separate `Warnings:`
+  section (text), `## Warnings` (Markdown), and a `warnings` array (JSON),
+  distinct from `Problems`.
 
 ### Parallel `golangci-lint` runs and the lint lock
 
