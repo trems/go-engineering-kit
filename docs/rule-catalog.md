@@ -115,15 +115,31 @@ type aliases and generics; the config schema is in
 ### Rule explanations and version (`gek explain`, `gek archcheck -version`)
 
 ```sh
-gek explain --list                                  # all rule IDs and names
-gek explain [--format text|json|markdown] <RULE_ID>  # CLI also accepts a trailing --format
+gek explain --list                                  # legacy archcheck rule list (unchanged)
+gek explain --list --category gate                  # categories: all, archcheck, gate, linter
+gek explain --format json nilerr                    # CLI also accepts flags after the ID
 gek archcheck -version                              # standalone single argument only
 ```
 
-`gek explain` gives an offline explanation of each rule: reason, a bad
-example, a good example, the suggested fix, and the verified
-`archcheck.yaml` config keys (`ARCH005` experimental and disabled by
-default). Unknown rule IDs exit `2`. `gek archcheck -version` prints version,
+`gek explain` gives an offline explanation of each supported ID: category,
+what triggers it, why it matters, a concrete bad example, a good example, the
+smallest corrective action, and a narrow valid exception where relevant. The
+catalog covers the archcheck rules (`ARCH001`–`ARCH005`, with verified
+`archcheck.yaml` config keys; `ARCH005` experimental and disabled by
+default), every gate-integrity tag emitted by `gek gate-integrity`
+(`GATE-CONFIG`, `GATE-FILE`, `BARE-NOLINT`, `DTO-MARKER`, `TEST-SKIP`,
+`MAP-ANY-DOMAIN`, `EXCLUSION-RULE`, `CROSSCONV-WEAKEN`, `ANALYZER-DISABLED`,
+`EXEMPTION-WIDEN`, `SEVERITY-DOWNGRADE`, `GITIGNORE-HIDDEN`,
+`BUILD-TAG-ADDED`, `TEST-FILE-DELETED`, `SUPPRESSION-ADDED`), and every
+linter enabled by the shipped minimal/standard/strict profiles plus common
+optional golangci-lint diagnostics. Lookups are case-insensitive; unknown IDs
+exit `2`. The unfiltered `--list` (and no-argument listing) stays the legacy
+five-item archcheck list; `--list --category archcheck` selects the same
+output, `all` groups text/Markdown by category and returns a flat JSON array
+with category metadata. A coverage test derives the expected gate tags from
+the gate emitter source and the linter set from the embedded profile YAML, so
+a new tag or enabled linter without an explanation fails the build.
+`gek archcheck -version` prints version,
 commit (default `unknown` for source builds), build date, and Go runtime
 version; mixed arguments fall through to normal analysis and fail closed.
 
@@ -392,7 +408,7 @@ findings in all of:
 | `gitlab` | GitLab Code Quality JSON array | severity map `critical`/`minor`/`info`; SHA-256 fingerprints stable under line shifts; paths repo-relative even under `--dir`; pathless findings are omitted, not fabricated; a finding with a path but no line is clamped to line 1 |
 | `sarif` | GitHub SARIF 2.1.0 log | severity map `error`/`warning`/`note`; deduplicated rules; URI-escaped relative paths; `locations` omitted for locationless findings; `region` omitted when line < 1; `partialFingerprints["gek/v1"]` stable under line shifts |
 | `summary` | concise Markdown review summary | counts, gate status/findings, top 10 findings, and a note when a comparison is unavailable. Includes an `Exceptions & Suppressions` section before the top findings whenever gate findings or positive suppression deltas exist |
-| `agent` | compact plain-text agent report | `STATUS: PASS/FAIL` header with counts, an anti-gaming rule line, run errors, `EXCEPTIONS & SUPPRESSIONS` (gate findings + positive suppression deltas) before `FINDINGS`, and deduplicated single-line `HINTS` per fired rule — `ARCH001`–`ARCH005` hints derive from the `gek explain` fix text; hints appear only for rules that actually fired. `STATUS` mirrors the effective process verdict: `PASS` iff the exit code is 0, `FAIL` on exit 1 or 2 — so `--report-only` keeps `PASS` (counts and details retained), `--fail-on-gate`/`--fail-on-advisory` flip `STATUS` to `FAIL` when they fire, and any emitted agent report for exit 2 is `FAIL` (early setup errors may print only stderr) |
+| `agent` | compact plain-text agent report | `STATUS: PASS/FAIL` header with counts, an anti-gaming rule line, run errors, `EXCEPTIONS & SUPPRESSIONS` (gate findings + positive suppression deltas) before `FINDINGS`, and deduplicated single-line `HINTS` per fired rule — hints for every known ID (`ARCH001`–`ARCH005`, gate tags, linters) derive from the shared `gek explain` catalog fix text; hints appear only for rules that actually fired. `STATUS` mirrors the effective process verdict: `PASS` iff the exit code is 0, `FAIL` on exit 1 or 2 — so `--report-only` keeps `PASS` (counts and details retained), `--fail-on-gate`/`--fail-on-advisory` flip `STATUS` to `FAIL` when they fire, and any emitted agent report for exit 2 is `FAIL` (early setup errors may print only stderr) |
 
 Identical duplicate findings get distinct fingerprints (multiset-safe), and
 fingerprint assignment does not depend on report ordering. **Gate exit codes

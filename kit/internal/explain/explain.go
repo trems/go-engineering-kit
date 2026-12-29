@@ -1,5 +1,6 @@
 // Package explain provides offline, human- and machine-readable explanations
-// for archcheck rules ARCH001–ARCH005.
+// for the archcheck rules (ARCH001–ARCH005), gate-integrity tags, and known
+// linter/formatter diagnostics.
 package explain
 
 import (
@@ -8,7 +9,9 @@ import (
 	"strings"
 )
 
-// Rule describes a single archcheck rule for `gek explain`.
+// Rule describes a single rule for `gek explain`. Category is empty for the
+// legacy ARCH rules so their JSON shape stays unchanged; it is filled in for
+// gate/linter/formatter entries and for category list output.
 type Rule struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -20,6 +23,7 @@ type Rule struct {
 	GoodExample     string   `json:"good_example"`
 	Fix             string   `json:"fix"`
 	ConfigOptions   []string `json:"config_options,omitempty"`
+	Category        string   `json:"category,omitempty"`
 }
 
 func rules() []Rule {
@@ -201,24 +205,20 @@ func List() []Rule {
 	return rules()
 }
 
-// Lookup finds a rule by ID, matching case-insensitively and accepting plain
-// ("ARCH002", "arch002") or bracketed ("[ARCH002]") forms.
+// Lookup finds a rule by ID across all categories (archcheck, gate, linter,
+// formatter), matching case-insensitively and accepting plain ("ARCH002",
+// "arch002", "nilerr") or bracketed ("[ARCH002]") forms.
 func Lookup(id string) (Rule, bool) {
-	norm := normalizeID(id)
-	for _, r := range rules() {
-		if r.ID == norm {
+	s := strings.TrimSpace(id)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	for _, r := range allRules() {
+		if strings.EqualFold(r.ID, s) {
 			return r, true
 		}
 	}
 	return Rule{}, false
-}
-
-func normalizeID(raw string) string {
-	s := strings.TrimSpace(raw)
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
-		s = strings.TrimSpace(s[1 : len(s)-1])
-	}
-	return strings.ToUpper(s)
 }
 
 func validIDs() []string {
@@ -240,11 +240,12 @@ func normalizeFormat(format string) (string, error) {
 	}
 }
 
-// Explain renders one archcheck rule explanation in text, json, or markdown.
+// Explain renders one rule explanation (archcheck, gate, linter, or
+// formatter) in text, json, or markdown.
 func Explain(id, format string) (string, error) {
 	rule, ok := Lookup(id)
 	if !ok {
-		return "", fmt.Errorf("unknown rule %q (valid IDs: %s)", id, strings.Join(validIDs(), ", "))
+		return "", fmt.Errorf("unknown rule %q (archcheck IDs: %s; run `gek explain --list --category all` for every supported ID)", id, strings.Join(validIDs(), ", "))
 	}
 	f, err := normalizeFormat(format)
 	if err != nil {
@@ -299,6 +300,9 @@ func statusLabel(r Rule) string {
 func renderRuleText(r Rule) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[%s] %s (%s)\n", r.ID, r.Name, statusLabel(r))
+	if r.Category != "" {
+		fmt.Fprintf(&b, "Category: %s\n", r.Category)
+	}
 	fmt.Fprintf(&b, "\nSummary:\n  %s\n", r.Summary)
 	fmt.Fprintf(&b, "\nReason:\n  %s\n", r.Reason)
 	b.WriteString("\nBad example:\n")
@@ -326,14 +330,21 @@ func writeIndented(b *strings.Builder, text, prefix string) {
 func renderRuleMarkdown(r Rule) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", r.ID, r.Name)
+	if r.Category != "" {
+		fmt.Fprintf(&b, "- **Category:** `%s`\n", r.Category)
+	}
 	fmt.Fprintf(&b, "- **Default severity:** `%s`\n", r.DefaultSeverity)
 	if r.Experimental {
 		b.WriteString("- **Status:** experimental (disabled by default; omit `passthrough:` to keep `off`)\n")
 	}
 	fmt.Fprintf(&b, "\n## Summary\n\n%s\n", r.Summary)
 	fmt.Fprintf(&b, "\n## Reason\n\n%s\n", r.Reason)
-	fmt.Fprintf(&b, "\n## Bad Example\n\n```go\n%s\n```\n", r.BadExample)
-	fmt.Fprintf(&b, "\n## Good Example\n\n```go\n%s\n```\n", r.GoodExample)
+	lang := "go"
+	if r.Category == "gate" {
+		lang = "" // gate examples are YAML/shell, not Go
+	}
+	fmt.Fprintf(&b, "\n## Bad Example\n\n```%s\n%s\n```\n", lang, r.BadExample)
+	fmt.Fprintf(&b, "\n## Good Example\n\n```%s\n%s\n```\n", lang, r.GoodExample)
 	fmt.Fprintf(&b, "\n## Fix\n\n%s\n", r.Fix)
 	if len(r.ConfigOptions) > 0 {
 		b.WriteString("\n## Configuration Options (`archcheck.yaml`)\n\n")
@@ -374,4 +385,144 @@ func renderListMarkdown(all []Rule) string {
 
 func mdEscape(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ")
+}
+
+// ListCategory returns the rules for a category ("all", "archcheck", "gate",
+// "linter") in stable order, with category metadata filled in. "formatter" is
+// entry metadata (queryable via Lookup), not a selectable list category.
+func ListCategory(category string) ([]Rule, error) {
+	cat := strings.ToLower(strings.TrimSpace(category))
+	switch cat {
+	case "all", "archcheck", "gate", "linter":
+	default:
+		return nil, fmt.Errorf("invalid category %q (want all, archcheck, gate, linter)", category)
+	}
+	var out []Rule
+	for _, r := range allRules() {
+		if ruleCategory(r) == cat || (cat == "all") {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("invalid category %q (want all, archcheck, gate, linter)", category)
+	}
+	return withCategory(out), nil
+}
+
+// ruleCategory reports a rule's category; legacy ARCH entries (blank
+// Category) are the archcheck category.
+func ruleCategory(r Rule) string {
+	if r.Category == "" {
+		return "archcheck"
+	}
+	return r.Category
+}
+
+func categoryOrder() []string {
+	return []string{"archcheck", "gate", "linter", "formatter"}
+}
+
+func categoryTitles() map[string]string {
+	return map[string]string{
+		"archcheck": "archcheck rules",
+		"gate":      "gate-integrity tags",
+		"linter":    "linter rules",
+		"formatter": "formatters",
+	}
+}
+
+// withCategory returns copies with the category filled in for legacy ARCH
+// entries so list output always carries category metadata.
+func withCategory(rules []Rule) []Rule {
+	out := make([]Rule, len(rules))
+	for i, r := range rules {
+		r.Category = ruleCategory(r)
+		out[i] = r
+	}
+	return out
+}
+
+// RenderCategoryList renders a category listing in text, json, or markdown.
+// The "archcheck" category renders the exact legacy list bytes; "all" groups
+// text/markdown by category; json is always a flat deterministic array.
+func RenderCategoryList(category, format string) (string, error) {
+	f, err := normalizeFormat(format)
+	if err != nil {
+		return "", err
+	}
+	cat := strings.ToLower(strings.TrimSpace(category))
+	if cat == "archcheck" {
+		return RenderList(format)
+	}
+	rules, err := ListCategory(category)
+	if err != nil {
+		return "", err
+	}
+	switch f {
+	case "json":
+		return marshalJSON(rules)
+	case "text":
+		return renderCategoryText(cat, rules), nil
+	default:
+		return renderCategoryMarkdown(cat, rules), nil
+	}
+}
+
+func renderCategoryText(cat string, rules []Rule) string {
+	var b strings.Builder
+	if cat == "all" {
+		b.WriteString("explained rules by category:\n")
+		for _, c := range categoryOrder() {
+			fmt.Fprintf(&b, "\n%s:\n", categoryTitles()[c])
+			for _, r := range rules {
+				if r.Category == c {
+					writeListEntry(&b, r)
+				}
+			}
+		}
+		return b.String()
+	}
+	fmt.Fprintf(&b, "%s:\n", categoryTitles()[cat])
+	for _, r := range rules {
+		writeListEntry(&b, r)
+	}
+	return b.String()
+}
+
+func writeListEntry(b *strings.Builder, r Rule) {
+	sev := r.DefaultSeverity
+	if r.Experimental {
+		sev += " (experimental, off by default)"
+	}
+	fmt.Fprintf(b, "  %s  %-14s  %s\n    %s\n", r.ID, r.Name, sev, r.Summary)
+}
+
+func renderCategoryMarkdown(cat string, rules []Rule) string {
+	var b strings.Builder
+	b.WriteString("# Rule Explanations\n")
+	writeGroup := func(title string, group []Rule) {
+		fmt.Fprintf(&b, "\n## %s\n\n", title)
+		b.WriteString("| ID | Name | Default Severity | Summary |\n|---|---|---|---|\n")
+		for _, r := range group {
+			sev := "`" + r.DefaultSeverity + "`"
+			if r.Experimental {
+				sev += " (experimental, off by default)"
+			}
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s |\n", r.ID, r.Name, sev, mdEscape(r.Summary))
+		}
+	}
+	if cat == "all" {
+		for _, c := range categoryOrder() {
+			var group []Rule
+			for _, r := range rules {
+				if r.Category == c {
+					group = append(group, r)
+				}
+			}
+			writeGroup(categoryTitles()[c], group)
+		}
+		return b.String()
+	}
+	writeGroup(categoryTitles()[cat], rules)
+	return b.String()
 }
