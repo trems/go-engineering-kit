@@ -41,8 +41,9 @@ concurrency:
 env:
   GO_VERSION: "1.27.4"
   GOLANGCI_LINT_VERSION: "v2.16.0"
-  # Pin to a released tag (e.g. v0.6.0) in real pipelines.
-  GEK_VERSION: "v0.6.0"
+  # Temporary immutable post-#11 commit pin (pseudo-version v0.6.1-0.20261229111318-83a95ba81a35).
+  # Published tag v0.6.0 predates embedded archcheck (#11); update to the next post-#11 release tag once cut.
+  GEK_VERSION: "83a95ba81a35209a0d26eb8896b7c986350a3706"
   # "brownfield" runs race tests on PRs; "greenfield" runs full `gek verify`.
   KIT_MODE: "brownfield"
 

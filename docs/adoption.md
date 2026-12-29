@@ -16,7 +16,17 @@ schema; another v2 release works after `config verify`), `git`, and the single
 built from source with `go build -o bin/gek ./kit/cmd/gek`; offline variant
 with a warm module cache: `CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek`).
 `gek` embeds `archcheck` (`gek archcheck`), linter profiles, and templates — no
-separate `archcheck` binary is required. Run `gek version` to print the
+separate `archcheck` binary is required.
+
+> **Version pin warning:** the published tag `v0.6.0` — and `@latest`, until a
+> post-#11 tag is released — predates the single-binary embedded `archcheck`
+> (#11) and would require a standalone `archcheck` install. Until the next
+> post-#11 release tag is cut, install the verified interim commit pin
+> `83a95ba81a35209a0d26eb8896b7c986350a3706` (resolved Go pseudo-version
+> `v0.6.1-0.20261229111318-83a95ba81a35`), or a post-#11 release tag once
+> published. Never pin `@latest` in CI.
+
+Run `gek version` to print the
 version, commit, build date, Go runtime version, and the supported toolchain
 matrix (Go 1.27.4, golangci-lint 2.16.0, built-in `archcheck` matching `gek`;
 `gek archcheck -version` works as a standalone single argument only).

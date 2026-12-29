@@ -8,8 +8,8 @@ only sets up cached tools).
 > **Test status:** `gek` subcommands and gate-integrity logic are tested
 > locally by the kit's Go and shell test suites. Both CI examples (GitLab
 > `ci/gitlab/.gitlab-ci.yml` and GitHub `ci/github/go-quality.yml`) are
-> syntax-validated and schema-reviewed, but have **not** been executed on live
-> remote runners. Expect to adjust image names, runner tags, proxy settings,
+> syntax-validated and schema-reviewed, but have **not** been executed on live remote runners.
+> Expect to adjust image names, runner tags, proxy settings,
 > and artifact policies.
 
 > **Corporate CI adapter boundary:** this pipeline is a standalone example.
@@ -32,6 +32,15 @@ analyzers (`gek archcheck`), linter profiles, and templates in a single binary,
 so no separate `archcheck` install or kit checkout is needed. Teams on Go 1.24+
 can alternatively pin `gek` via `go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@<version>`
 and invoke `go tool gek` directly.
+
+> **Version pin:** the example pipelines currently pin
+> `GEK_VERSION: "83a95ba81a35209a0d26eb8896b7c986350a3706"` — a temporary,
+> immutable post-#11 commit (resolved Go pseudo-version
+> `v0.6.1-0.20261229111318-83a95ba81a35`). The published tag `v0.6.0`
+> predates the single-binary embedded `archcheck` (#11) and would require a
+> standalone `archcheck` install, so do not use `v0.6.0` or `@latest`. Once a
+> post-#11 release tag is cut, moving this pin to the new tag is a separate,
+> explicit maintainer step.
 
 Validate the pipeline with CI Lint on the target instance. Keep
 `cache:key:files` within your instance's entry limit (e.g. `go.sum` on

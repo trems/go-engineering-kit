@@ -82,3 +82,24 @@ jobs:
         run: |
           set -euo pipefail
           sh tests/verify_all.sh
+
+      # Strictly AFTER the offline verify_all.sh: real consumer-install smoke
+      # of the gek ref pinned in the consumer CI example (network required).
+      # Reads the pin from ci/github/go-quality.yml so both stay in lockstep;
+      # never creates tags or releases.
+      - name: Extract pinned GEK_VERSION from consumer CI example
+        run: |
+          set -euo pipefail
+          GEK_VERSION="$(sed -n 's/^[[:space:]]*GEK_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' ci/github/go-quality.yml)"
+          if [ -z "$GEK_VERSION" ]; then
+            echo "ERROR: could not extract GEK_VERSION from ci/github/go-quality.yml" >&2
+            exit 1
+          fi
+          echo "GEK_VERSION=$GEK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Consumer-install smoke on pinned ref (tests/smoke_consumer.sh)
+        env:
+          GEK_SMOKE_REF: ${{ env.GEK_VERSION }}
+        run: |
+          set -euo pipefail
+          sh tests/smoke_consumer.sh "$GEK_SMOKE_REF"
