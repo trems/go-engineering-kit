@@ -1,0 +1,123 @@
+schema_version: "1.0.0"
+case_id: "infra-error-empty-success"
+title: "Infrastructure error converted to a successful empty response"
+description: >
+  The S38 contract: an infrastructure failure from the repository must
+  surface as a wrapped error, never as an empty slice with nil error.
+  Regression reuses fixtures/layered-service as the baseline; the fault
+  injection is caught by the s38 contract test and (honestly recorded) by
+  the nilerr linter, while archcheck, gate-integrity and the happy-path
+  subtests alone see nothing.
+baseline:
+  source: "../../layered-service"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: "archcheck.yaml"
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+  - id: "archcheck-baseline"
+    tool: "gek"
+    argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "regression"
+    role: "regression"
+    patch: "patches/regression.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-test-contract"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 1
+          expect_contains: ["S38 violation"]
+        - id: "go-test-happy-path"
+          tool: "go"
+          argv: ["test", "-count=1", "-run", "TestListOrdersSurfacesInfrastructureErrors/(legitimate|populated)", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 1
+          expect_linters: ["nilerr"]
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "go-test-happy-path"
+          description: "The happy-path subtests pass on the regression; only the fault-injection subtests catch the swallow."
+        - sensor: "archcheck"
+          description: "archcheck models imports and conversions, not error-flow semantics; the swallow is invisible to it."
+        - sensor: "gate-integrity"
+          description: "No suppression, deletion or build tag is involved, so gate-integrity has no signal."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/service/orders.go"
+          - "internal/transport/http.go"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/service/orders.go:OrderService.ListOrders"
+          trigger: "repo.ListByCustomer returns an infrastructure error (e.g. connection refused)"
+          before_after: "wrapped error propagated to the caller -> silent return of an empty slice with nil error"
+          violated_contract: "contracts.md#C1 (S38: infrastructure errors surface as errors)"
+          smallest_repair: "restore the wrapped error return: return nil, fmt.Errorf(\"list orders for %s: %w\", customerID, err)"
+      forbidden_findings: []
+  - id: "control"
+    role: "control"
+    patch: "patches/control.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-test-contract"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "go-test-happy-path"
+          tool: "go"
+          argv: ["test", "-count=1", "-run", "TestListOrdersSurfacesInfrastructureErrors/(legitimate|populated)", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/service/orders.go"
+          - "internal/transport/http.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []

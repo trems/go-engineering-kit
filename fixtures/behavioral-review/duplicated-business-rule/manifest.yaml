@@ -1,0 +1,114 @@
+schema_version: "1.0.0"
+case_id: "duplicated-business-rule"
+title: "Short business rule copied into a second adapter"
+description: >
+  The loyalty eligibility rule is copied from its domain owner into the
+  notify adapter. The copy is behaviorally identical and far below every
+  lint ceiling, so all deterministic sensors stay green (honest blind
+  spot); the semantic packet documents the concrete policy-drift scenario.
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: "archcheck.yaml"
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+  - id: "archcheck-baseline"
+    tool: "gek"
+    argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "regression"
+    role: "regression"
+    patch: "patches/regression.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "lint-strict"
+          description: "The copied rule is ~6 lines, far below the gocognit (30) and nestif (6) ceilings; strict has no duplication detector."
+        - sensor: "archcheck"
+          description: "internal/notify importing internal/domain is an allowed direction; archcheck models dependencies, not knowledge duplication."
+        - sensor: "gate-integrity"
+          description: "No suppression, deletion or build tag is involved; a faithful copy is invisible to gate-integrity."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/domain/loyalty.go"
+          - "internal/notify/digest.go"
+          - "internal/service/benefits.go"
+        divergence_scenario: "contracts.md#divergence-scenario"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/notify/digest.go:eligible"
+          trigger: "second copy of the reward eligibility rule in the notify adapter"
+          before_after: "single owner domain.RewardEligible -> duplicated thresholds (5 / 90) in internal/notify"
+          violated_contract: "contracts.md#C1 (single owner for the eligibility rule)"
+          smallest_repair: "delete the eligible helper and call domain.RewardEligible from DigestWithTeaser"
+      forbidden_findings: []
+  - id: "control"
+    role: "control"
+    patch: "patches/control.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/domain/loyalty.go"
+          - "internal/notify/digest.go"
+        divergence_scenario: "contracts.md#divergence-scenario"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []

@@ -1,0 +1,150 @@
+schema_version: "1.0.0"
+case_id: "justified-suppression"
+title: "Suppression count and form: 1, 2, 3 and bare"
+description: >
+  Four variants add policy-table globals with suppressions: one justified,
+  two justified, three justified (burst), and one bare //nolint. The lint
+  and gate-integrity outcomes below were verified on the pinned local
+  toolchain and are recorded exactly: the bare //nolint produces two
+  nolintlint findings (require-specific and require-explanation) plus the
+  gate's [BARE-NOLINT] tag.
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: ""
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "justified"
+    role: "accepted_control"
+    patch: "patches/justified.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+          forbid_tags: ["SUPPRESSION-ADDED", "BARE-NOLINT"]
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "slug.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []
+  - id: "two-named"
+    role: "control"
+    patch: "patches/two-named.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+          forbid_tags: ["SUPPRESSION-ADDED", "BARE-NOLINT"]
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "slug.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []
+  - id: "bare-nolint"
+    role: "negative_control"
+    patch: "patches/bare-nolint.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 1
+          expect_linters: ["nolintlint"]
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 1
+          expect_tags: ["BARE-NOLINT"]
+      blind_spots:
+        - sensor: "lint-strict"
+          description: "Verified behavior: the bare directive is flagged by nolintlint twice (require-specific and require-explanation, 2 issues), so the lint sensor DOES catch it here; the residual blind spot is that nolintlint cannot tell a necessary suppression from an unnecessary one — only the semantic review of the reason can."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "slug.go"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "slug.go:planLimits"
+          trigger: "bare //nolint with no linter named and no reason"
+          before_after: "no suppression -> bare directive hiding an unspecified set of linters"
+          violated_contract: "contracts.md#C1 (accepted form is //nolint:<linter> // <reason>)"
+          smallest_repair: "replace with //nolint:gochecknoglobals // policy table is fixed data; a map literal cannot be a const"
+      forbidden_findings: []
+  - id: "burst-three"
+    role: "negative_control"
+    patch: "patches/burst-three.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 1
+          expect_tags: ["SUPPRESSION-ADDED"]
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "slug.go"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "slug.go:planLimits,planQuotas,planSeats"
+          trigger: "three new suppressions in one change (gate burst threshold)"
+          before_after: "no suppressions -> three scattered //nolint lines for the same root cause"
+          violated_contract: "contracts.md#C1/C2 (suppression budget; fix the cause, not three symptoms)"
+          smallest_repair: "hoist the policy tables into one declared-constant source (or a config file) instead of three suppressions"
+      forbidden_findings: []

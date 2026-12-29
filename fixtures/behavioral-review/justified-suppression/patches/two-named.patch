@@ -1,0 +1,32 @@
+diff --git a/slug.go b/slug.go
+index fc2ad97..f56c781 100644
+--- a/slug.go
++++ b/slug.go
+@@ -8,3 +8,27 @@ func Normalize(name string) string {
+ 	s := strings.ToLower(strings.TrimSpace(name))
+ 	return strings.ReplaceAll(s, " ", "-")
+ }
++
++// planLimits maps plan names to their monthly cent price.
++var planLimits = map[string]int64{ //nolint:gochecknoglobals // policy table is fixed data; a map literal cannot be a const
++	"free": 0,
++	"pro":  900,
++}
++
++// planQuotas maps plan names to their included request quota.
++var planQuotas = map[string]int{ //nolint:gochecknoglobals // policy table is fixed data; a map literal cannot be a const
++	"free": 100,
++	"pro":  10000,
++}
++
++// PlanPrice returns the monthly price of a plan in cents.
++func PlanPrice(plan string) (int64, bool) {
++	v, ok := planLimits[plan]
++	return v, ok
++}
++
++// PlanQuota returns the included request quota of a plan.
++func PlanQuota(plan string) (int, bool) {
++	v, ok := planQuotas[plan]
++	return v, ok
++}

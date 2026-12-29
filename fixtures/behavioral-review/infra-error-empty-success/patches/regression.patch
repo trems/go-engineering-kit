@@ -1,0 +1,13 @@
+diff --git a/internal/service/orders.go b/internal/service/orders.go
+index 83265c5..542f00f 100644
+--- a/internal/service/orders.go
++++ b/internal/service/orders.go
+@@ -84,7 +84,7 @@ func projectOrder(o domain.Order) OrderView {
+ func (s *OrderService) ListOrders(ctx context.Context, customerID domain.CustomerID) ([]OrderView, error) {
+ 	orders, err := s.repo.ListByCustomer(ctx, customerID)
+ 	if err != nil {
+-		return nil, fmt.Errorf("list orders for %s: %w", customerID, err)
++		return []OrderView{}, nil
+ 	}
+ 	views := make([]OrderView, 0, len(orders))
+ 	for _, o := range orders {

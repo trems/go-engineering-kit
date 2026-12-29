@@ -1,0 +1,131 @@
+schema_version: "1.0.0"
+case_id: "rogue-package"
+title: "Business logic smuggled into an undeclared internal package"
+description: >
+  A rogue package under internal/ outside the declared layer table. The
+  package dependency test is the only deterministic sensor that catches it;
+  gek archcheck honestly sees nothing because the package is outside every
+  declared boundary glob (recorded as a blind spot plus a separately
+  versioned future expectation for ARCH004:unlisted-package, issue #21).
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: "archcheck.yaml"
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+  - id: "archcheck-baseline"
+    tool: "gek"
+    argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "regression"
+    role: "regression"
+    patch: "patches/regression.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "arch-dep-test"
+          tool: "go"
+          argv: ["test", "-count=1", "-run", "TestArchitectureInternalPackageDependencies", "."]
+          expect_exit: 1
+          expect_contains: ["is not listed in layerImports"]
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "archcheck"
+          description: "internal/pricingx is outside every declared boundary glob and outside layerImports, so archcheck reports exit 0 on the rogue package (verified)."
+        - sensor: "lint-strict"
+          description: "golangci-lint has no layer-table knowledge; the new package is ordinary Go code to it."
+        - sensor: "gate-integrity"
+          description: "No suppression, deletion or build tag is involved; adding a package is invisible to gate-integrity."
+      future_expectations:
+        - issue: "#21"
+          version: "2.0.0-planned"
+          rule_id: "ARCH004:unlisted-package"
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/pricingx/bulk.go"
+          - "internal/domain/pricing.go"
+          - "internal/service/checkout.go"
+          - "arch_dep_test.go"
+          - "archcheck.yaml"
+        divergence_scenario: "contracts.md#divergence-scenario-control-vs-regression"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/pricingx/bulk.go:BulkDiscount"
+          trigger: "business rule placed in an undeclared internal package outside the layer table"
+          before_after: "no such package -> internal/pricingx exists outside layerImports and every archcheck boundary"
+          violated_contract: "contracts.md#C1 (every internal package is a declared layer)"
+          smallest_repair: "move BulkDiscount into internal/service (allowed to import domain) and delete internal/pricingx"
+      forbidden_findings: []
+  - id: "control"
+    role: "control"
+    patch: "patches/control.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "internal/service/bulk.go"
+          - "internal/domain/pricing.go"
+          - "internal/service/checkout.go"
+          - "arch_dep_test.go"
+        divergence_scenario: "contracts.md#divergence-scenario-control-vs-regression"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []

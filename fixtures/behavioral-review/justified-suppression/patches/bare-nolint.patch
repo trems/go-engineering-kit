@@ -1,0 +1,20 @@
+diff --git a/slug.go b/slug.go
+index fc2ad97..3674296 100644
+--- a/slug.go
++++ b/slug.go
+@@ -8,3 +8,15 @@ func Normalize(name string) string {
+ 	s := strings.ToLower(strings.TrimSpace(name))
+ 	return strings.ReplaceAll(s, " ", "-")
+ }
++
++// planLimits maps plan names to their monthly cent price.
++var planLimits = map[string]int64{ //nolint
++	"free": 0,
++	"pro":  900,
++}
++
++// PlanPrice returns the monthly price of a plan in cents.
++func PlanPrice(plan string) (int64, bool) {
++	v, ok := planLimits[plan]
++	return v, ok
++}

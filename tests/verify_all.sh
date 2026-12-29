@@ -101,6 +101,11 @@ fi
 
 step "suite: s38 semantic" "sh '$TESTS_DIR/test_s38_semantic.sh'"
 step "suite: gate integrity" "sh '$TESTS_DIR/test_gate_integrity.sh'"
+if [ -f "$TESTS_DIR/test_behavioral_review.sh" ]; then
+	step "suite: behavioral review" "sh '$TESTS_DIR/test_behavioral_review.sh'"
+else
+	skip_step "suite: behavioral review" "test_behavioral_review.sh missing"
+fi
 step "suite: makefile & ci" "sh '$TESTS_DIR/test_makefile_and_ci.sh'"
 # Skip (never silently pass) if the suite script is absent — sandbox copies
 # of verify_all stub only a subset of suites, and a missing suite must keep

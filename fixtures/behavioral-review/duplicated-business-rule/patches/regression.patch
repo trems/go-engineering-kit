@@ -1,0 +1,41 @@
+diff --git a/internal/notify/digest.go b/internal/notify/digest.go
+index 85a60b3..c8b501c 100644
+--- a/internal/notify/digest.go
++++ b/internal/notify/digest.go
+@@ -1,9 +1,35 @@
+ // Package notify renders customer-facing digests.
+ package notify
+ 
+-import "fmt"
++import (
++	"fmt"
++
++	"example.com/dupe/internal/domain"
++)
+ 
+ // Digest renders the monthly digest line for a member.
+ func Digest(orders, daysSinceActive int) string {
+ 	return fmt.Sprintf("orders=%d inactive_days=%d", orders, daysSinceActive)
+ }
++
++// minEligibleOrders and maxInactivityDays mirror the loyalty policy for
++// digest filtering.
++const (
++	minEligibleOrders = 5
++	maxInactivityDays = 90
++)
++
++// eligible reports whether the member should see the reward teaser in the
++// digest (copy of the domain eligibility rule for digest filtering).
++func eligible(m domain.Member) bool {
++	return m.Orders >= minEligibleOrders && m.DaysSinceActive <= maxInactivityDays
++}
++
++// DigestWithTeaser renders the digest line with the reward teaser applied.
++func DigestWithTeaser(m domain.Member) string {
++	line := Digest(m.Orders, m.DaysSinceActive)
++	if eligible(m) {
++		return line + " +reward-teaser"
++	}
++	return line
++}

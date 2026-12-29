@@ -1,0 +1,43 @@
+diff --git a/coupon.go b/coupon.go
+index 9452e6b..ec1a469 100644
+--- a/coupon.go
++++ b/coupon.go
+@@ -4,6 +4,7 @@ package shop
+ 
+ import (
+ 	"errors"
++	"fmt"
+ 	"time"
+ )
+ 
+@@ -21,11 +22,12 @@ type Coupon struct {
+ // NewCoupon builds a coupon expiring at the given instant.
+ func NewCoupon(expires time.Time) Coupon { return Coupon{expires: expires} }
+ 
+-// Discount returns the exact discount in cents, or ErrExpiredCoupon once
+-// the coupon has expired. now exactly at expiry is still valid.
++// Discount returns the exact discount in cents, or an error wrapping
++// ErrExpiredCoupon once the coupon has expired. now exactly at expiry is
++// still valid.
+ func (c Coupon) Discount(now time.Time) (int64, error) {
+ 	if now.After(c.expires) {
+-		return 0, ErrExpiredCoupon
++		return 0, fmt.Errorf("coupon expired at %s: %w", c.expires.Format(time.RFC3339), ErrExpiredCoupon)
+ 	}
+ 	return birthdayDiscountCents, nil
+ }
+diff --git a/coupon_test.go b/coupon_test.go
+index 8feb094..9a988b2 100644
+--- a/coupon_test.go
++++ b/coupon_test.go
+@@ -22,4 +22,10 @@ func TestCouponDiscount(t *testing.T) {
+ 	if !errors.Is(err, ErrExpiredCoupon) {
+ 		t.Fatalf("want ErrExpiredCoupon, got %v", err)
+ 	}
++
++	// Boundary: the exact expiry instant is still active.
++	got, err = c.Discount(c.expires)
++	if err != nil || got != 250 {
++		t.Fatalf("boundary: discount=%d err=%v", got, err)
++	}
+ }
