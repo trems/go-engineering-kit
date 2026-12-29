@@ -73,15 +73,16 @@ fails closed with exit `2` instead of passing silently. `gek verify` reports
 
 ## Install via go install
 
-`v0.5.1` is the first release with the canonical module paths, so `go install`
-works (`v0.5.0` used the old `go-engineering-kit` module path):
+`v0.5.1` onward supports `go install` via the canonical module paths
+(`v0.6.0` adds the M8 audit-only design telemetry signals; `v0.5.1` remains the
+latest release with published checksummed GitHub Release archives):
 
 ```sh
-go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.5.1
-go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.5.1
+go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.6.0
+go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.6.0
 ```
 
-`archcheck@v0.5.1` resolves via the nested module tag `archcheck/v0.5.1`.
+`archcheck@v0.6.0` resolves via the nested module tag `archcheck/v0.6.0`.
 Plain `go install` builds without `-ldflags -X`, so `gek version` reports the
 default dev stamp (`0.4.0-dev`, `commit unknown`); use the GitHub Release
 archives below if you need stamped release version metadata.
@@ -240,12 +241,18 @@ gek audit --design-metrics --report-only
 gek diff --base origin/main --design-metrics --format markdown
 ```
 
-Review Radar highlights shallow APIs, wide interfaces, high fan-out and long
-functions. `gek diff --design-metrics` compares touched packages with the
-merge-base, skips packages with zero selected files on both sides, and tracks
-both baseline and working-tree ownership when `go.mod` boundaries change.
+Review Radar highlights shallow APIs, wide interfaces, high fan-out, and long
+functions, plus the M8 audit-only signals: logical layer dependency cycles
+(`layer-cycle`), temporal co-change coupling (`temporal-coupling`),
+suppression inventory/delta (`suppression-inventory`, `new-suppressions`),
+exported API growth (`exported-api-growth`), and direct `go.mod` dependency
+drift (`dependency-drift`). `gek diff --design-metrics` compares touched
+packages with the merge-base, skips packages with zero selected files on both
+sides, and tracks both baseline and working-tree ownership when `go.mod`
+boundaries change.
 [Metrics](docs/rule-catalog.md#informational-design-telemetry---design-metrics---explain-metrics)
-are informational. Ordinary blocking findings still fail the incremental check.
+are strictly informational and never affect exit codes. Ordinary blocking
+findings still fail the incremental check.
 
 ### Report formats and cross-revision comparison
 

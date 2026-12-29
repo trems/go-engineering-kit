@@ -79,8 +79,33 @@ func CollectDeltaWithBaseline(ctx context.Context, gitRoot, mergeBase, scopeRoot
 		out.Packages = append(out.Packages, pkgs...)
 		out.Signals = append(out.Signals, signals...)
 	}
-	// Global sort so multi-module ordering matches Collect's (ID, Module, ...).
-	sortSignals(out.Signals)
+	suppTouches := touchedAllGoPackages(gitRoot, resolver, changes)
+	for _, group := range groupByModule(suppTouches) {
+		dirs := make([]string, 0, len(group.touches))
+		for _, t := range group.touches {
+			dirs = append(dirs, t.pkgDir)
+		}
+		deltas, signals, err := collectModuleSuppressionDeltas(ctx, gitRoot, mergeBase, group.mod, dirs, tags)
+		if err != nil {
+			return nil, err
+		}
+		out.SuppressionDeltas = append(out.SuppressionDeltas, deltas...)
+		out.Signals = append(out.Signals, signals...)
+	}
+	drift, driftSignals, err := collectDependencyDrift(ctx, gitRoot, mergeBase, resolver, changes)
+	if err != nil {
+		return nil, err
+	}
+	if len(drift) > 0 {
+		out.DependencyDrift = drift
+	}
+	out.Signals = append(out.Signals, driftSignals...)
+	if len(out.Signals) == 0 {
+		out.Signals = nil
+	} else {
+		// Global sort so multi-module ordering matches Collect's (ID, Module, ...).
+		sortSignals(out.Signals)
+	}
 	return out, nil
 }
 
@@ -346,6 +371,47 @@ func touchedPackages(ctx context.Context, gitRoot, mergeBase string, r moduleRes
 	return out, nil
 }
 
+// touchedAllGoPackages maps every changed .go path (including *_test.go) to
+// its baseline and working-tree owners for suppression-delta tracking.
+func touchedAllGoPackages(gitRoot string, r moduleResolver, changes *diff.Set) []pkgTouch {
+	seen := map[string]bool{}
+	var out []pkgTouch
+	add := func(p string, mod *modules.Module) {
+		if mod == nil || !strings.HasSuffix(p, ".go") {
+			return
+		}
+		rel, err := filepath.Rel(mod.AbsDir, filepath.Join(gitRoot, filepath.FromSlash(p)))
+		if err != nil {
+			return
+		}
+		pkgDir := path.Dir(filepath.ToSlash(rel))
+		key := mod.AbsDir + "\x00" + pkgDir
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, pkgTouch{mod: *mod, pkgDir: pkgDir})
+	}
+	for p, fc := range changes.Files {
+		if fc == nil || (!fc.IsNewFile && !fc.IsUntracked) {
+			add(p, r.baselineOwner(p))
+		}
+		if fc == nil || !fc.IsDeleted {
+			add(p, r.workingOwner(p))
+		}
+		if fc != nil && fc.IsRenamed && fc.OldPath != "" {
+			add(fc.OldPath, r.baselineOwner(fc.OldPath))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].mod.RelDir != out[j].mod.RelDir {
+			return out[i].mod.RelDir < out[j].mod.RelDir
+		}
+		return out[i].pkgDir < out[j].pkgDir
+	})
+	return out
+}
+
 // addBoundaryTouches covers .go files that are not in changes.Files when a
 // nested go.mod is deleted (dissolution) or added (module split).
 func addBoundaryTouches(ctx context.Context, gitRoot, mergeBase string, r moduleResolver, changes *diff.Set, add func(string, *modules.Module)) error {
@@ -516,6 +582,7 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 	var pkgs []report.PackageMetricsDelta
 	var afterPms []report.PackageMetrics
 	var afterFns []report.FunctionMetric
+	var deltaSigs []report.DesignSignal
 	for _, t := range touches {
 		b, a := accOr(beforeAcc, t.pkgDir), accOr(afterAcc, t.pkgDir)
 		// Packages with no selectable files on either side (all generated or
@@ -536,6 +603,9 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 			Before: bv, After: av, Delta: deltaValues(bv, av),
 			Regressions: deltaRegressions(status, bv, av, b.fns, a.fns),
 		})
+		if sig, ok := exportedAPIGrowthSignal(m.RelDir, t.pkgDir, status, bv, av); ok {
+			deltaSigs = append(deltaSigs, sig)
+		}
 		if a.files == 0 {
 			continue
 		}
@@ -550,7 +620,12 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 		})
 		afterFns = append(afterFns, a.fns...)
 	}
-	return pkgs, evaluateSignals(afterPms, afterFns), nil
+	signals := evaluateSignals(afterPms, afterFns)
+	signals = append(signals, deltaSigs...)
+	if len(signals) > 0 {
+		sortSignals(signals)
+	}
+	return pkgs, signals, nil
 }
 
 // accOr returns the package's accumulator, or an empty one when none of its
@@ -847,6 +922,41 @@ func deltaValues(before, after report.PackageMetricsValues) report.PackageMetric
 	}
 }
 
+func isExportedAPIGrowthModified(before, after int) bool {
+	delta := after - before
+	if delta >= ExportedAPIGrowthMinDelta {
+		return true
+	}
+	return before > 0 && delta >= ExportedAPIGrowthMinSmall && delta*100 >= before*ExportedAPIGrowthMinPct
+}
+
+func exportedAPIGrowthSignal(modRel, pkgDir, status string, before, after report.PackageMetricsValues) (report.DesignSignal, bool) {
+	switch status {
+	case "modified":
+		if isExportedAPIGrowthModified(before.ExportedSymbols, after.ExportedSymbols) {
+			delta := after.ExportedSymbols - before.ExportedSymbols
+			return report.DesignSignal{
+				ID:      "exported-api-growth",
+				Module:  modRel,
+				Package: pkgDir,
+				Message: fmt.Sprintf("inspect exported API growth: exported_symbols %d -> %d (+%d) (verify every new exported symbol needs external callers)",
+					before.ExportedSymbols, after.ExportedSymbols, delta),
+			}, true
+		}
+	case "added":
+		if after.ExportedSymbols >= ExportedAPIAddedMin {
+			return report.DesignSignal{
+				ID:      "exported-api-growth",
+				Module:  modRel,
+				Package: pkgDir,
+				Message: fmt.Sprintf("inspect exported API growth: new package starts with %d exported symbols (>= %d) (legitimate for public APIs or DTO packages)",
+					after.ExportedSymbols, ExportedAPIAddedMin),
+			}, true
+		}
+	}
+	return report.DesignSignal{}, false
+}
+
 // deltaRegressions lists the design regressions of one package change per
 // DeltaCueSpecs' SSOT conditions.
 func deltaRegressions(status string, before, after report.PackageMetricsValues, beforeFns, afterFns []report.FunctionMetric) []string {
@@ -856,6 +966,10 @@ func deltaRegressions(status string, before, after report.PackageMetricsValues, 
 		if after.DepthRatio < before.DepthRatio && after.ExportedSymbols > before.ExportedSymbols {
 			regs = append(regs, "depth_ratio dropped while exported_symbols grew")
 		}
+		if isExportedAPIGrowthModified(before.ExportedSymbols, after.ExportedSymbols) {
+			delta := after.ExportedSymbols - before.ExportedSymbols
+			regs = append(regs, fmt.Sprintf("exported_symbols grew from %d to %d (+%d)", before.ExportedSymbols, after.ExportedSymbols, delta))
+		}
 		if after.InternalFanOut > before.InternalFanOut {
 			regs = append(regs, fmt.Sprintf("internal_fan_out grew from %d to %d", before.InternalFanOut, after.InternalFanOut))
 		}
@@ -863,6 +977,9 @@ func deltaRegressions(status string, before, after report.PackageMetricsValues, 
 			regs = append(regs, fmt.Sprintf("max_interface_methods grew from %d to %d", before.MaxInterfaceMethods, after.MaxInterfaceMethods))
 		}
 	case "added":
+		if after.ExportedSymbols >= ExportedAPIAddedMin {
+			regs = append(regs, fmt.Sprintf("exported_symbols starts at %d (>= %d)", after.ExportedSymbols, ExportedAPIAddedMin))
+		}
 		if after.InternalFanOut >= HighFanOutMin {
 			regs = append(regs, fmt.Sprintf("internal_fan_out starts at %d (>= %d)", after.InternalFanOut, HighFanOutMin))
 		}

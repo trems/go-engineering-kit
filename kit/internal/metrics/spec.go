@@ -14,6 +14,19 @@ const (
 	WideInterfaceMinMethods = 6
 	HighFanOutMin           = 6
 	LongFunctionMinLines    = 100
+
+	// M8 audit-only signal thresholds.
+	LayerCycleMaxReported            = 20
+	ExportedAPIGrowthMinDelta        = 5
+	ExportedAPIGrowthMinSmall        = 3
+	ExportedAPIGrowthMinPct          = 50
+	ExportedAPIAddedMin              = 10
+	TemporalCouplingMaxCommits       = 200
+	TemporalCouplingMaxPkgsPerCommit = 20
+	TemporalCouplingMinCoChanges     = 3
+	TemporalCouplingMinRatio         = 0.50
+	TemporalCouplingMaxReported      = 10
+	SuppressionInventoryMinCount     = 3
 )
 
 // MetricSpec documents one report.PackageMetrics field.
@@ -136,6 +149,21 @@ func SignalSpecs() []SignalSpec {
 			Condition: fmt.Sprintf("function lines >= %d", LongFunctionMinLines),
 			Hint:      "legitimate for table-driven or declarative code",
 		},
+		{
+			ID: "layer-cycle", Label: "Logical Layer Cycle",
+			Condition: fmt.Sprintf("directed cycle between distinct logical layers (internal/<layer>, pkg/<layer>, cmd/<layer>, or top-level dir; capped at %d per module)", LayerCycleMaxReported),
+			Hint:      "Go forbids package cycles, so cross-package layer cycles indicate architectural drift across boundaries",
+		},
+		{
+			ID: "temporal-coupling", Label: "Temporal Coupling",
+			Condition: fmt.Sprintf("package pair co-changed in >= %d non-merge commits with Jaccard ratio >= %.2f (last %d commits, ignoring bulk commits touching > %d packages)", TemporalCouplingMinCoChanges, TemporalCouplingMinRatio, TemporalCouplingMaxCommits, TemporalCouplingMaxPkgsPerCommit),
+			Hint:      "legitimate for paired feature/adapter packages; otherwise indicates hidden coupling across boundaries",
+		},
+		{
+			ID: "suppression-inventory", Label: "Suppression Inventory",
+			Condition: fmt.Sprintf("non-generated package has >= %d suppressions (//nolint, // archcheck:dto, or testing Skip/Skipf/SkipNow); all non-zero packages are listed in suppressions", SuppressionInventoryMinCount),
+			Hint:      "clusters of justified suppressions still indicate rule friction or local debt worth reviewing",
+		},
 	}
 }
 
@@ -161,6 +189,21 @@ func DeltaCueSpecs() []DeltaCueSpec {
 			ID: "new-long-function", Label: "New Long Function",
 			Condition: fmt.Sprintf("function with lines >= %d in after and not already >= %d in before (by name)", LongFunctionMinLines, LongFunctionMinLines),
 			Hint:      "the PR introduced a new function too long to review in one read",
+		},
+		{
+			ID: "exported-api-growth", Label: "Exported API Growth",
+			Condition: fmt.Sprintf("modified && (delta >= %d || (before > 0 && delta >= %d && growth >= %d%%)); added && exported_symbols >= %d", ExportedAPIGrowthMinDelta, ExportedAPIGrowthMinSmall, ExportedAPIGrowthMinPct, ExportedAPIAddedMin),
+			Hint:      "the exported surface expanded meaningfully even if depth_ratio stayed flat; verify every new symbol needs callers outside the package",
+		},
+		{
+			ID: "new-suppressions", Label: "New Suppressions",
+			Condition: "touched package adds any non-generated //nolint, // archcheck:dto, or testing Skip/Skipf/SkipNow relative to merge-base",
+			Hint:      "catches newly added suppression debt (including valid named //nolint directives) so reviewers verify each exception",
+		},
+		{
+			ID: "dependency-drift", Label: "Dependency Drift",
+			Condition: "direct module requirement added, removed, or version-changed in go.mod relative to merge-base (audit also summarizes direct/indirect counts per go.mod)",
+			Hint:      "verify new or upgraded direct dependencies for necessity, maintenance, and scope",
 		},
 	}
 }
