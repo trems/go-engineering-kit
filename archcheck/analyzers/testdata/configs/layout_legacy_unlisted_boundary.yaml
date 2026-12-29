@@ -1,0 +1,8 @@
+version: 1
+boundaries:
+  - name: "unlisted-package"
+    from:
+      - "**/layout/legacy_boundary"
+    deny_imports:
+      - "net/http"
+    reason: "legacy boundary using reserved name when package_layout is omitted"

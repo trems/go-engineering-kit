@@ -200,8 +200,45 @@ finding.
 | `[ARCH001]` | `ctorbypass` | Composite literal `pkg.T{...}`, `&pkg.T{...}`, or `new(pkg.T)` outside the declaring package when `pkg` exports `NewT`/`ParseT` returning `T`/`*T`, and `pkg.T` is declared in a `protected_packages` match | Use `pkg.NewT(...)` / `pkg.ParseT(...)`; keep construction inside the declaring package. Tests in external `package foo_test` are subject to the rule unless `allow_in_external_tests: true`. | Allows `var x pkg.T` and the empty zero value in a multi-result error return (`return pkg.T{}, err`). Does not detect zero-value `var` misuse or construction via reflection/`any`. Constructor must reject zero values itself. |
 | `[ARCH002]` | `crossconv` | Direct conversion between a named basic type declared in `protected_packages` and its raw underlying basic type, another named basic type, or an untyped constant outside the declaring package; aliases resolved | Keep conversions inside the declaring package; expose `String()`, `Int()`, `ParseT(...)` and use them. In brownfield mode set `crossconv.allow_to_basic: true` (allows `string(id)` while still blocking `TaskID(raw)` and `SessionID(taskID)`). Use `ignore_types` sparingly for legacy identifiers with a review note. | Does not catch `any(id)`, `fmt.Sprintf("%s", id)`, JSON round-trips, or composite conversions like `[]byte(id)`. |
 | `[ARCH003]` | `domainfields` | Exported struct fields on a struct in `protected_packages` that has a `NewT`/`ParseT` constructor returning `T`/`*T`, unless the struct is annotated with `archcheck:dto` | Unexport fields and add read accessors; mutation via validated methods returning new values. If the struct is genuinely a read model/projection, annotate it: `// archcheck:dto <reason>`. With `require_dto_reason: true`, a bare `// archcheck:dto` without explanation is flagged. | Only applies to constructor-backed structs in protected packages. Justification of a DTO marker is a review concern; a marker does not prove privacy safety. |
-| `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
+| `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports`; or, with an enabled `package_layout` block, an analyzed package whose import path matches no `package_layout.allowed_packages` pattern via `config.MatchAny` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. For an unlisted-package finding, move the package into a declared layer or deliberately review and update `package_layout.allowed_packages`. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
 | `[ARCH005]` | `passthrough` (experimental) | Single-statement function/method forwarding all parameters verbatim in order to a non-builtin, non-type-conversion callee; or 0-arg method forwarding to a same-named method on a receiver field (`r.dep.Foo()`), excluding Go protocol methods (`Close`, `String`, `Error`, `Unwrap`, `GoString`, `MarshalJSON`, `UnmarshalJSON`, `MarshalText`, `UnmarshalText`) | Remove shallow forwarding layers or pull real decisions (validation, normalization, retries, defaults) into the callee. Use `allow_in_paths` / `ignore_funcs` for intentional facade/adapter packages. | Disabled (`off`) when `passthrough:` is omitted from `archcheck.yaml`. Defaults to `audit` (non-blocking) when `enabled: true` without explicit `severity`; promote with `severity: advisory\|blocking` or `--rule-severity ARCH005=blocking`. 0-arg top-level helpers and field getters are never flagged. |
+
+### `package_layout` allowlist (opt-in `[ARCH004]` unlisted-package)
+
+`package_layout` in `archcheck.yaml` is an opt-in allowlist: every analyzed
+package must match one of `package_layout.allowed_packages` (globs matched via
+`config.MatchAny` against the package import path; no substring matching).
+Diagnostics carry the raw `[ARCH004]` wire prefix with the qualified
+`domainboundary (unlisted-package)` body — severity overrides use the
+qualified rule ID `ARCH004:unlisted-package`, never a literal
+`[ARCH004:unlisted-package]` wire prefix.
+
+- Schema: `package_layout.enabled` (bool, default `false`; omitted block or
+  omitted `enabled` keeps it off), `package_layout.severity` (`blocking` |
+  `advisory` | `audit` | `off`; default `blocking` when enabled; non-off
+  severity with a disabled block is a config error), `package_layout.ignore_tests`
+  (bool, default `false`; independent of `boundaries[].ignore_tests`),
+  `package_layout.allowed_packages` (`[]string`, required non-empty when
+  enabled, validated even when disabled), `package_layout.reason` (string).
+- Exclusions: `exclude_generated`, `exclude_tests`, and `exclude_paths` apply;
+  the anchor is the package clause of the lexicographically first eligible
+  file (slash-normalized filename, independent of analyzer file order); a
+  package with no eligible files (e.g. generated-only) is not reported.
+- Severity precedence: CLI `--rule-severity` > `kit-severity.yaml` rules >
+  `archcheck.yaml` (`package_layout` resolves to `ARCH004:unlisted-package`;
+  plain `ARCH004` and other boundaries are untouched). A legacy boundary named
+  `unlisted-package` keeps working only while the `package_layout` block is
+  omitted; with the block present that name is reserved and rejected, even
+  when the block is disabled.
+- Diff scope: a newly added package and a pure move into an unlisted package
+  are flagged by `gek diff`; hunk filtering applies to pre-existing packages
+  (unrelated edits in a pre-existing unlisted package are not flagged unless
+  the package-clause line is in the diff).
+- `gek gate-integrity` emits `EXEMPTION-WIDEN` when a touched YAML file's
+  top-level `package_layout.allowed_packages` gains patterns (block-list or
+  inline-list additions, wildcards, or a newly added block with an allowlist)
+  compared against the pre-image; pure removals, quote/comment-only edits, and
+  unrelated YAML lists do not trigger it.
 
 ## Gate-Integrity Tags (`gek gate-integrity`)
 
@@ -226,7 +263,7 @@ errors exit `2`.
 | `EXCLUSION-RULE` | `false` | Added `exclude-dirs:` or `exclusions:` in YAML | Review scope carefully |
 | `CROSSCONV-WEAKEN` | `false` | Added `allow_to_basic: true` in YAML | Review brownfield justification |
 | `ANALYZER-DISABLED` | `false` | Added `enabled: false` in YAML | Confirm not silencing a failing check |
-| `EXEMPTION-WIDEN` | `false` | Added `ignore-package-globs:`, `ignore-pkg-globs:`, `exclude-rules:`, `check-blank: false`, `check-type-assertions: false`, `exclude_tests: true`, `ignore_tests: true`, `allow_in_paths:`, `allow_in_funcs:`, or `allow_target_packages:` in YAML | Review exemption width |
+| `EXEMPTION-WIDEN` | `false` | Added `ignore-package-globs:`, `ignore-pkg-globs:`, `exclude-rules:`, `check-blank: false`, `check-type-assertions: false`, `exclude_tests: true`, `ignore_tests: true`, `allow_in_paths:`, `allow_in_funcs:`, or `allow_target_packages:` in YAML; or a top-level `package_layout.allowed_packages` list in a touched YAML file gaining patterns vs the pre-image (block-list with unchanged key, inline-list, wildcard, or newly added block with allowlist) | Review exemption width; pure removals and quote/comment-only edits are not flagged |
 | `SEVERITY-DOWNGRADE` | `false` | Added `severity: advisory|audit|off` in YAML | Review downgrade reason |
 | `GITIGNORE-HIDDEN` | `false` | Existing untracked gate candidate matched by per-directory `.gitignore` | Ignores tracked, absent, global excludesFile, and `.git/info/exclude` |
 

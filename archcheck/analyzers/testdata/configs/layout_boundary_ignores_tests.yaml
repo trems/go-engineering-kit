@@ -1,0 +1,15 @@
+version: 1
+package_layout:
+  enabled: true
+  severity: blocking
+  ignore_tests: false
+  allowed_packages:
+    - "**/layout/domain"
+boundaries:
+  - name: "no-http"
+    from:
+      - "**/layout/test_only_unlisted"
+    deny_imports:
+      - "net/http"
+    ignore_tests: true
+    reason: "boundary ignores tests"

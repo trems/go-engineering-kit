@@ -1,0 +1,14 @@
+version: 1
+exclude_generated: true
+exclude_paths:
+  - "**/layout/excluded/**"
+package_layout:
+  enabled: true
+  severity: blocking
+  ignore_tests: false
+  allowed_packages:
+    - "**/layout/domain"
+    - "**/layout/domain/**"
+    - "**/layout/exact_only"
+  reason: "Every package must belong to a declared layer."
+boundaries: []

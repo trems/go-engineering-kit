@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/trems/go-engineering-kit/kit/internal/diff"
 	"github.com/trems/go-engineering-kit/kit/internal/report"
 )
@@ -189,6 +191,10 @@ func collectFindings(ctx context.Context, repo string, opts Options) ([]Finding,
 	if err != nil {
 		return nil, err
 	}
+	findings, err = appendPackageLayoutWidenFindings(ctx, repo, opts, added, preRefs, renamedFrom, untrackedLines, findings, seenReview)
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -238,6 +244,194 @@ func appendReviewFindings(ctx context.Context, repo string, findings []Finding, 
 		findings = append(findings, Finding{Tag: tag, File: candidate, Text: "ignored by .gitignore"})
 	}
 	return findings, nil
+}
+
+// appendPackageLayoutWidenFindings emits EXEMPTION-WIDEN when a touched
+// YAML file's top-level package_layout.allowed_packages gains patterns
+// (block-list addition, inline-list addition, wildcard, or a newly added
+// package_layout block with an allowlist) compared as a set against the
+// commit pre-image. Pure removals, duplicate patterns, and quote/comment-only
+// edits add nothing. Line resolution uses the post-image YAML AST: sequence
+// item lines, with the allowed_packages key line, then the first added line
+// as fallbacks (alias/merge additions).
+func appendPackageLayoutWidenFindings(ctx context.Context, repo string, opts Options, added []addedLine, preRefs []string, renamedFrom map[string]string, untracked map[string][]string, findings []Finding, seenReview map[string]bool) ([]Finding, error) {
+	perFile := map[string][]addedLine{}
+	var files []string
+	for _, a := range added {
+		if !strings.HasSuffix(a.File, ".yaml") && !strings.HasSuffix(a.File, ".yml") {
+			continue
+		}
+		if _, ok := perFile[a.File]; !ok {
+			files = append(files, a.File)
+		}
+		perFile[a.File] = append(perFile[a.File], a)
+	}
+	sort.Strings(files)
+
+	baselineRef := selectLayoutBaselineRef(opts, preRefs)
+	for _, f := range files {
+		addedFindings, err := packageLayoutWidenForFile(ctx, repo, opts, f, baselineRef, perFile[f], renamedFrom, untracked, seenReview)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, addedFindings...)
+	}
+	return findings, nil
+}
+
+// selectLayoutBaselineRef picks the commit baseline for allowlist comparison.
+// --base mode uses the first pre-ref (merge-base) only so branch-committed
+// patterns stay visible when the same file is also edited in the working tree;
+// the empty ref (index) is never used because a staged-new file's index blob
+// IS its post-image.
+func selectLayoutBaselineRef(opts Options, preRefs []string) string {
+	if opts.Base != "" && len(preRefs) > 0 {
+		return preRefs[0]
+	}
+	for _, ref := range preRefs {
+		if ref != "" {
+			return ref
+		}
+	}
+	return ""
+}
+
+func packageLayoutWidenForFile(ctx context.Context, repo string, opts Options, f, baselineRef string, fileAdded []addedLine, renamedFrom map[string]string, untracked map[string][]string, seenReview map[string]bool) ([]Finding, error) {
+	pre := map[string]bool{}
+	if baselineRef != "" {
+		lines, ok, err := blobLines(ctx, repo, baselineRef, resolveRenamed(renamedFrom, f))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			pre = allowlistSet(lines)
+		}
+	}
+	postLines, err := postImageFor(ctx, repo, opts, f, untracked)
+	if err != nil {
+		return nil, err
+	}
+	var widened []string
+	for pat := range allowlistSet(postLines) {
+		if !pre[pat] {
+			widened = append(widened, pat)
+		}
+	}
+	if len(widened) == 0 {
+		return nil, nil
+	}
+	sort.Strings(widened)
+	byLine, lineOrder := groupWidenedByLine(postLines, fileAdded, widened)
+	var out []Finding
+	for _, line := range lineOrder {
+		key := fmt.Sprintf("EXEMPTION-WIDEN|%s|%d", f, line)
+		if seenReview[key] {
+			continue
+		}
+		seenReview[key] = true
+		text := addedLineText(fileAdded, line, strings.Join(byLine[line], ", "))
+		out = append(out, Finding{Tag: "EXEMPTION-WIDEN", File: f, Line: line, Text: text})
+	}
+	return out, nil
+}
+
+// groupWidenedByLine maps widened patterns to post-image YAML AST sequence-item
+// lines, falling back to the allowed_packages key line then the first added line.
+func groupWidenedByLine(postLines []string, fileAdded []addedLine, widened []string) (map[int][]string, []int) {
+	nodeLines, keyLine := allowlistNodeLines(postLines)
+	firstAdded := 0
+	for _, a := range fileAdded {
+		if a.Line > 0 && (firstAdded == 0 || a.Line < firstAdded) {
+			firstAdded = a.Line
+		}
+	}
+	byLine := map[int][]string{}
+	var lineOrder []int
+	for _, pat := range widened {
+		line, ok := nodeLines[pat]
+		if !ok {
+			line = keyLine
+			if line == 0 {
+				line = firstAdded
+			}
+		}
+		if _, seen := byLine[line]; !seen {
+			lineOrder = append(lineOrder, line)
+		}
+		byLine[line] = append(byLine[line], pat)
+	}
+	sort.Ints(lineOrder)
+	return byLine, lineOrder
+}
+
+func addedLineText(fileAdded []addedLine, line int, fallback string) string {
+	for _, a := range fileAdded {
+		if a.Line == line {
+			return strings.TrimSpace(a.Text)
+		}
+	}
+	return fallback
+}
+
+// allowlistSet returns the top-level package_layout.allowed_packages as a
+// set; nil when the file has no such block or does not parse.
+func allowlistSet(lines []string) map[string]bool {
+	var cfg struct {
+		PackageLayout *struct {
+			AllowedPackages []string `yaml:"allowed_packages"`
+		} `yaml:"package_layout"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &cfg); err != nil || cfg.PackageLayout == nil {
+		return nil
+	}
+	m := map[string]bool{}
+	for _, p := range cfg.PackageLayout.AllowedPackages {
+		m[p] = true
+	}
+	return m
+}
+
+// allowlistNodeLines walks the post-image YAML AST and returns, for each
+// directly listed allowed_packages sequence scalar, its element line, plus
+// the allowed_packages key line for alias/merge fallbacks.
+func allowlistNodeLines(lines []string) (elem map[string]int, keyLine int) {
+	elem = map[string]int{}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &doc); err != nil {
+		return elem, 0
+	}
+	node := &doc
+	for node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return elem, 0
+		}
+		node = node.Content[0]
+	}
+	if node.Kind != yaml.MappingNode {
+		return elem, 0
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, val := node.Content[i], node.Content[i+1]
+		if key.Value != "package_layout" || val.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(val.Content); j += 2 {
+			if val.Content[j].Value != "allowed_packages" {
+				continue
+			}
+			keyLine = val.Content[j].Line
+			seq := val.Content[j+1]
+			if seq.Kind != yaml.SequenceNode {
+				continue
+			}
+			for _, e := range seq.Content {
+				if e.ShortTag() == "!!str" {
+					elem[e.Value] = e.Line
+				}
+			}
+		}
+	}
+	return elem, keyLine
 }
 
 // gitignoreHiddenCandidates lists existing untracked gate candidates hidden

@@ -1,0 +1,7 @@
+version: 1
+package_layout:
+  enabled: true
+  severity: audit
+  allowed_packages:
+    - "**/layout/domain"
+boundaries: []

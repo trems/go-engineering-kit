@@ -190,11 +190,12 @@ type archBoundary struct {
 }
 
 type archcheckFile struct {
-	CtorBypass   *archAnalyzer  `yaml:"ctorbypass"`
-	CrossConv    *archAnalyzer  `yaml:"crossconv"`
-	DomainFields *archAnalyzer  `yaml:"domainfields"`
-	PassThrough  *archAnalyzer  `yaml:"passthrough"`
-	Boundaries   []archBoundary `yaml:"boundaries"`
+	CtorBypass    *archAnalyzer  `yaml:"ctorbypass"`
+	CrossConv     *archAnalyzer  `yaml:"crossconv"`
+	DomainFields  *archAnalyzer  `yaml:"domainfields"`
+	PassThrough   *archAnalyzer  `yaml:"passthrough"`
+	PackageLayout *archAnalyzer  `yaml:"package_layout"`
+	Boundaries    []archBoundary `yaml:"boundaries"`
 }
 
 func loadArchcheckSeverities(path string) (map[string]Level, error) {
@@ -209,6 +210,9 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid archcheck config %q: %w", path, err)
 	}
+	// An explicit null block ("package_layout:") is a present disabled block:
+	// the reserved boundary name check applies and an off entry is emitted.
+	layoutPresent := cfg.PackageLayout != nil || topMappingKeyHas(data, "package_layout")
 	m := map[string]Level{}
 	for _, item := range []struct {
 		rule string
@@ -249,7 +253,118 @@ func loadArchcheckSeverities(path string) (map[string]Level, error) {
 			m["ARCH004:"+b.Name] = lvl
 		}
 	}
+	if layoutPresent {
+		// unlisted-package is reserved by package_layout even when disabled.
+		for _, b := range cfg.Boundaries {
+			if b.Name == "unlisted-package" {
+				return nil, fmt.Errorf("invalid archcheck config %q: boundary name %q is reserved by package_layout", path, b.Name)
+			}
+		}
+		lvl, err := packageLayoutLevel(path, cfg.PackageLayout)
+		if err != nil {
+			return nil, err
+		}
+		// The qualified ID is stored under "ARCH004:unlisted-package" only;
+		// plain ARCH004 and other boundaries are never touched.
+		m["ARCH004:unlisted-package"] = lvl
+	}
 	return m, nil
+}
+
+// packageLayoutLevel resolves the opt-in package_layout block: a present
+// block always emits an explicit entry (omitted/disabled enabled => off, an
+// enabled block without severity => blocking), unlike the implicit-default
+// analyzers.
+func packageLayoutLevel(path string, a *archAnalyzer) (Level, error) {
+	const rule = "package_layout"
+	if a == nil {
+		// Present but explicit-null block: a disabled block with no fields.
+		return Off, nil
+	}
+	s := strings.TrimSpace(a.Severity)
+	enabled := a.Enabled != nil && *a.Enabled
+	if s != "" {
+		parsed, err := ParseLevel(s)
+		if err != nil {
+			return "", fmt.Errorf("invalid archcheck config %q: %s.severity: %w", path, rule, err)
+		}
+		if !enabled && parsed != Off {
+			return "", fmt.Errorf("invalid archcheck config %q: %s.enabled is false but severity is %q", path, rule, a.Severity)
+		}
+		if enabled {
+			return parsed, nil
+		}
+		return Off, nil
+	}
+	if enabled {
+		return Blocking, nil
+	}
+	return Off, nil
+}
+
+// topMappingKeyHas reports whether the document's top-level mapping contains
+// key — including via aliases or '<<' merge mappings — even when its value is
+// null (a present but empty block).
+func topMappingKeyHas(data []byte, key string) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	node := &doc
+	for node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return false
+		}
+		node = node.Content[0]
+	}
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	return mappingHasKey(node, key, map[*yaml.Node]bool{})
+}
+
+// derefNode follows AliasNode chains with a cycle guard.
+func derefNode(n *yaml.Node, visited map[*yaml.Node]bool) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		if n.Alias == nil || visited[n] {
+			return nil
+		}
+		visited[n] = true
+		n = n.Alias
+	}
+	return n
+}
+
+// mappingHasKey reports whether mapping node n has key, including via '<<'
+// merge mappings (single mapping or sequence of mappings).
+func mappingHasKey(n *yaml.Node, key string, visited map[*yaml.Node]bool) bool {
+	n = derefNode(n, visited)
+	if n == nil || n.Kind != yaml.MappingNode || visited[n] {
+		return false
+	}
+	visited[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value == key {
+			return true
+		}
+		if k.Value != "<<" {
+			continue
+		}
+		// '<<' may hold one mapping or a sequence of mappings.
+		if m := derefNode(v, visited); m != nil && m.Kind == yaml.SequenceNode {
+			for _, e := range m.Content {
+				if mappingHasKey(e, key, visited) {
+					return true
+				}
+			}
+			continue
+		}
+		if mappingHasKey(v, key, visited) {
+			return true
+		}
+	}
+	return false
 }
 
 // analyzerLevel resolves one analyzer's configured level: disabled means
