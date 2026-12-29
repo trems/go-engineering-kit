@@ -241,6 +241,7 @@ exposes:
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
 | `modules` | list discovered Go module directories (`--check-coverage` fails on gaps) |
 | `test` / `test-race` | `go test ./...` / `go test -race ./...` across active modules |
+| `mutate` | opt-in incremental mutation testing via pinned Gremlins v0.10.2 — survivors are evidence to inspect, not proof of a defect; never part of `verify` (see [mutation testing](docs/mutation-testing.md)) |
 | `verify` | `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) — pre-MR gate |
 | `compare` | compare two complete `audit` JSON reports (`--baseline`, `--current`): new/fixed/existing findings with comparability evidence; never fabricates counts when reports are not comparable |
 | `version` | print version, commit, build date, Go runtime, and supported toolchain versions (`--format text|json`) |
