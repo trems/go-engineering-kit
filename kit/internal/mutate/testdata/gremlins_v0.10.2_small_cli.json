@@ -1,0 +1,656 @@
+{
+  "schema_version": 1,
+  "go_module": "example.com/fixtures/small-cli",
+  "files": [
+    {
+      "file_name": "cmd/cli/main.go",
+      "mutations": [
+        {
+          "id": "cmd/cli/main.go:main:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/cmd/cli",
+          "function": "main",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "NOT COVERED",
+          "line": 14,
+          "column": 59,
+          "end_line": 14,
+          "end_column": 61
+        }
+      ]
+    },
+    {
+      "file_name": "internal/app/app.go",
+      "mutations": [
+        {
+          "id": "internal/app/app.go:ParseArgs:INVERT_LOGICAL#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "ParseArgs",
+          "type": "INVERT_LOGICAL",
+          "status": "KILLED",
+          "original": "\tif !opts.Lines && !opts.Words && !opts.Bytes {",
+          "mutated": "\tif (!opts.Lines || !opts.Words) && !opts.Bytes {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs",
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 37,
+          "column": 17,
+          "end_line": 37,
+          "end_column": 19
+        },
+        {
+          "id": "internal/app/app.go:ParseArgs:INVERT_LOGICAL#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "ParseArgs",
+          "type": "INVERT_LOGICAL",
+          "status": "KILLED",
+          "original": "\tif !opts.Lines && !opts.Words && !opts.Bytes {",
+          "mutated": "\tif (!opts.Lines && !opts.Words || !opts.Bytes) {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs",
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 37,
+          "column": 32,
+          "end_line": 37,
+          "end_column": 34
+        },
+        {
+          "id": "internal/app/app.go:ParseArgs:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "ParseArgs",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif err := fs.Parse(args); err != nil {",
+          "mutated": "\tif err := fs.Parse(args); err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs",
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestParseArgs"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 34,
+          "column": 32,
+          "end_line": 34,
+          "end_column": 34
+        },
+        {
+          "id": "internal/app/app.go:CountReader:INCREMENT_DECREMENT#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "INCREMENT_DECREMENT",
+          "status": "KILLED",
+          "original": "\t\tc.Lines++",
+          "mutated": "\t\tc.Lines--",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 53,
+          "column": 10,
+          "end_line": 53,
+          "end_column": 12
+        },
+        {
+          "id": "internal/app/app.go:CountReader:CONDITIONALS_NEGATION#3",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif err := sc.Err(); err != nil {",
+          "mutated": "\tif err := sc.Err(); err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 63,
+          "column": 26,
+          "end_line": 63,
+          "end_column": 28
+        },
+        {
+          "id": "internal/app/app.go:CountReader:INCREMENT_DECREMENT#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "INCREMENT_DECREMENT",
+          "status": "KILLED",
+          "original": "\t\t\t\tc.Words++",
+          "mutated": "\t\t\t\tc.Words--",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 58,
+          "column": 12,
+          "end_line": 58,
+          "end_column": 14
+        },
+        {
+          "id": "internal/app/app.go:CountReader:INVERT_LOGICAL#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "INVERT_LOGICAL",
+          "status": "KILLED",
+          "original": "\t\t\tisSpace := b == ' ' || b == '\\t'",
+          "mutated": "\t\t\tisSpace := b == ' ' && b == '\\t'",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 56,
+          "column": 24,
+          "end_line": 56,
+          "end_column": 26
+        },
+        {
+          "id": "internal/app/app.go:Run:CONDITIONALS_NEGATION#5",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "Run",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "NOT COVERED",
+          "line": 101,
+          "column": 52,
+          "end_line": 101,
+          "end_column": 54
+        },
+        {
+          "id": "internal/app/app.go:CountReader:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\t\t\tisSpace := b == ' ' || b == '\\t'",
+          "mutated": "\t\t\tisSpace := b != ' ' || b == '\\t'",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 56,
+          "column": 17,
+          "end_line": 56,
+          "end_column": 19
+        },
+        {
+          "id": "internal/app/app.go:CountReader:CONDITIONALS_NEGATION#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\t\t\tisSpace := b == ' ' || b == '\\t'",
+          "mutated": "\t\t\tisSpace := b == ' ' || b != '\\t'",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 56,
+          "column": 29,
+          "end_line": 56,
+          "end_column": 31
+        },
+        {
+          "id": "internal/app/app.go:CountReader:ARITHMETIC_BASE#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "ARITHMETIC_BASE",
+          "status": "LIVED",
+          "original": "\tsc.Buffer(make([]byte, 0, 64*1024), 1024*1024)",
+          "mutated": "\tsc.Buffer(make([]byte, 0, 64/1024), 1024*1024)",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 49,
+          "column": 30,
+          "end_line": 49,
+          "end_column": 31
+        },
+        {
+          "id": "internal/app/app.go:CountReader:INVERT_LOGICAL#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "INVERT_LOGICAL",
+          "status": "KILLED",
+          "original": "\t\t\tif !isSpace && !inWord {",
+          "mutated": "\t\t\tif (!isSpace || !inWord) {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 57,
+          "column": 16,
+          "end_line": 57,
+          "end_column": 18
+        },
+        {
+          "id": "internal/app/app.go:CountReader:ARITHMETIC_BASE#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "CountReader",
+          "type": "ARITHMETIC_BASE",
+          "status": "LIVED",
+          "original": "\tsc.Buffer(make([]byte, 0, 64*1024), 1024*1024)",
+          "mutated": "\tsc.Buffer(make([]byte, 0, 64*1024), 1024/1024)",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 49,
+          "column": 42,
+          "end_line": 49,
+          "end_column": 43
+        },
+        {
+          "id": "internal/app/app.go:printCount:REMOVE_SELF_ASSIGNMENTS#3",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "printCount",
+          "type": "REMOVE_SELF_ASSIGNMENTS",
+          "status": "NOT COVERED",
+          "line": 131,
+          "column": 7,
+          "end_line": 131,
+          "end_column": 9
+        },
+        {
+          "id": "internal/app/app.go:countingReader.Read:INVERT_ASSIGNMENTS#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "countingReader.Read",
+          "type": "INVERT_ASSIGNMENTS",
+          "status": "KILLED",
+          "original": "\tc.n += int64(n)",
+          "mutated": "\tc.n -= int64(n)",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 78,
+          "column": 6,
+          "end_line": 78,
+          "end_column": 8
+        },
+        {
+          "id": "internal/app/app.go:countingReader.Read:REMOVE_SELF_ASSIGNMENTS#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "countingReader.Read",
+          "type": "REMOVE_SELF_ASSIGNMENTS",
+          "status": "KILLED",
+          "original": "\tc.n += int64(n)",
+          "mutated": "\tc.n = int64(n)",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestCountReader"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 78,
+          "column": 6,
+          "end_line": 78,
+          "end_column": 8
+        },
+        {
+          "id": "internal/app/app.go:Run:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "Run",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif err != nil {",
+          "mutated": "\tif err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 86,
+          "column": 9,
+          "end_line": 86,
+          "end_column": 11
+        },
+        {
+          "id": "internal/app/app.go:Run:CONDITIONALS_NEGATION#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "Run",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif len(files) == 0 {",
+          "mutated": "\tif len(files) != 0 {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile",
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 89,
+          "column": 16,
+          "end_line": 89,
+          "end_column": 18
+        },
+        {
+          "id": "internal/app/app.go:Run:CONDITIONALS_NEGATION#3",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "Run",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\t\tif err != nil {",
+          "mutated": "\t\tif err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 91,
+          "column": 10,
+          "end_line": 91,
+          "end_column": 12
+        },
+        {
+          "id": "internal/app/app.go:Run:CONDITIONALS_NEGATION#4",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "Run",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\t\tif err != nil {",
+          "mutated": "\t\tif err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 98,
+          "column": 10,
+          "end_line": 98,
+          "end_column": 12
+        },
+        {
+          "id": "internal/app/app.go:countFile:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "countFile",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif err != nil {",
+          "mutated": "\tif err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 110,
+          "column": 9,
+          "end_line": 110,
+          "end_column": 11
+        },
+        {
+          "id": "internal/app/app.go:printCount:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "printCount",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\t\t\tif out != \"\" {",
+          "mutated": "\t\t\tif out == \"\" {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 121,
+          "column": 11,
+          "end_line": 121,
+          "end_column": 13
+        },
+        {
+          "id": "internal/app/app.go:printCount:REMOVE_SELF_ASSIGNMENTS#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "printCount",
+          "type": "REMOVE_SELF_ASSIGNMENTS",
+          "status": "KILLED",
+          "original": "\t\t\t\tout += \" \"",
+          "mutated": "\t\t\t\tout = \" \"",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 122,
+          "column": 9,
+          "end_line": 122,
+          "end_column": 11
+        },
+        {
+          "id": "internal/app/app.go:printCount:REMOVE_SELF_ASSIGNMENTS#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "printCount",
+          "type": "REMOVE_SELF_ASSIGNMENTS",
+          "status": "KILLED",
+          "original": "\t\t\tout += fmt.Sprintf(format, arg)",
+          "mutated": "\t\t\tout = fmt.Sprintf(format, arg)",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 124,
+          "column": 8,
+          "end_line": 124,
+          "end_column": 10
+        },
+        {
+          "id": "internal/app/app.go:printCount:CONDITIONALS_NEGATION#2",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "printCount",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif name != \"\" {",
+          "mutated": "\tif name == \"\" {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunStdin"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 130,
+          "column": 10,
+          "end_line": 130,
+          "end_column": 12
+        }
+      ]
+    },
+    {
+      "file_name": "internal/app/file.go",
+      "mutations": [
+        {
+          "id": "internal/app/file.go:openFile:CONDITIONALS_NEGATION#1",
+          "package": "example.com/fixtures/small-cli/internal/app",
+          "function": "openFile",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif err != nil {",
+          "mutated": "\tif err == nil {",
+          "tests_run": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "killed_by": [
+            "example.com/fixtures/small-cli/internal/app.TestRunMissingFile"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.205965,
+          "line": 9,
+          "column": 9,
+          "end_line": 9,
+          "end_column": 11
+        }
+      ]
+    }
+  ],
+  "test_efficacy": 91.66666666666666,
+  "mutations_coverage": 88.88888888888889,
+  "mutants_total": 27,
+  "mutants_killed": 22,
+  "mutants_lived": 2,
+  "mutants_not_viable": 0,
+  "mutants_not_covered": 3,
+  "mutants_timed_out": 0,
+  "mutants_run_timed_out": 0,
+  "mutants_errored": 0,
+  "mutants_flaky": 0,
+  "mutants_skipped": 0,
+  "mutants_runnable": 0,
+  "elapsed_time": 0.0,
+  "mutator_statistics": {
+    "arithmetic_base": 2,
+    "conditionals_negation": 14,
+    "increment_decrement": 2,
+    "invert_assignments": 1,
+    "invert_logical": 4,
+    "remove_self_assignments": 4
+  },
+  "baseline_verified": true,
+  "verdict": {
+    "pass": true,
+    "tested": 24,
+    "matched_files": 3
+  },
+  "test_map": {
+    "tests": 4,
+    "mapped": 4,
+    "reused": 0
+  },
+  "config": {
+    "mutants.arithmetic-base.enabled": true,
+    "mutants.conditionals-boundary.enabled": true,
+    "mutants.conditionals-negation.enabled": true,
+    "mutants.increment-decrement.enabled": true,
+    "mutants.invert-assignments.enabled": true,
+    "mutants.invert-bitwise.enabled": false,
+    "mutants.invert-bwassign.enabled": true,
+    "mutants.invert-logical.enabled": true,
+    "mutants.invert-loopctrl.enabled": false,
+    "mutants.invert-negatives.enabled": true,
+    "mutants.remove-self-assignments.enabled": true,
+    "silent": false,
+    "unleash.cache-dir": "",
+    "unleash.cache-env-ignore": "",
+    "unleash.cache-salt": "",
+    "unleash.ci-output": "",
+    "unleash.compile-allowance": "2m0s",
+    "unleash.confirm-kills": 0,
+    "unleash.coverage-elapsed": "",
+    "unleash.coverage-profile": "",
+    "unleash.coverage-profile-out": "",
+    "unleash.coverpkg": "",
+    "unleash.cross-package": false,
+    "unleash.diff": "",
+    "unleash.dry-run": false,
+    "unleash.exclude-files": [],
+    "unleash.fail-on": "",
+    "unleash.integration": false,
+    "unleash.mutant": "",
+    "unleash.output": "<temp-report.json>",
+    "unleash.output-diff-statuses": "",
+    "unleash.output-statuses": "",
+    "unleash.retry-timed-out": false,
+    "unleash.schemata": false,
+    "unleash.schemata-build-timeout": "0s",
+    "unleash.tags": "",
+    "unleash.test-cpu": 0,
+    "unleash.test-map-dir": "<temp-test-map-dir>",
+    "unleash.test-map-workers": 0,
+    "unleash.test-memory-limit": "",
+    "unleash.test-selection": true,
+    "unleash.threshold.efficacy": "0",
+    "unleash.threshold.min-mutants": 0,
+    "unleash.threshold.mutant-coverage": "0",
+    "unleash.threshold.packages": null,
+    "unleash.timeout-coefficient": 0,
+    "unleash.timeout-max": "0s",
+    "unleash.timeout-min": "0s",
+    "unleash.workers": 12
+  },
+  "timeout": 6.205965
+}

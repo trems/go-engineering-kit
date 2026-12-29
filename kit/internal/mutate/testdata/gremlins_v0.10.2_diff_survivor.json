@@ -1,0 +1,266 @@
+{
+  "schema_version": 1,
+  "go_module": "example.com/spikemod",
+  "files": [
+    {
+      "file_name": "calc.go",
+      "mutations": [
+        {
+          "id": "calc.go:Uncovered:CONDITIONALS_NEGATION#1",
+          "package": "example.com/spikemod",
+          "function": "Uncovered",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "SKIPPED",
+          "reason": "not_in_diff",
+          "line": 16,
+          "column": 7,
+          "end_line": 16,
+          "end_column": 8
+        },
+        {
+          "id": "calc.go:Uncovered:CONDITIONALS_BOUNDARY#1",
+          "package": "example.com/spikemod",
+          "function": "Uncovered",
+          "type": "CONDITIONALS_BOUNDARY",
+          "status": "SKIPPED",
+          "reason": "not_in_diff",
+          "line": 16,
+          "column": 7,
+          "end_line": 16,
+          "end_column": 8
+        },
+        {
+          "id": "calc.go:Uncovered:ARITHMETIC_BASE#1",
+          "package": "example.com/spikemod",
+          "function": "Uncovered",
+          "type": "ARITHMETIC_BASE",
+          "status": "NOT COVERED",
+          "line": 17,
+          "column": 12,
+          "end_line": 17,
+          "end_column": 13
+        },
+        {
+          "id": "calc.go:Uncovered:ARITHMETIC_BASE#2",
+          "package": "example.com/spikemod",
+          "function": "Uncovered",
+          "type": "ARITHMETIC_BASE",
+          "status": "SKIPPED",
+          "reason": "not_in_diff",
+          "line": 19,
+          "column": 11,
+          "end_line": 19,
+          "end_column": 12
+        },
+        {
+          "id": "calc.go:Clamp:CONDITIONALS_NEGATION#1",
+          "package": "example.com/spikemod",
+          "function": "Clamp",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif x >= 5 {",
+          "mutated": "\tif x < 5 {",
+          "tests_run": [
+            "example.com/spikemod.TestClamp"
+          ],
+          "killed_by": [
+            "example.com/spikemod.TestClamp"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.6331385449999996,
+          "line": 23,
+          "column": 7,
+          "end_line": 23,
+          "end_column": 9
+        },
+        {
+          "id": "calc.go:IsPositive:CONDITIONALS_BOUNDARY#1",
+          "package": "example.com/spikemod",
+          "function": "IsPositive",
+          "type": "CONDITIONALS_BOUNDARY",
+          "status": "LIVED",
+          "original": "\tif n > 0 { // changed",
+          "mutated": "\tif n >= 0 { // changed",
+          "tests_run": [
+            "example.com/spikemod.TestIsPositive"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.6331385449999996,
+          "line": 9,
+          "column": 7,
+          "end_line": 9,
+          "end_column": 8
+        },
+        {
+          "id": "calc.go:IsPositive:CONDITIONALS_NEGATION#1",
+          "package": "example.com/spikemod",
+          "function": "IsPositive",
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "original": "\tif n > 0 { // changed",
+          "mutated": "\tif n <= 0 { // changed",
+          "tests_run": [
+            "example.com/spikemod.TestIsPositive"
+          ],
+          "killed_by": [
+            "example.com/spikemod.TestIsPositive"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.6331385449999996,
+          "line": 9,
+          "column": 7,
+          "end_line": 9,
+          "end_column": 8
+        },
+        {
+          "id": "calc.go:Clamp:CONDITIONALS_BOUNDARY#1",
+          "package": "example.com/spikemod",
+          "function": "Clamp",
+          "type": "CONDITIONALS_BOUNDARY",
+          "status": "LIVED",
+          "original": "\tif x >= 5 {",
+          "mutated": "\tif x > 5 {",
+          "tests_run": [
+            "example.com/spikemod.TestClamp"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.6331385449999996,
+          "line": 23,
+          "column": 7,
+          "end_line": 23,
+          "end_column": 9
+        },
+        {
+          "id": "calc.go:Add:ARITHMETIC_BASE#1",
+          "package": "example.com/spikemod",
+          "function": "Add",
+          "type": "ARITHMETIC_BASE",
+          "status": "KILLED",
+          "original": "\tsum := a + b",
+          "mutated": "\tsum := a - b",
+          "tests_run": [
+            "example.com/spikemod.TestAdd"
+          ],
+          "killed_by": [
+            "example.com/spikemod.TestAdd"
+          ],
+          "elapsed": 0.0,
+          "timeout_used": 6.6331385449999996,
+          "line": 4,
+          "column": 11,
+          "end_line": 4,
+          "end_column": 12
+        }
+      ]
+    }
+  ],
+  "test_efficacy": 60,
+  "mutations_coverage": 83.33333333333334,
+  "mutants_total": 9,
+  "mutants_killed": 3,
+  "mutants_lived": 2,
+  "mutants_not_viable": 0,
+  "mutants_not_covered": 1,
+  "mutants_timed_out": 0,
+  "mutants_run_timed_out": 0,
+  "mutants_errored": 0,
+  "mutants_flaky": 0,
+  "mutants_skipped": 3,
+  "mutants_runnable": 0,
+  "elapsed_time": 0.0,
+  "mutator_statistics": {
+    "arithmetic_base": 3,
+    "conditionals_negation": 3,
+    "conditionals_boundary": 3
+  },
+  "baseline_verified": true,
+  "verdict": {
+    "pass": true,
+    "tested": 5,
+    "matched_files": 1
+  },
+  "diff": {
+    "base": "1b4f09b9738cc942566d4af615cad3c62a9d274f",
+    "files": [
+      {
+        "file_name": "calc.go",
+        "changes": [
+          {
+            "start_line": 4,
+            "end_line": 5
+          },
+          {
+            "start_line": 9,
+            "end_line": 9
+          },
+          {
+            "start_line": 17,
+            "end_line": 17
+          },
+          {
+            "start_line": 21,
+            "end_line": 27
+          }
+        ],
+        "walked": true
+      }
+    ]
+  },
+  "test_map": {
+    "tests": 3,
+    "mapped": 3,
+    "reused": 0
+  },
+  "config": {
+    "mutants.arithmetic-base.enabled": true,
+    "mutants.conditionals-boundary.enabled": true,
+    "mutants.conditionals-negation.enabled": true,
+    "mutants.increment-decrement.enabled": true,
+    "mutants.invert-assignments.enabled": true,
+    "mutants.invert-bitwise.enabled": false,
+    "mutants.invert-bwassign.enabled": true,
+    "mutants.invert-logical.enabled": true,
+    "mutants.invert-loopctrl.enabled": false,
+    "mutants.invert-negatives.enabled": true,
+    "mutants.remove-self-assignments.enabled": true,
+    "silent": false,
+    "unleash.cache-dir": "",
+    "unleash.cache-env-ignore": "",
+    "unleash.cache-salt": "",
+    "unleash.ci-output": "",
+    "unleash.compile-allowance": "2m0s",
+    "unleash.confirm-kills": 0,
+    "unleash.coverage-elapsed": "",
+    "unleash.coverage-profile": "",
+    "unleash.coverage-profile-out": "",
+    "unleash.coverpkg": "",
+    "unleash.cross-package": false,
+    "unleash.diff": "1b4f09b9738cc942566d4af615cad3c62a9d274f",
+    "unleash.dry-run": false,
+    "unleash.exclude-files": [],
+    "unleash.fail-on": "",
+    "unleash.integration": false,
+    "unleash.mutant": "",
+    "unleash.output": "<temp-report.json>",
+    "unleash.output-diff-statuses": "",
+    "unleash.output-statuses": "",
+    "unleash.retry-timed-out": false,
+    "unleash.schemata": false,
+    "unleash.schemata-build-timeout": "0s",
+    "unleash.tags": "",
+    "unleash.test-cpu": 0,
+    "unleash.test-map-dir": "<temp-test-map-dir>",
+    "unleash.test-map-workers": 0,
+    "unleash.test-memory-limit": "",
+    "unleash.test-selection": true,
+    "unleash.threshold.efficacy": "0",
+    "unleash.threshold.min-mutants": 0,
+    "unleash.threshold.mutant-coverage": "0",
+    "unleash.threshold.packages": null,
+    "unleash.timeout-coefficient": 0,
+    "unleash.timeout-max": "0s",
+    "unleash.timeout-min": "0s",
+    "unleash.workers": 12
+  },
+  "timeout": 6.6331385449999996
+}
