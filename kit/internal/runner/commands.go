@@ -15,6 +15,7 @@ import (
 	"github.com/trems/go-engineering-kit/kit/internal/gate"
 	"github.com/trems/go-engineering-kit/kit/internal/metrics"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/report"
 	"github.com/trems/go-engineering-kit/kit/internal/severity"
 	"github.com/trems/go-engineering-kit/kit/internal/version"
@@ -421,11 +422,11 @@ func (p *prepared) collectGateFindings(mergeBase string) ([]report.GateFinding, 
 // Diff implements the incremental changed-lines gate, including an integrated
 // gate-integrity check (run even when no Go files changed).
 func Diff(opts Options) (string, int, error) {
-	p, err := prepare(opts, true, true)
+	p, err := prepare(opts, true, true, projectcfg.ApplyDiff())
 	if err != nil {
 		return "", 2, err
 	}
-	baseline, err := diff.ResolveBaseline(p.ctx, p.gitRoot, opts.Base, getenvFunc(p.env))
+	baseline, err := diff.ResolveBaseline(p.ctx, p.gitRoot, p.opts.Base, getenvFunc(p.env))
 	if err != nil {
 		return "", 2, err
 	}
@@ -478,7 +479,7 @@ func Diff(opts Options) (string, int, error) {
 	}
 	// Gate integrity is part of diff, even for gate-only changes (no .go
 	// files touched). It shares the same base range and working tree scope.
-	if opts.NoGateIntegrity {
+	if p.opts.NoGateIntegrity {
 		rep.Notes = append(rep.Notes, "gate integrity skipped (--no-gate-integrity)")
 	} else {
 		gateFindings, gateErr := p.collectGateFindings(baseline.MergeBase)
@@ -490,7 +491,7 @@ func Diff(opts Options) (string, int, error) {
 	}
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
-	if opts.DesignMetrics {
+	if p.opts.DesignMetrics {
 		baselineMods, bmErr := metrics.BaselineModules(p.ctx, p.gitRoot, baseline.MergeBase, p.root)
 		if bmErr != nil {
 			rep.Notes = append(rep.Notes, "design metrics delta skipped: "+bmErr.Error())
@@ -503,7 +504,7 @@ func Diff(opts Options) (string, int, error) {
 			}
 		}
 	}
-	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory, FailOnGate: opts.FailOnGate})
+	code := DecideExit(rep, PolicyOptions{ReportOnly: p.opts.ReportOnly, FailOnAdvisory: p.opts.FailOnAdvisory, FailOnGate: p.opts.FailOnGate})
 	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
@@ -586,7 +587,7 @@ func applyCheckToolStats(rep *report.Report, stats toolStats) {
 
 // Audit runs full golangci-lint and archcheck across all modules.
 func Audit(opts Options) (string, int, error) {
-	p, err := prepare(opts, false, true)
+	p, err := prepare(opts, false, true, projectcfg.ApplyAudit())
 	if err != nil {
 		return "", 2, err
 	}
@@ -595,6 +596,10 @@ func Audit(opts Options) (string, int, error) {
 	}
 	stats := toolStats{golangci: report.ToolStat{Ran: true}}
 	ev := auditEvidence{configDigests: map[string]string{}}
+	if p.projectSel.Config != nil {
+		// Raw-bytes digest of the project config; never a machine path.
+		ev.configDigests["project:gek"] = p.projectSel.SHA256
+	}
 	var findings []report.Finding
 	for _, m := range p.mods {
 		moduleFindings, err := p.auditModule(m, &stats, &ev)
@@ -606,7 +611,7 @@ func Audit(opts Options) (string, int, error) {
 	if err := p.ctx.Err(); err != nil {
 		return "", 2, err
 	}
-	pDigest, err := policyDigest(p.opts, p.tags)
+	pDigest, err := policyDigestWithProject(p.opts, p.tags, p.projectCfg)
 	if err != nil {
 		return "", 2, err
 	}
@@ -622,7 +627,7 @@ func Audit(opts Options) (string, int, error) {
 	rep.ToolStats = auditToolStats(rep, stats)
 	// Telemetry is advisory: a collection failure degrades to a note and
 	// never alters the rendered report or the exit code.
-	if opts.DesignMetrics {
+	if p.opts.DesignMetrics {
 		dm, dmErr := metrics.CollectAudit(p.ctx, p.gitRoot, p.mods, p.tags)
 		if dmErr != nil {
 			rep.Notes = append(rep.Notes, "design metrics skipped: "+dmErr.Error())
@@ -630,7 +635,7 @@ func Audit(opts Options) (string, int, error) {
 			rep.DesignMetrics = dm
 		}
 	}
-	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
+	code := DecideExit(rep, PolicyOptions{ReportOnly: p.opts.ReportOnly, FailOnAdvisory: p.opts.FailOnAdvisory})
 	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err
@@ -711,7 +716,7 @@ func auditToolStats(rep *report.Report, stats toolStats) map[string]report.ToolS
 
 // CheckArchitecture runs archcheck and architecture tests across all modules.
 func CheckArchitecture(opts Options) (string, int, error) {
-	p, err := prepare(opts, false, true)
+	p, err := prepare(opts, false, true, projectcfg.ApplyArch())
 	if err != nil {
 		return "", 2, err
 	}
@@ -744,7 +749,7 @@ func CheckArchitecture(opts Options) (string, int, error) {
 	rep.Context = p.reportContext()
 	rep.Versions = p.versions
 	rep.ToolStats = stats
-	code := DecideExit(rep, PolicyOptions{ReportOnly: opts.ReportOnly, FailOnAdvisory: opts.FailOnAdvisory})
+	code := DecideExit(rep, PolicyOptions{ReportOnly: p.opts.ReportOnly, FailOnAdvisory: p.opts.FailOnAdvisory})
 	out, err := p.render(rep, code)
 	if err != nil {
 		return "", 2, err

@@ -217,6 +217,54 @@ explicit `--config` → local `.golangci.yml`/`.yaml` → explicit
 `gek archcheck` subcommand by default (`--archcheck-bin` remains an explicit
 override). `gek` never trusts implicit CWD `profiles/` or `bin/archcheck`.
 
+### Project defaults (`gek.yaml`)
+
+Commands that run tools (`diff`, `check`, `verify`, `audit`,
+`check-architecture`, `test`, `test-race`, `doctor`) read optional project
+defaults from a `gek.yaml` or `.gek.yaml` file:
+
+```yaml
+version: 1
+profile: strict          # minimal | standard | strict
+tags: []                 # build tags; [] also suppresses KIT_GO_TAGS / GOFLAGS -tags
+multi_module: off        # auto | on | off
+severity_config: sev.yaml # resolved relative to the config file's directory
+fail_on_advisory: true
+fail_on_gate: true
+```
+
+Discovery starts at `--dir` and walks ancestors to the Git worktree root
+(outside Git: to the nearest `go.mod`, else `--dir` only); the nearest file
+wins with no merge or inheritance. Having both `gek.yaml` and `.gek.yaml` in
+one directory is an error, as is any invalid file — gek fails closed with
+exit 2 before running tools. `--gek-config <file>` (resolved CWD-relative)
+bypasses discovery.
+
+Precedence per field: explicit CLI flag (including an explicit empty value
+like `--tags=""`) → project config key → environment (`KIT_GO_TAGS`,
+`GOFLAGS -tags`) → built-in default. Every value's provenance is visible in
+`gek doctor` (`project_config` with per-field effective values and sources).
+A missing non-empty project `severity_config` fails `Resolve` itself, so even
+`check` (which ignores the severity layer) exits 2 until the file exists.
+
+| Key | Applies to |
+|---|---|
+| `profile` | `diff`, `check`, `verify`, `audit`, `doctor` |
+| `tags`, `multi_module` | all tool commands (never `archcheck`) |
+| `severity_config`, `fail_on_advisory` | `diff`, `verify`, `audit`, `check-architecture` (doctor reports them, unenforced) |
+| `fail_on_gate` | `diff` (exit code); `audit` (digest only, never the exit code) |
+
+Not every command applies every key: `check` ignores the severity and gate
+policies in its exit decision; `verify` has no `--fail-on-gate` flag and does
+not apply the project `fail_on_gate`; `diff` is the only command that fails on
+gate findings from project config; `test`/`test-race` apply only `tags` and
+`multi_module`. `audit` records the raw-file SHA-256 under `config_digests
+["project:gek"]`, and `gek compare` treats a changed project config as a
+comparability break. Gate-integrity protects both file names like any other
+enforcement config. The reserved `clean_packages` key is rejected here — see
+[issue #27](https://github.com/trems/go-engineering-kit/issues/27) for the
+planned ratchet workflow.
+
 ### Design review telemetry
 
 ```sh

@@ -443,6 +443,7 @@ func gitignoreHiddenCandidates(ctx context.Context, repo string) ([]string, erro
 		"--exclude-per-directory=.gitignore", "-z", "--",
 		".golangci.yml", ".golangci.yaml", ".archcheck.yaml", "archcheck.yaml",
 		"kit-severity.yaml", "kit-severity.yml", ".go-kit-version",
+		"gek.yaml", ".gek.yaml", ":(glob)**/gek.yaml", ":(glob)**/.gek.yaml",
 		"Makefile.kit", "AGENTS.md", ".gitlab-ci.yml",
 		"docs/project-specific-rules.md", ".github/workflows/", "ci/",
 	)
@@ -1096,7 +1097,7 @@ var (
 		`|(^|/)archcheck/` +
 		`|(^|/)kit/`)
 	commitSHARe         = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	gateConfigRe        = regexp.MustCompile(`(^|/)(\.golangci\.ya?ml|\.archcheck\.ya?ml|archcheck\.yaml|kit-severity\.ya?ml)$`)
+	gateConfigRe        = regexp.MustCompile(`(^|/)(\.golangci\.ya?ml|\.archcheck\.ya?ml|archcheck\.yaml|kit-severity\.ya?ml|\.gek\.yaml|gek\.yaml)$`)
 	bareNolintRe        = regexp.MustCompile(`//nolint($|[ \t/])`)
 	exclusionRe         = regexp.MustCompile(`exclude-dirs\s*:|exclusions\s*:`)
 	crossconvRe         = regexp.MustCompile(`allow_to_basic\s*:\s*['"]?true`)

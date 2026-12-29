@@ -18,6 +18,7 @@ import (
 
 	"github.com/trems/go-engineering-kit/kit/internal/diff"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/report"
 	"github.com/trems/go-engineering-kit/kit/internal/severity"
 )
@@ -112,6 +113,9 @@ type Options struct {
 	Exec                 Executor
 	Stderr               io.Writer
 	Context              context.Context
+	GekConfig            string
+	GekConfigSet         bool
+	Set                  projectcfg.Presence
 }
 
 type prepared struct {
@@ -131,6 +135,10 @@ type prepared struct {
 	format         string
 	versions       map[string]string
 	ctx            context.Context
+	projectSel     projectcfg.Selection
+	projectCfg     projectcfg.Result
+	clearEnvTags   bool
+	tagsResolved   bool
 }
 
 func envValue(env []string, key string) string {
@@ -147,22 +155,15 @@ func getenvFunc(env []string) func(string) string {
 	return func(key string) string { return envValue(env, key) }
 }
 
-// ParseTags splits a comma/space separated tag list, deduplicating.
+// ParseTags splits a comma/space separated tag list, deduplicating. It
+// delegates to projectcfg so runner and projectcfg never drift.
 func ParseTags(s string) []string {
-	fields := strings.FieldsFunc(s, func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n'
-	})
-	seen := map[string]bool{}
-	var out []string
-	for _, f := range fields {
-		f = strings.Trim(strings.TrimSpace(f), `"'`)
-		if f == "" || seen[f] {
-			continue
-		}
-		seen[f] = true
-		out = append(out, f)
-	}
-	return out
+	return projectcfg.ParseTags(s)
+}
+
+// extractGOFLAGSTags delegates to projectcfg (single tag-parsing path).
+func extractGOFLAGSTags(goflags string) string {
+	return projectcfg.ExtractGOFLAGSTags(goflags)
 }
 
 // ResolveTags resolves build tags: --tags, then KIT_GO_TAGS, then -tags in GOFLAGS.
@@ -179,53 +180,13 @@ func ResolveTags(flagValue string, env []string) []string {
 	return nil
 }
 
-func extractGOFLAGSTags(goflags string) string {
-	tokens := splitShellish(goflags)
-	var collected []string
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-		if strings.HasPrefix(tok, "-tags=") {
-			collected = append(collected, strings.TrimPrefix(tok, "-tags="))
-		} else if strings.HasPrefix(tok, "--tags=") {
-			collected = append(collected, strings.TrimPrefix(tok, "--tags="))
-		} else if tok == "-tags" || tok == "--tags" {
-			if i+1 < len(tokens) {
-				i++
-				collected = append(collected, tokens[i])
-			}
-		}
+// unquoteToken strips one wrapping layer of shell quotes so quoted GOFLAGS
+// tokens (Go itself unquotes GOFLAGS) still match -tags matching below.
+func unquoteToken(tok string) string {
+	if len(tok) >= 2 && (tok[0] == '\'' || tok[0] == '"') && tok[len(tok)-1] == tok[0] {
+		return tok[1 : len(tok)-1]
 	}
-	return strings.Join(collected, " ")
-}
-
-func splitShellish(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote rune
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote = r
-		case r == ' ' || r == '\t' || r == '\n':
-			flush()
-		default:
-			cur.WriteRune(r)
-		}
-	}
-	flush()
-	return out
+	return tok
 }
 
 // EnvWithGOFLAGSTags returns env with GOFLAGS carrying -tags=<tags>, preserving
@@ -239,10 +200,11 @@ func EnvWithGOFLAGSTags(env []string, tags []string) []string {
 	tokens := splitShellishKeepQuotes(existing)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
-		if strings.HasPrefix(tok, "-tags=") || strings.HasPrefix(tok, "--tags=") {
+		u := unquoteToken(tok)
+		if strings.HasPrefix(u, "-tags=") || strings.HasPrefix(u, "--tags=") {
 			continue
 		}
-		if tok == "-tags" || tok == "--tags" {
+		if u == "-tags" || u == "--tags" {
 			i++
 			continue
 		}
@@ -273,10 +235,11 @@ func EnvWithoutGOFLAGSTags(env []string) []string {
 	tokens := splitShellishKeepQuotes(existing)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
-		if strings.HasPrefix(tok, "-tags=") || strings.HasPrefix(tok, "--tags=") {
+		u := unquoteToken(tok)
+		if strings.HasPrefix(u, "-tags=") || strings.HasPrefix(u, "--tags=") {
 			continue
 		}
-		if tok == "-tags" || tok == "--tags" {
+		if u == "-tags" || u == "--tags" {
 			i++
 			continue
 		}
@@ -426,12 +389,34 @@ func (p *prepared) resolveArchcheckInvocation() (ArchcheckInvocation, error) {
 	return ResolveArchcheck(p.opts.ArchcheckBin)
 }
 
-func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {
+func prepare(opts Options, needGit bool, discover bool, apply projectcfg.Apply) (*prepared, error) {
 	p := &prepared{opts: opts}
-	if err := p.applyDefaults(); err != nil {
+	if p.opts.Context != nil {
+		p.ctx = p.opts.Context
+	} else {
+		p.ctx = context.Background()
+	}
+	if err := p.ctx.Err(); err != nil {
 		return nil, err
 	}
+	if p.opts.Dir == "" {
+		p.opts.Dir = "."
+	}
 	if err := p.resolveRoot(); err != nil {
+		return nil, err
+	}
+	// Project config resolves BEFORE defaults/paths so a broken gek.yaml
+	// fails closed (exit 2) before any tool runs.
+	if p.opts.Env != nil {
+		p.env = p.opts.Env
+	} else {
+		p.env = os.Environ()
+	}
+	if err := p.resolveProjectConfig(); err != nil {
+		return nil, err
+	}
+	p.applyProjectCfg(apply)
+	if err := p.applyDefaults(); err != nil {
 		return nil, err
 	}
 	if err := p.validateInputPaths(); err != nil {
@@ -455,6 +440,60 @@ func prepare(opts Options, needGit bool, discover bool) (*prepared, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// resolveProjectConfig discovers and resolves the optional gek.yaml project
+// defaults against the caller's option values.
+func (p *prepared) resolveProjectConfig() error {
+	sel, err := projectcfg.Discover(p.ctx, p.root, p.opts.GekConfig, p.opts.GekConfigSet)
+	if err != nil {
+		return err
+	}
+	p.projectSel = sel
+	res, err := projectcfg.Resolve(sel, projectcfg.Input{
+		Profile:        p.opts.Profile,
+		Tags:           p.opts.Tags,
+		MultiModule:    p.opts.MultiModule,
+		SeverityConfig: p.opts.SeverityConfig,
+		FailOnAdvisory: p.opts.FailOnAdvisory,
+		FailOnGate:     p.opts.FailOnGate,
+		Env:            p.env,
+		Set:            p.opts.Set,
+	})
+	if err != nil {
+		return err
+	}
+	p.projectCfg = res
+	return nil
+}
+
+// applyProjectCfg copies the resolved project values into p.opts for the
+// fields this command applies (see projectcfg.Apply).
+func (p *prepared) applyProjectCfg(apply projectcfg.Apply) {
+	r := p.projectCfg
+	if apply.Profile {
+		p.opts.Profile = r.Profile
+	}
+	if apply.MultiModule {
+		p.opts.MultiModule = r.MultiModule
+	}
+	if apply.Tags {
+		p.opts.Tags = strings.Join(r.Tags, ",")
+		p.clearEnvTags = r.ClearEnvTags
+		// Consume the resolved tags directly so doctor and runner share
+		// exactly one tag-parsing path (no re-parse divergence).
+		p.tagsResolved = true
+		p.tags = append([]string{}, r.Tags...)
+	}
+	if apply.Severity {
+		p.opts.SeverityConfig = r.SeverityConfig
+	}
+	if apply.Advisory {
+		p.opts.FailOnAdvisory = r.FailOnAdvisory
+	}
+	if apply.Gate {
+		p.opts.FailOnGate = r.FailOnGate
+	}
 }
 
 // applyDefaults fills unset options with documented defaults and validates
@@ -567,7 +606,9 @@ func (p *prepared) setupExecEnv() error {
 	} else {
 		p.env = os.Environ()
 	}
-	p.tags = ResolveTags(p.opts.Tags, p.env)
+	if !p.tagsResolved {
+		p.tags = ResolveTags(p.opts.Tags, p.env)
+	}
 	p.exec = p.opts.Exec
 	if p.exec == nil {
 		p.exec = OSExecutor{}
@@ -840,7 +881,21 @@ func (p *prepared) baseEnv() []string {
 }
 
 func (p *prepared) goflagsEnv() []string {
+	if p.clearEnvTags && len(p.tags) == 0 {
+		return EnvWithoutGOFLAGSTags(p.baseEnv())
+	}
 	return EnvWithGOFLAGSTags(p.baseEnv(), p.tags)
+}
+
+// golangciEnv is the env for golangci-lint: inherited -tags/--tags GOFLAGS
+// tokens are stripped whenever the project/flag layer owns tags (clearEnvTags)
+// or passes explicit --build-tags, so all tools agree on one tag set.
+func (p *prepared) golangciEnv() []string {
+	env := p.baseEnv()
+	if p.clearEnvTags || len(p.tags) > 0 {
+		env = EnvWithoutGOFLAGSTags(env)
+	}
+	return env
 }
 
 func runError(tool string, res Result, extra string) error {

@@ -268,6 +268,25 @@ case.
 - `archcheck` is built into `gek` (`gek archcheck`), so there is no separate
   analyzer binary to install or copy into service modules.
 
+### Project defaults for brownfield rollout
+
+A `gek.yaml` (or `.gek.yaml`) at the repo root lets you tighten a brownfield
+service per repository without touching CI scripts: `profile`,
+`multi_module`, `tags`, `severity_config` (resolved relative to the config
+file), `fail_on_advisory`, and `fail_on_gate`. Discovery walks from `--dir`
+up to the Git root and the nearest file wins — a subdirectory can opt into
+`profile: strict` early while the rest of the monorepo stays on the root
+defaults, with no inheritance either way. Invalid or ambiguous configs fail
+closed (exit 2) before any tool runs, and explicit CLI flags (including
+explicit empty values) always override the file. `gek doctor` shows every
+resolved value and its source; `gek audit` folds the file's SHA-256 into its
+comparability digests, and gate-integrity protects the file from silent
+edits. See the
+[Rule Catalog](rule-catalog.md#project-defaults-gekyaml--gekyaml)
+for the full schema and precedence. The reserved `clean_packages` key is not
+accepted here — baseline ratcheting is tracked in
+[issue #27](https://github.com/trems/go-engineering-kit/issues/27).
+
 ## 6. Walkthrough: brownfield legacy
 
 The [fixture](../fixtures/brownfield-legacy/) contains legacy code with
