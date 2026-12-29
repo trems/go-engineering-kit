@@ -482,9 +482,9 @@ func (p *prepared) applyDefaults() error {
 	}
 	p.format = p.opts.Format
 	switch p.opts.Format {
-	case "text", "json", "markdown", "gitlab", "sarif", "summary":
+	case "text", "json", "markdown", "gitlab", "sarif", "summary", "agent":
 	default:
-		return fmt.Errorf("invalid --format %q (want text, json, markdown, gitlab, sarif or summary)", p.opts.Format)
+		return fmt.Errorf("invalid --format %q (want text, json, markdown, gitlab, sarif, summary or agent)", p.opts.Format)
 	}
 	switch p.opts.Profile {
 	case "minimal", "standard", "strict":

@@ -186,7 +186,7 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.FailOnGate, "fail-on-gate", false, "exit 1 when gate-integrity findings exist")
 	fs.BoolVar(&opts.NoGateIntegrity, "no-gate-integrity", false, "skip the integrated gate-integrity check")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	var explain bool
 	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
 	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect per-package design metrics delta vs the baseline")
@@ -213,7 +213,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
 	fs.BoolVar(&opts.Fast, "fast", false, "skip go test (gofmt + go vet + golangci-lint only)")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -239,7 +239,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -255,7 +255,7 @@ func runTest(ctx context.Context, name string, race bool, args []string, stdout,
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	if code, done := parse(fs, args); done {
 		return code
 	}
@@ -289,7 +289,7 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.BoolVar(&opts.DesignMetrics, "design-metrics", false, "collect structural design telemetry (packages, LOC, fan-in/out)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.AllowParallelRunners, "allow-parallel-runners", true, "pass --allow-parallel-runners to golangci-lint")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	var explain bool
 	fs.BoolVar(&explain, "explain-metrics", false, "print metric definitions and thresholds (code-as-SSOT) and exit 0")
 	if code, done := parse(fs, args); done {
@@ -318,7 +318,7 @@ func runCheckArchitecture(ctx context.Context, args []string, stdout, stderr io.
 	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
 	fs.BoolVar(&opts.FailOnAdvisory, "fail-on-advisory", false, "exit 1 when advisory findings exist")
 	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
-	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | gitlab | sarif | summary | agent")
 	if code, done := parse(fs, args); done {
 		return code
 	}

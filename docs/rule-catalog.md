@@ -129,6 +129,14 @@ version; mixed arguments fall through to normal analysis and fail closed.
 
 ### v0.2.0 config options (backward compatible)
 
+- Top-level `architecture_summary: "<one line>"` (optional) — a short
+  description of the intended architecture. When set, every `[ARCH004]`
+  domainboundary diagnostic ends with
+  ` [Architecture: <summary>]` (whitespace collapsed to one line) so agents
+  and reviewers see the intended layering next to each violation. Must be a
+  YAML string (or `null`/omitted); sequences, mappings, numbers, and
+  booleans are config errors, including values arriving via YAML aliases or
+  merge keys (`<<`).
 - Top-level `exclude_tests: true` — skip `*_test.go` in all analyzers
   (default `false`).
 - On `ctorbypass`, `crossconv`, `domainfields`: `severity:` and
@@ -271,7 +279,7 @@ exit codes. Treat them as a human-review radar, not a pass/fail gate.
 
 ## Report Formats (`--format`) and Cross-Revision Comparison (`gek compare`)
 
-### `--format gitlab|sarif|summary`
+### `--format gitlab|sarif|summary|agent`
 
 `gek diff`, `audit`, `check`, `verify`, and `check-architecture` render their
 findings in all of:
@@ -280,7 +288,8 @@ findings in all of:
 |---|---|---|
 | `gitlab` | GitLab Code Quality JSON array | severity map `critical`/`minor`/`info`; SHA-256 fingerprints stable under line shifts; paths repo-relative even under `--dir`; pathless findings are omitted, not fabricated; a finding with a path but no line is clamped to line 1 |
 | `sarif` | GitHub SARIF 2.1.0 log | severity map `error`/`warning`/`note`; deduplicated rules; URI-escaped relative paths; `locations` omitted for locationless findings; `region` omitted when line < 1; `partialFingerprints["gek/v1"]` stable under line shifts |
-| `summary` | concise Markdown review summary | counts, gate status/findings, top 10 findings, and a note when a comparison is unavailable |
+| `summary` | concise Markdown review summary | counts, gate status/findings, top 10 findings, and a note when a comparison is unavailable. Includes an `Exceptions & Suppressions` section before the top findings whenever gate findings or positive suppression deltas exist |
+| `agent` | compact plain-text agent report | `STATUS: PASS/FAIL` header with counts, an anti-gaming rule line, run errors, `EXCEPTIONS & SUPPRESSIONS` (gate findings + positive suppression deltas) before `FINDINGS`, and deduplicated single-line `HINTS` per fired rule — `ARCH001`–`ARCH005` hints derive from the `gek explain` fix text; hints appear only for rules that actually fired |
 
 Identical duplicate findings get distinct fingerprints (multiset-safe), and
 fingerprint assignment does not depend on report ordering. **Gate exit codes

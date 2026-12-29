@@ -233,7 +233,7 @@ findings still fail the incremental check.
 ### Report formats and cross-revision comparison
 
 `gek diff`, `audit`, `check`, `verify`, and `check-architecture` accept
-`--format text|json|markdown|gitlab|sarif|summary` (gate exit codes are
+`--format text|json|markdown|gitlab|sarif|summary|agent` (gate exit codes are
 identical across all formats):
 
 ```sh
@@ -241,6 +241,12 @@ gek diff --base origin/main --format gitlab > gl-code-quality.json   # GitLab Co
 gek audit --format sarif > gek.sarif                                 # GitHub SARIF 2.1.0
 gek verify --format summary > review-summary.md                      # concise Markdown review summary
 ```
+
+`--format agent` is a compact plain-text report aimed at coding agents: a
+`STATUS` header with counts, an anti-gaming rule line, run errors, an
+`EXCEPTIONS & SUPPRESSIONS` block (gate findings and positive suppression
+deltas), ordered findings, and one deduplicated `HINTS` line per fired rule
+(derived from the `gek explain` fix text for `ARCH001`–`ARCH005`).
 
 `gek compare` diffs two complete audit JSON reports taken at different
 revisions (e.g. before and after a refactor branch):
