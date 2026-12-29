@@ -1223,10 +1223,14 @@ func TestDoctorVerifyMidRunCancel(t *testing.T) {
 	writeCleanModule(t, dir)
 	binDir := t.TempDir()
 	writeFakeExec(t, binDir, "go", fmt.Sprintf(`printf '%%s\n' %q`, matchingGoBanner()))
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not found")
+	}
 	writeFakeExec(t, binDir, "golangci-lint", fmt.Sprintf(`case "${1:-}" in
-  version) printf '%%s\n' %q; exit 0 ;;
-  config) sleep 5; exit 0 ;;
-esac`, matchingGLBanner()))
+  version) printf '%%s\n' %s; exit 0 ;;
+  config) %s 5; exit 0 ;;
+esac`, shellQuote(matchingGLBanner()), shellQuote(sleepBin)))
 	env := []string{"PATH=" + binDir}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
