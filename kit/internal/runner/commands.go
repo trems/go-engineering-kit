@@ -512,6 +512,15 @@ func Diff(opts Options) (string, int, error) {
 	return out, code, nil
 }
 
+// matchesDiff reports whether a finding at line in repoFile belongs to this
+// gate: the changed-lines set, widened to whole files either by --whole-files
+// or when the file falls under a clean_packages ratchet pattern.
+func (p *prepared) matchesDiff(changes *diff.Set, repoFile string, line int) bool {
+	wholeFiles := p.opts.WholeFiles ||
+		projectcfg.MatchCleanPackage(p.projectCfg.CleanPackages, p.projectSel.Dir, p.gitRoot, repoFile)
+	return changes.Matches(repoFile, line, wholeFiles)
+}
+
 // checkModuleChanges runs lint and archcheck for one changed module and
 // returns the findings whose added lines intersect the change set.
 func (p *prepared) checkModuleChanges(m modules.Module, changes *diff.Set, stats *toolStats) ([]report.Finding, error) {
@@ -540,7 +549,7 @@ func (p *prepared) checkModuleChanges(m modules.Module, changes *diff.Set, stats
 		if !p.fileInModule(repoFile, m) {
 			continue
 		}
-		if !changes.Matches(repoFile, raw.Line, p.opts.WholeFiles) {
+		if !p.matchesDiff(changes, repoFile, raw.Line) {
 			continue
 		}
 		if f, _, ok := p.finalizeFinding(raw, repoFile, m, eng); ok {
@@ -560,7 +569,7 @@ func (p *prepared) checkModuleChanges(m modules.Module, changes *diff.Set, stats
 	}
 	for _, raw := range ar.findings {
 		repoFile := diff.NormalizeFindingPath(p.repoRoot, m.AbsDir, cfgDirOf(aconfig), raw.File)
-		if !changes.Matches(repoFile, raw.Line, p.opts.WholeFiles) {
+		if !p.matchesDiff(changes, repoFile, raw.Line) {
 			continue
 		}
 		if f, _, ok := p.finalizeFinding(raw, repoFile, m, eng); ok {

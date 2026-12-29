@@ -38,6 +38,7 @@ type policyDigestInput struct {
 	RuleSeverity         []string `json:"rule_severity"`
 	ProjectConfigPresent bool     `json:"project_config_present"`
 	ProjectConfigSHA256  string   `json:"project_config_sha256,omitempty"`
+	CleanPackages        []string `json:"clean_packages,omitempty"`
 }
 
 func sha256Hex(data []byte) string {
@@ -69,7 +70,7 @@ func policyDigest(opts Options, tags []string) (string, error) {
 }
 
 // policyDigestWithProject is policyDigest plus the resolved project config
-// contribution (presence, raw SHA-256, resolved fail_on_gate).
+// contribution (presence, raw SHA-256, resolved fail_on_gate, clean_packages).
 func policyDigestWithProject(opts Options, tags []string, pc projectcfg.Result) (string, error) {
 	var sevHash string
 	if opts.SeverityConfig != "" {
@@ -93,6 +94,7 @@ func policyDigestWithProject(opts Options, tags []string, pc projectcfg.Result) 
 		RuleSeverity:         rules,
 		ProjectConfigPresent: pc.Present,
 		ProjectConfigSHA256:  pc.ConfigSHA256,
+		CleanPackages:        sortedUnique(pc.CleanPackages),
 	})
 	if err != nil {
 		return "", fmt.Errorf("policy digest marshal: %w", err)

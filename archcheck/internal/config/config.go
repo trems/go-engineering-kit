@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trems/go-engineering-kit/internal/pathmatch"
 	"gopkg.in/yaml.v3"
 )
 
@@ -756,7 +757,7 @@ func (c *Config) Protected(pkgPath string) bool {
 
 // IsTestFile reports whether filename is a Go _test.go file.
 func IsTestFile(filename string) bool {
-	return strings.HasSuffix(filepath.Base(normalizePath(filename)), "_test.go")
+	return strings.HasSuffix(filepath.Base(pathmatch.NormalizePath(filename)), "_test.go")
 }
 
 // MatchesFilePatterns reports whether filename, its base name, or pkgPath
@@ -765,7 +766,7 @@ func MatchesFilePatterns(patterns []string, filename, pkgPath string) bool {
 	if len(patterns) == 0 {
 		return false
 	}
-	norm := normalizePath(filename)
+	norm := pathmatch.NormalizePath(filename)
 	base := filepath.Base(norm)
 	for _, pattern := range patterns {
 		if Match(pattern, norm) || Match(pattern, base) || (pkgPath != "" && Match(pattern, pkgPath)) {

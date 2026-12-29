@@ -231,6 +231,8 @@ multi_module: off        # auto | on | off
 severity_config: sev.yaml # resolved relative to the config file's directory
 fail_on_advisory: true
 fail_on_gate: true
+clean_packages:          # touched-file ratchet for gek diff (config-dir-relative)
+  - internal/domain/**
 ```
 
 Discovery starts at `--dir` and walks ancestors to the Git worktree root
@@ -253,6 +255,7 @@ A missing non-empty project `severity_config` fails `Resolve` itself, so even
 | `tags`, `multi_module` | all tool commands (never `archcheck`) |
 | `severity_config`, `fail_on_advisory` | `diff`, `verify`, `audit`, `check-architecture` (doctor reports them, unenforced) |
 | `fail_on_gate` | `diff` (exit code); `audit` (digest only, never the exit code) |
+| `clean_packages` | `diff` (touched-file ratchet); `audit` (digest only); `doctor` (report-only) |
 
 Not every command applies every key: `check` ignores the severity and gate
 policies in its exit decision; `verify` has no `--fail-on-gate` flag and does
@@ -261,9 +264,17 @@ gate findings from project config; `test`/`test-race` apply only `tags` and
 `multi_module`. `audit` records the raw-file SHA-256 under `config_digests
 ["project:gek"]`, and `gek compare` treats a changed project config as a
 comparability break. Gate-integrity protects both file names like any other
-enforcement config. The reserved `clean_packages` key is rejected here — see
-[issue #27](https://github.com/trems/go-engineering-kit/issues/27) for the
-planned ratchet workflow.
+enforcement config.
+
+`clean_packages` (list of path globs) turns `gek diff` into a touched-file
+ratchet for the listed directories: files under a matching pattern are checked
+whole-file (unchanged siblings in the same package are NOT re-reported), so a
+package you have fully cleaned stays clean as long as any file in it is
+touched. It is not full-package enforcement — untouched matching packages
+stay outside the gate (use `gek audit` / `gek verify` for full enforcement). Patterns are relative to
+the config file's directory (in a monorepo, paths need the module prefix) and
+are validated strictly; see the
+[Rule Catalog](docs/rule-catalog.md#project-defaults-gekyaml--gekyaml).
 
 ### Design review telemetry
 

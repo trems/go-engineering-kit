@@ -581,6 +581,81 @@ run_capture out rc env PATH="$FAKEBIN:$PATH" "$GEK" audit --dir "$WORK/repo" --r
 assert_rc "audit with fake golangci-lint exits 0" 0 "$rc"
 assert_contains "columnless diagnostic counted" "golangci-lint: 1 findings" "$out"
 
+# --- scenario 9: clean_packages touched-file ratchet ---------------------------
+
+t "gek diff: clean_packages touched-file ratchet promotes matched touched file only"
+CP="$WORK/cleanpkg"
+mkdir -p "$CP/internal/clean" "$CP/internal/legacy"
+cat >"$CP/go.mod" <<'EOF'
+module example.com/cleanpkg
+
+go 1.26.0
+EOF
+cat >"$CP/internal/clean/touched.go" <<'EOF'
+package clean
+
+import "os"
+
+func CleanTouched() {
+	f, _ := os.Create("a.txt")
+	f.Close()
+}
+EOF
+cat >"$CP/internal/clean/sibling.go" <<'EOF'
+package clean
+
+import "os"
+
+func CleanSibling() {
+	f, _ := os.Create("b.txt")
+	f.Close()
+}
+EOF
+cat >"$CP/internal/legacy/touched.go" <<'EOF'
+package legacy
+
+import "os"
+
+func LegacyTouched() {
+	f, _ := os.Create("c.txt")
+	f.Close()
+}
+EOF
+cat >"$CP/gek.yaml" <<'EOF'
+version: 1
+profile: minimal
+clean_packages:
+  - internal/clean/**
+EOF
+cd "$CP"
+run_capture out rc git init -q .
+run_capture out rc git add -A
+run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "clean_packages baseline"
+
+# Benign edit only to matched file surfaces old violation; sibling stays excluded.
+printf '\n// benign clean comment\n' >>"$CP/internal/clean/touched.go"
+run_capture out rc "$GEK" diff --dir "$CP" --base HEAD
+assert_rc "clean_packages promotes old violation in matched touched file" 1 "$rc"
+assert_contains "matched file reported" "internal/clean/touched.go" "$out"
+assert_not_contains "unchanged sibling stays excluded" "internal/clean/sibling.go" "$out"
+
+# Benign edit only to unmatched legacy file passes (hunk filtering preserved).
+git checkout -q -- internal/clean/touched.go
+printf '\n// benign legacy comment\n' >>"$CP/internal/legacy/touched.go"
+run_capture out rc "$GEK" diff --dir "$CP" --base HEAD
+assert_rc "unmatched legacy benign edit stays hunk-filtered" 0 "$rc"
+
+# Malformed clean_packages fails closed (exit 2) even on an empty diff.
+git checkout -q -- internal/legacy/touched.go
+cat >"$CP/gek.yaml" <<'EOF'
+version: 1
+clean_packages:
+  - ../escape
+EOF
+run_capture out rc "$GEK" diff --dir "$CP" --base HEAD
+assert_rc "malformed clean_packages exits 2 on empty diff" 2 "$rc"
+cd "$KIT_ROOT"
+
 # --- gek init: .gitignore preflight -------------------------------------------
 
 t "gek init: warns when .gitignore ignores .golangci.yml"

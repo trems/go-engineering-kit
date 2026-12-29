@@ -144,7 +144,6 @@ func TestParseRejectsInvalidYAML(t *testing.T) {
 		{"fail_on_gate_string", "version: 1\nfail_on_gate: \"true\"\n"},
 		{"fail_on_gate_int", "version: 1\nfail_on_gate: 1\n"},
 		{"unknown_key", "version: 1\nfoo: bar\n"},
-		{"clean_packages_rejected", "version: 1\nclean_packages: [internal/core]\n"},
 		{"duplicate_key_version", "version: 1\nversion: 1\n"},
 		{"duplicate_key_profile", "version: 1\nprofile: standard\nprofile: strict\n"},
 		{"merge_key_alias", "defaults: &d\n  profile: strict\nversion: 1\n<<: *d\n"},

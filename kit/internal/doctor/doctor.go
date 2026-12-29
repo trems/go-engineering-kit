@@ -78,6 +78,7 @@ type ProjectConfigValues struct {
 	SeverityConfig string   `json:"severity_config"`
 	FailOnAdvisory bool     `json:"fail_on_advisory"`
 	FailOnGate     bool     `json:"fail_on_gate"`
+	CleanPackages  []string `json:"clean_packages"`
 }
 
 // ProjectConfigReport reports the discovered gek.yaml and the provenance of
@@ -229,6 +230,7 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 				"severity_config":  res.SeveritySource,
 				"fail_on_advisory": res.AdvisorySource,
 				"fail_on_gate":     res.GateSource,
+				"clean_packages":   res.CleanPackagesSource,
 			},
 			Values: ProjectConfigValues{
 				Profile:        res.Profile,
@@ -237,6 +239,7 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 				SeverityConfig: res.SeverityConfig,
 				FailOnAdvisory: res.FailOnAdvisory,
 				FailOnGate:     res.FailOnGate,
+				CleanPackages:  nonNilStrings(res.CleanPackages),
 			},
 		},
 		Tools:   make([]Tool, 0, 4),
@@ -974,6 +977,10 @@ func projectConfigLines(pc *ProjectConfigReport) [][2]string {
 	if len(v.Tags) == 0 {
 		tags = "none"
 	}
+	cleanPkgs := strings.Join(v.CleanPackages, ",")
+	if len(v.CleanPackages) == 0 {
+		cleanPkgs = "none"
+	}
 	sev := v.SeverityConfig
 	if sev == "" {
 		sev = "(none)"
@@ -985,5 +992,6 @@ func projectConfigLines(pc *ProjectConfigReport) [][2]string {
 		{"severity_config", fmt.Sprintf("%s [%s]", sev, pc.Sources["severity_config"])},
 		{"fail_on_advisory", fmt.Sprintf("%t [%s]", v.FailOnAdvisory, pc.Sources["fail_on_advisory"])},
 		{"fail_on_gate", fmt.Sprintf("%t [%s]", v.FailOnGate, pc.Sources["fail_on_gate"])},
+		{"clean_packages", fmt.Sprintf("%s [%s]", cleanPkgs, pc.Sources["clean_packages"])},
 	}
 }
