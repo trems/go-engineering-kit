@@ -687,3 +687,143 @@ func TestTestRaceCGOUnavailableFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestDevCommandsAgentStatusMatchesExit(t *testing.T) {
+	dir := devModuleDir(t)
+	write(t, filepath.Join(dir, "archcheck.yaml"), "version: 1\nboundaries:\n  - name: general\n    from: [\"**/m\"]\n    deny_imports: [\"net/http\"]\n    severity: advisory\n    reason: test\n")
+	bin := dummyBin(t)
+
+	cmds := []struct {
+		name string
+		run  func(Options) (string, int, error)
+	}{
+		{"check", Check},
+		{"verify", Verify},
+		{"test", Test},
+		{"test-race", TestRace},
+	}
+
+	for _, tc := range cmds {
+		t.Run(tc.name+"/clean PASS 0", func(t *testing.T) {
+			opts := Options{
+				Dir: dir, Config: filepath.Join(dir, ".golangci.yml"),
+				ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"), ArchcheckBin: bin,
+				Env: []string{"PATH=/bin"}, Format: "agent", Exec: cleanDevExec(),
+			}
+			out, code, err := tc.run(opts)
+			if err != nil || code != 0 {
+				t.Fatalf("%s clean code=%d err=%v\n%s", tc.name, code, err, out)
+			}
+			assertAgentHeader(t, out, "PASS", tc.name, 0, 0, 0, 0)
+		})
+
+		t.Run(tc.name+"/test failure FAIL 1", func(t *testing.T) {
+			fe := cleanDevExec()
+			fe.run = func(c call) Result {
+				if c.name == "go" && len(c.args) > 0 && c.args[0] == "test" {
+					return Result{ExitCode: 1, Stdout: []byte(
+						`{"Action":"output","Output":"--- FAIL: TestAdd (0.00s)\n"}` + "\n" +
+							`{"Action":"fail","Package":"example.com/m"}` + "\n")}
+				}
+				return cleanDevExec().run(c)
+			}
+			opts := Options{
+				Dir: dir, Config: filepath.Join(dir, ".golangci.yml"),
+				ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"), ArchcheckBin: bin,
+				Env: []string{"PATH=/bin"}, Format: "agent", Exec: fe,
+			}
+			out, code, err := tc.run(opts)
+			if err != nil || code != 1 {
+				t.Fatalf("%s test failure code=%d err=%v\n%s", tc.name, code, err, out)
+			}
+			wantBlocking := 1
+			if tc.name == "verify" {
+				// verify runs both unit tests and -race tests.
+				wantBlocking = 2
+			}
+			assertAgentHeader(t, out, "FAIL", tc.name, wantBlocking, 0, 0, 0)
+		})
+
+		for _, reportOnly := range []bool{false, true} {
+			name := fmt.Sprintf("%s/fatal build error FAIL 2 reportOnly=%t", tc.name, reportOnly)
+			t.Run(name, func(t *testing.T) {
+				fe := cleanDevExec()
+				fe.run = func(c call) Result {
+					if c.name == "go" && len(c.args) > 0 && c.args[0] == "test" {
+						return Result{ExitCode: 1, Stdout: []byte(
+							`{"Action":"build-fail"}` + "\n" +
+								`{"Action":"fail","Package":"example.com/m","FailedBuild":"example.com/m"}` + "\n")}
+					}
+					return cleanDevExec().run(c)
+				}
+				opts := Options{
+					Dir: dir, Config: filepath.Join(dir, ".golangci.yml"),
+					ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"), ArchcheckBin: bin,
+					Env: []string{"PATH=/bin"}, Format: "agent", ReportOnly: reportOnly, Exec: fe,
+				}
+				out, code, err := tc.run(opts)
+				if code != 2 || err == nil {
+					t.Fatalf("%s fatal code=%d err=%v want exit 2\n%s", name, code, err, out)
+				}
+				assertAgentHeader(t, out, "FAIL", tc.name, 0, 0, 0, 0)
+			})
+		}
+	}
+
+	t.Run("verify advisory policy and race unavailable with report-only", func(t *testing.T) {
+		advExec := func() *fakeExec {
+			return &fakeExec{run: func(c call) Result {
+				if c.name == "archcheck" {
+					archJSON := fmt.Sprintf(`{"example.com/m":{"domainboundary":[{"posn":%q,"message":"[ARCH004] [advisory] domainboundary (general): bad"}]}}`,
+						filepath.Join(dir, "x.go")+":1:1")
+					return Result{ExitCode: 0, Stdout: []byte(archJSON)}
+				}
+				return cleanDevExec().run(c)
+			}}
+		}
+		opts := Options{
+			Dir: dir, Config: filepath.Join(dir, ".golangci.yml"),
+			ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"), ArchcheckBin: bin,
+			Env: []string{"PATH=/bin"}, Format: "agent", Exec: advExec(),
+		}
+		out, code, err := Verify(opts)
+		if err != nil || code != 0 {
+			t.Fatalf("verify advisory default code=%d err=%v\n%s", code, err, out)
+		}
+		assertAgentHeader(t, out, "PASS", "verify", 0, 1, 0, 0)
+
+		opts.FailOnAdvisory = true
+		opts.Exec = advExec()
+		out, code, err = Verify(opts)
+		if err != nil || code != 1 {
+			t.Fatalf("verify advisory fail-on-advisory code=%d err=%v\n%s", code, err, out)
+		}
+		assertAgentHeader(t, out, "FAIL", "verify", 0, 1, 0, 0)
+
+		feRace := cleanDevExec()
+		feRace.run = func(c call) Result {
+			if c.name == "go" && len(c.args) > 0 && c.args[0] == "test" && hasArg(c.args, "-race") {
+				return Result{ExitCode: 1, Stderr: []byte("go: -race requires cgo; enable cgo by setting CGO_ENABLED=1\n")}
+			}
+			return cleanDevExec().run(c)
+		}
+		for _, tc := range []struct {
+			name string
+			run  func(Options) (string, int, error)
+		}{
+			{"test-race", TestRace},
+			{"verify", Verify},
+		} {
+			roOpts := Options{
+				Dir: dir, Config: filepath.Join(dir, ".golangci.yml"),
+				ArchcheckConfig: filepath.Join(dir, "archcheck.yaml"), ArchcheckBin: bin,
+				Env: []string{"PATH=/bin"}, Format: "agent", ReportOnly: true, Exec: feRace,
+			}
+			out, code, err = tc.run(roOpts)
+			if code != 2 || err == nil {
+				t.Fatalf("%s race unavailable report-only code=%d err=%v want 2\n%s", tc.name, code, err, out)
+			}
+			assertAgentHeader(t, out, "FAIL", tc.name, 0, 0, 0, 0)
+		}
+	})
+}

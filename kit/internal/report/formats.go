@@ -18,6 +18,18 @@ import (
 // markdown formats plus the v0.5.0 gitlab (Code Quality), sarif (2.1.0), and
 // summary (short Markdown review) formats.
 func Render(r *Report, format string) (string, error) {
+	return RenderWithOptions(r, format, RenderOptions{})
+}
+
+// RenderOptions carries per-render inputs; only the agent format reads
+// ExitCode (the effective process verdict).
+type RenderOptions struct {
+	ExitCode *int
+}
+
+// RenderWithOptions renders a report in the given format like Render, passing
+// render-relevant run context (e.g. exit code) to formats that use it.
+func RenderWithOptions(r *Report, format string, opts RenderOptions) (string, error) {
 	switch format {
 	case "text":
 		return RenderText(r), nil
@@ -35,7 +47,7 @@ func Render(r *Report, format string) (string, error) {
 	case "summary":
 		return RenderSummary(r), nil
 	case "agent":
-		return RenderAgent(r), nil
+		return renderAgent(r, opts), nil
 	default:
 		return "", fmt.Errorf("unknown format %q (want text, json, markdown, gitlab, sarif, summary or agent)", format)
 	}

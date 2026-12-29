@@ -27,9 +27,19 @@ func displayText(s string) string {
 // agent: a status header, an anti-gaming rule, run errors, exceptions and
 // suppressions, ordered findings, and one deduplicated hint per fired rule.
 func RenderAgent(r *Report) string {
+	return renderAgent(r, RenderOptions{})
+}
+
+// renderAgent derives STATUS from the effective process exit code when one is
+// provided (exit 0 = PASS), falling back to a findings-based heuristic.
+func renderAgent(r *Report, opts RenderOptions) string {
 	var b strings.Builder
 	status := "PASS"
-	if r.Summary.Blocking > 0 || len(errorNotes(r.Notes)) > 0 {
+	if opts.ExitCode != nil {
+		if *opts.ExitCode != 0 {
+			status = "FAIL"
+		}
+	} else if r.Summary.Blocking > 0 || len(errorNotes(r.Notes)) > 0 {
 		status = "FAIL"
 	}
 	fmt.Fprintf(&b, "STATUS: %s | cmd=%s | blocking=%d advisory=%d audit=%d gate=%d\n",

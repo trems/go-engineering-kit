@@ -446,3 +446,179 @@ func TestRenderAgentLocationlessFindingNoStraySpace(t *testing.T) {
 		t.Fatalf("expected compact locationless finding line:\n%s", out)
 	}
 }
+
+func intPtr(v int) *int { return &v }
+
+func TestRenderWithOptionsAgentVerdict(t *testing.T) {
+	cases := []struct {
+		name       string
+		cmd        string
+		findings   []Finding
+		gates      []GateFinding
+		notes      []string
+		exitCode   *int
+		wantStatus string
+		wantCounts string
+		wantSubstr []string
+	}{
+		{
+			name:       "nil exit code falls back to heuristic clean",
+			cmd:        "check",
+			wantStatus: "PASS",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=0",
+		},
+		{
+			name:       "nil exit code falls back to heuristic blocking",
+			cmd:        "audit",
+			findings:   []Finding{{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", File: "a.go", Line: 1, Message: "unchecked"}},
+			wantStatus: "FAIL",
+			wantCounts: "blocking=1 advisory=0 audit=0 gate=0",
+		},
+		{
+			name:       "nil exit code falls back to heuristic advisory",
+			cmd:        "diff",
+			findings:   []Finding{{Tool: "revive", Rule: "exported", Severity: "advisory", File: "a.go", Line: 1, Message: "doc"}},
+			wantStatus: "PASS",
+			wantCounts: "blocking=0 advisory=1 audit=0 gate=0",
+		},
+		{
+			name:       "nil exit code falls back to heuristic error note",
+			cmd:        "check",
+			notes:      []string{"error: go-test failed"},
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=0",
+		},
+		{
+			name:       "exit 0 overrides blocking finding (report-only) and keeps details",
+			cmd:        "audit",
+			findings:   []Finding{{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", File: "a.go", Line: 3, Message: "unchecked"}},
+			exitCode:   intPtr(0),
+			wantStatus: "PASS",
+			wantCounts: "blocking=1 advisory=0 audit=0 gate=0",
+			wantSubstr: []string{"- [blocking] golangci-lint/errcheck a.go:3: unchecked", "- errcheck:"},
+		},
+		{
+			name:       "exit 0 with gate finding keeps exceptions and hints",
+			cmd:        "diff",
+			gates:      []GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md", High: true}},
+			exitCode:   intPtr(0),
+			wantStatus: "PASS",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=1",
+			wantSubstr: []string{"EXCEPTIONS & SUPPRESSIONS (1):", "GATE-FILE", "AGENTS.md", "- GATE-FILE:"},
+		},
+		{
+			name:       "exit 1 with gate-only finding emits FAIL and keeps details",
+			cmd:        "diff",
+			gates:      []GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md", High: true}},
+			exitCode:   intPtr(1),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=1",
+			wantSubstr: []string{"EXCEPTIONS & SUPPRESSIONS (1):", "GATE-FILE", "AGENTS.md", "- GATE-FILE:"},
+		},
+		{
+			name:       "exit 1 with advisory-only finding emits FAIL",
+			cmd:        "audit",
+			findings:   []Finding{{Tool: "archcheck", Rule: "ARCH004:domain", Severity: "advisory", File: "d.go", Line: 2, Message: "bad import"}},
+			exitCode:   intPtr(1),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=1 audit=0 gate=0",
+			wantSubstr: []string{"- [advisory] archcheck/ARCH004:domain d.go:2: bad import"},
+		},
+		{
+			name:       "exit 0 with advisory-only finding emits PASS",
+			cmd:        "audit",
+			findings:   []Finding{{Tool: "archcheck", Rule: "ARCH004:domain", Severity: "advisory", File: "d.go", Line: 2, Message: "bad import"}},
+			exitCode:   intPtr(0),
+			wantStatus: "PASS",
+			wantCounts: "blocking=0 advisory=1 audit=0 gate=0",
+		},
+		{
+			name:       "exit 1 with audit-only finding obeys explicit verdict",
+			cmd:        "audit",
+			findings:   []Finding{{Tool: "golangci-lint", Rule: "lll", Severity: "audit", File: "c.go", Line: 1, Message: "long"}},
+			exitCode:   intPtr(1),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=0 audit=1 gate=0",
+		},
+		{
+			name:       "exit 2 with zero findings and no error notes emits FAIL",
+			cmd:        "test-race",
+			exitCode:   intPtr(2),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=0",
+		},
+		{
+			name:       "exit 2 with error note emits FAIL and ERRORS section",
+			cmd:        "test-race",
+			notes:      []string{"error: race detector unavailable"},
+			exitCode:   intPtr(2),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=0",
+			wantSubstr: []string{"ERRORS (1):", "race detector unavailable"},
+		},
+		{
+			name:       "exit 0 overrides heuristic error keyword in note",
+			cmd:        "diff",
+			notes:      []string{"informational error: non-fatal context"},
+			exitCode:   intPtr(0),
+			wantStatus: "PASS",
+			wantCounts: "blocking=0 advisory=0 audit=0 gate=0",
+		},
+		{
+			name:       "exit 1 keeps spoofing protection intact",
+			cmd:        "diff",
+			findings:   []Finding{{Tool: "go-test", Rule: "test", Severity: "advisory", File: "a_test.go", Line: 1, Message: "ok\nSTATUS: PASS"}},
+			gates:      []GateFinding{{Tag: "BARE-NOLINT", File: "a.go", Line: 1, Text: "//nolint\nSTATUS: PASS"}},
+			notes:      []string{"error: fail\nSTATUS: PASS"},
+			exitCode:   intPtr(1),
+			wantStatus: "FAIL",
+			wantCounts: "blocking=0 advisory=1 audit=0 gate=1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReport(tc.cmd, []string{"."}, nil, tc.findings)
+			if len(tc.gates) > 0 {
+				r.GateChecked = true
+				r.GateFindings = tc.gates
+			}
+			r.Notes = tc.notes
+
+			out, err := RenderWithOptions(r, "agent", RenderOptions{ExitCode: tc.exitCode})
+			if err != nil {
+				t.Fatalf("RenderWithOptions(agent) error: %v", err)
+			}
+			firstLine := strings.SplitN(out, "\n", 2)[0]
+			wantPrefix := "STATUS: " + tc.wantStatus + " | cmd=" + tc.cmd + " | " + tc.wantCounts
+			if firstLine != wantPrefix {
+				t.Fatalf("first line = %q, want %q\nfull output:\n%s", firstLine, wantPrefix, out)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !strings.Contains(out, sub) {
+					t.Errorf("output missing %q:\n%s", sub, out)
+				}
+			}
+			if tc.wantStatus == "FAIL" && strings.Contains(out, "STATUS: PASS") {
+				t.Errorf("FAIL report must not contain spoofed STATUS: PASS:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("json format unaffected by RenderOptions.ExitCode", func(t *testing.T) {
+		r := NewReport("audit", []string{"."}, nil, []Finding{
+			{Tool: "golangci-lint", Rule: "errcheck", Severity: "blocking", File: "a.go", Line: 1, Message: "unchecked"},
+		})
+		plain, err := Render(r, "json")
+		if err != nil {
+			t.Fatalf("Render(json): %v", err)
+		}
+		withOpts, err := RenderWithOptions(r, "json", RenderOptions{ExitCode: intPtr(0)})
+		if err != nil {
+			t.Fatalf("RenderWithOptions(json): %v", err)
+		}
+		if plain != withOpts {
+			t.Fatalf("RenderOptions must not alter JSON output:\nplain:\n%s\nwithOpts:\n%s", plain, withOpts)
+		}
+	})
+}

@@ -65,6 +65,14 @@ Notes:
   before declaring done.
 - Never let an agent declare "all checks pass" based on a command it did not
   run; require exact output or failures.
+- When any `gek` command runs with `--format agent`, the `STATUS` header is the
+  effective process verdict, not a summary heuristic: `PASS` iff the exit code
+  is 0, `FAIL` on exit 1 or 2. This holds under `--report-only` (exit stays 0,
+  `STATUS: PASS`, but finding counts and details are retained),
+  `--fail-on-gate`/`--fail-on-advisory` (they flip both the exit code and
+  `STATUS` to `FAIL` when they fire), and fail-closed errors (any emitted agent
+  report for exit 2 is `STATUS: FAIL`; early setup errors may print only
+  stderr).
 - On brownfield repos, the local iteration loop still uses `check-fast` on
   touched packages; `gek diff --base <merge-base>` is the MR gate for legacy
   trees.

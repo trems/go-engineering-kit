@@ -1658,27 +1658,186 @@ func TestPolicyExitCode(t *testing.T) {
 	cases := []struct {
 		name     string
 		findings []report.Finding
+		gates    []report.GateFinding
 		opts     PolicyOptions
 		want     int
 	}{
-		{"clean", nil, PolicyOptions{}, 0},
-		{"audit only", []report.Finding{{Severity: "audit"}}, PolicyOptions{}, 0},
-		{"audit with fail-on-advisory", []report.Finding{{Severity: "audit"}}, PolicyOptions{FailOnAdvisory: true}, 0},
-		{"advisory default", []report.Finding{{Severity: "advisory"}}, PolicyOptions{}, 0},
-		{"advisory fail-on-advisory", []report.Finding{{Severity: "advisory"}}, PolicyOptions{FailOnAdvisory: true}, 1},
-		{"advisory report-only beats fail-on-advisory", []report.Finding{{Severity: "advisory"}}, PolicyOptions{ReportOnly: true, FailOnAdvisory: true}, 0},
-		{"blocking default", []report.Finding{{Severity: "blocking"}}, PolicyOptions{}, 1},
-		{"blocking report-only", []report.Finding{{Severity: "blocking"}}, PolicyOptions{ReportOnly: true}, 0},
-		{"blocking beats advisory", []report.Finding{{Severity: "advisory"}, {Severity: "blocking"}}, PolicyOptions{}, 1},
+		{"clean", nil, nil, PolicyOptions{}, 0},
+		{"audit only", []report.Finding{{Severity: "audit"}}, nil, PolicyOptions{}, 0},
+		{"audit with fail-on-advisory", []report.Finding{{Severity: "audit"}}, nil, PolicyOptions{FailOnAdvisory: true}, 0},
+		{"audit with fail-on-gate", []report.Finding{{Severity: "audit"}}, nil, PolicyOptions{FailOnGate: true}, 0},
+		{"advisory default", []report.Finding{{Severity: "advisory"}}, nil, PolicyOptions{}, 0},
+		{"advisory fail-on-advisory", []report.Finding{{Severity: "advisory"}}, nil, PolicyOptions{FailOnAdvisory: true}, 1},
+		{"advisory report-only beats fail-on-advisory", []report.Finding{{Severity: "advisory"}}, nil, PolicyOptions{ReportOnly: true, FailOnAdvisory: true}, 0},
+		{"blocking default", []report.Finding{{Severity: "blocking"}}, nil, PolicyOptions{}, 1},
+		{"blocking report-only", []report.Finding{{Severity: "blocking"}}, nil, PolicyOptions{ReportOnly: true}, 0},
+		{"blocking beats advisory", []report.Finding{{Severity: "advisory"}, {Severity: "blocking"}}, nil, PolicyOptions{}, 1},
+		{"gate default", nil, []report.GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md", High: true}}, PolicyOptions{}, 0},
+		{"gate fail-on-gate", nil, []report.GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md", High: true}}, PolicyOptions{FailOnGate: true}, 1},
+		{"gate report-only beats fail-on-gate", nil, []report.GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md", High: true}}, PolicyOptions{ReportOnly: true, FailOnGate: true}, 0},
+		{"fatal clean", nil, nil, PolicyOptions{HasFatal: true}, 2},
+		{"fatal beats report-only", []report.Finding{{Severity: "blocking"}}, []report.GateFinding{{Tag: "GATE-FILE", File: "AGENTS.md"}}, PolicyOptions{ReportOnly: true, FailOnAdvisory: true, FailOnGate: true, HasFatal: true}, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rep := report.NewReport("audit", []string{"."}, nil, tc.findings)
+			rep.GateFindings = tc.gates
 			if got := DecideExit(rep, tc.opts); got != tc.want {
-				t.Fatalf("DecideExit() = %d, want %d (summary=%+v opts=%+v)", got, tc.want, rep.Summary, tc.opts)
+				t.Fatalf("DecideExit() = %d, want %d (summary=%+v gates=%d opts=%+v)", got, tc.want, rep.Summary, len(rep.GateFindings), tc.opts)
 			}
 		})
 	}
+}
+
+func assertAgentHeader(t *testing.T, out, wantStatus, wantCmd string, blocking, advisory, audit, gate int) {
+	t.Helper()
+	firstLine := strings.SplitN(out, "\n", 2)[0]
+	want := fmt.Sprintf("STATUS: %s | cmd=%s | blocking=%d advisory=%d audit=%d gate=%d",
+		wantStatus, wantCmd, blocking, advisory, audit, gate)
+	if firstLine != want {
+		t.Fatalf("agent header = %q, want %q\nfull output:\n%s", firstLine, want, out)
+	}
+}
+
+func TestAgentStatusMatchesEffectiveVerdict(t *testing.T) {
+	t.Run("diff gate-only with and without fail-on-gate and format parity", func(t *testing.T) {
+		repo := t.TempDir()
+		gitCmd(t, repo, "init", "-q", ".")
+		write(t, filepath.Join(repo, "go.mod"), "module example.com/m\n\ngo 1.26.0\n")
+		write(t, filepath.Join(repo, "add.go"), "package m\n\nfunc Add(a, b int) int { return a + b }\n")
+		write(t, filepath.Join(repo, "AGENTS.md"), "# Project rules\n")
+		gitCmd(t, repo, "add", "-A")
+		gitCmd(t, repo, "commit", "-qm", "baseline")
+		base := gitCmd(t, repo, "rev-parse", "HEAD")
+		write(t, filepath.Join(repo, "AGENTS.md"), "# Project rules\n\nReview gates.\n")
+
+		noExec := &fakeExec{run: func(c call) Result {
+			t.Fatalf("no Go files changed, tool must not run: %s %v", c.name, c.args)
+			return Result{ExitCode: 2}
+		}}
+		opts := Options{Dir: repo, Base: base, Format: "agent", Exec: noExec}
+
+		out, code, err := Diff(opts)
+		if err != nil || code != 0 {
+			t.Fatalf("diff gate-only default code=%d err=%v\n%s", code, err, out)
+		}
+		assertAgentHeader(t, out, "PASS", "diff", 0, 0, 0, 1)
+		if !strings.Contains(out, "AGENTS.md") || !strings.Contains(out, "GATE-FILE") {
+			t.Fatalf("gate-only PASS report must keep gate finding details:\n%s", out)
+		}
+
+		opts.FailOnGate = true
+		out, code, err = Diff(opts)
+		if err != nil || code != 1 {
+			t.Fatalf("diff gate-only --fail-on-gate code=%d err=%v\n%s", code, err, out)
+		}
+		assertAgentHeader(t, out, "FAIL", "diff", 0, 0, 0, 1)
+		if !strings.Contains(out, "AGENTS.md") || !strings.Contains(out, "GATE-FILE") {
+			t.Fatalf("gate-only FAIL report must keep gate finding details:\n%s", out)
+		}
+
+		// Format parity on --fail-on-gate across every format.
+		for _, format := range []string{"text", "json", "markdown", "gitlab", "sarif", "summary", "agent"} {
+			fopts := opts
+			fopts.Format = format
+			fout, fcode, ferr := Diff(fopts)
+			if ferr != nil || fcode != 1 {
+				t.Fatalf("diff --fail-on-gate format=%s code=%d err=%v\n%s", format, fcode, ferr, fout)
+			}
+			if format == "json" || format == "gitlab" || format == "sarif" {
+				if !json.Valid([]byte(fout)) {
+					t.Fatalf("format=%s produced invalid JSON:\n%s", format, fout)
+				}
+			}
+		}
+
+		opts.ReportOnly = true
+		out, code, err = Diff(opts)
+		if err != nil || code != 0 {
+			t.Fatalf("diff gate-only --fail-on-gate --report-only code=%d err=%v\n%s", code, err, out)
+		}
+		assertAgentHeader(t, out, "PASS", "diff", 0, 0, 0, 1)
+	})
+
+	t.Run("diff audit check-architecture finding policies", func(t *testing.T) {
+		repo := t.TempDir()
+		gitCmd(t, repo, "init", "-q", ".")
+		write(t, filepath.Join(repo, "go.mod"), "module example.com/m\n\ngo 1.26.0\n")
+		write(t, filepath.Join(repo, ".golangci.yml"), "version: \"2\"\n")
+		write(t, filepath.Join(repo, "archcheck.yaml"), "version: 1\nboundaries:\n  - name: general\n    from: [\"**/domain\"]\n    deny_imports: [\"net/http\"]\n    severity: advisory\n    reason: test\n")
+		write(t, filepath.Join(repo, "domain", "x.go"), "package domain\n")
+		gitCmd(t, repo, "add", "-A")
+		gitCmd(t, repo, "commit", "-qm", "base")
+		base := gitCmd(t, repo, "rev-parse", "HEAD")
+		write(t, filepath.Join(repo, "domain", "x.go"), "package domain\n\nimport _ \"net/http\"\n")
+
+		bin := dummyBin(t)
+		makeExec := func(sev string) *fakeExec {
+			return &fakeExec{run: func(c call) Result {
+				switch c.name {
+				case "golangci-lint":
+					return Result{ExitCode: 0, Stdout: []byte(`{"Issues":[]}`)}
+				case "archcheck":
+					archJSON := fmt.Sprintf(`{"example.com/m/domain":{"domainboundary":[{"posn":%q,"message":"[ARCH004] [%s] domainboundary (general): bad"}]}}`,
+						filepath.Join(repo, "domain", "x.go")+":3:8", sev)
+					return Result{ExitCode: 0, Stdout: []byte(archJSON)}
+				}
+				return Result{ExitCode: 1, Err: os.ErrNotExist}
+			}}
+		}
+
+		baseOpts := Options{
+			Dir: repo, Base: base, Config: filepath.Join(repo, ".golangci.yml"),
+			ArchcheckConfig: filepath.Join(repo, "archcheck.yaml"), ArchcheckBin: bin,
+			Format: "agent", Env: []string{"PATH=/bin", "HOME=/tmp"},
+		}
+
+		// Matrix covering advisory/audit/blocking across diff, audit, check-architecture.
+		cases := []struct {
+			name       string
+			cmdName    string
+			run        func(Options) (string, int, error)
+			sev        string
+			failAdv    bool
+			reportOnly bool
+			wantCode   int
+			wantStatus string
+			wantCounts [4]int // blocking, advisory, audit, gate
+		}{
+			{"diff advisory default", "diff", Diff, "advisory", false, false, 0, "PASS", [4]int{0, 1, 0, 0}},
+			{"diff advisory fail-on-advisory", "diff", Diff, "advisory", true, false, 1, "FAIL", [4]int{0, 1, 0, 0}},
+			{"diff audit only", "diff", Diff, "audit", true, false, 0, "PASS", [4]int{0, 0, 1, 0}},
+			{"diff blocking default", "diff", Diff, "blocking", false, false, 1, "FAIL", [4]int{1, 0, 0, 0}},
+			{"audit advisory default", "audit", Audit, "advisory", false, false, 0, "PASS", [4]int{0, 1, 0, 0}},
+			{"audit advisory fail-on-advisory", "audit", Audit, "advisory", true, false, 1, "FAIL", [4]int{0, 1, 0, 0}},
+			{"audit audit only", "audit", Audit, "audit", true, false, 0, "PASS", [4]int{0, 0, 1, 0}},
+			{"audit blocking default", "audit", Audit, "blocking", false, false, 1, "FAIL", [4]int{1, 0, 0, 0}},
+			{"audit blocking report-only", "audit", Audit, "blocking", false, true, 0, "PASS", [4]int{1, 0, 0, 0}},
+			{"audit advisory report-only beats fail-on-advisory", "audit", Audit, "advisory", true, true, 0, "PASS", [4]int{0, 1, 0, 0}},
+			{"audit blocking report-only beats fail-on-advisory", "audit", Audit, "blocking", true, true, 0, "PASS", [4]int{1, 0, 0, 0}},
+			{"check-architecture advisory default", "check-architecture", CheckArchitecture, "advisory", false, false, 0, "PASS", [4]int{0, 1, 0, 0}},
+			{"check-architecture advisory fail-on-advisory", "check-architecture", CheckArchitecture, "advisory", true, false, 1, "FAIL", [4]int{0, 1, 0, 0}},
+			{"check-architecture audit only", "check-architecture", CheckArchitecture, "audit", true, false, 0, "PASS", [4]int{0, 0, 1, 0}},
+			{"check-architecture blocking default", "check-architecture", CheckArchitecture, "blocking", false, false, 1, "FAIL", [4]int{1, 0, 0, 0}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := baseOpts
+				opts.Exec = makeExec(tc.sev)
+				opts.FailOnAdvisory = tc.failAdv
+				opts.ReportOnly = tc.reportOnly
+				opts.RuleSeverity = []string{"ARCH004:general=" + tc.sev}
+				out, code, err := tc.run(opts)
+				if err != nil || code != tc.wantCode {
+					t.Fatalf("%s code=%d err=%v (want %d)\n%s", tc.name, code, err, tc.wantCode, out)
+				}
+				assertAgentHeader(t, out, tc.wantStatus, tc.cmdName, tc.wantCounts[0], tc.wantCounts[1], tc.wantCounts[2], tc.wantCounts[3])
+				if !strings.Contains(out, "domainboundary") {
+					t.Fatalf("%s report must retain finding details:\n%s", tc.name, out)
+				}
+			})
+		}
+	})
 }
 
 func TestAuditAdvisoryPolicyAndParity(t *testing.T) {
