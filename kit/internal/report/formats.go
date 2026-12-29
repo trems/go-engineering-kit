@@ -735,7 +735,8 @@ func writeSummaryDesignMetrics(b *strings.Builder, dm *DesignMetrics) {
 }
 
 func writeSummaryDesignMetricsDelta(b *strings.Builder, d *DesignMetricsDelta) {
-	if len(d.Signals) == 0 && len(d.SuppressionDeltas) == 0 && len(d.DependencyDrift) == 0 {
+	rows, total := impactTriageRows(d.Packages)
+	if len(d.Signals) == 0 && len(d.SuppressionDeltas) == 0 && len(d.DependencyDrift) == 0 && len(rows) == 0 {
 		return
 	}
 	b.WriteString("## Design telemetry delta (audit-only)\n\n")
@@ -746,11 +747,26 @@ func writeSummaryDesignMetricsDelta(b *strings.Builder, d *DesignMetricsDelta) {
 	if len(d.DependencyDrift) > 0 {
 		parts = append(parts, fmt.Sprintf("%d direct dependency change(s)", len(d.DependencyDrift)))
 	}
+	if len(rows) > 0 {
+		parts = append(parts, fmt.Sprintf("%d package(s) with measured impact radius", total))
+	}
 	if len(parts) > 0 {
 		fmt.Fprintf(b, "**Delta summary:** %s\n\n", strings.Join(parts, ", "))
 	}
 	if len(d.Signals) > 0 {
 		writeSummarySignals(b, d.Signals)
+		b.WriteByte('\n')
+	}
+	if len(rows) > 0 {
+		fmt.Fprintf(b, "**Impact radius (top %d of %d by transitive importers):**\n\n", len(rows), total)
+		for _, r := range rows {
+			fmt.Fprintf(b, "- `%s` (`%s`, %s, snapshot %s): direct=%d transitive=%d exported=%+d — %s\n",
+				mdEscape(r.pkg), mdEscape(r.module), mdEscape(r.status), mdEscape(r.side),
+				r.directFanIn, r.transitive, r.exportedDelta, mdEscape(formatImpactDirect(r.direct, r.directTruncated, r.directFanIn)))
+		}
+		if total > len(rows) {
+			fmt.Fprintf(b, "\n+%d more packages omitted.\n", total-len(rows))
+		}
 		b.WriteByte('\n')
 	}
 }

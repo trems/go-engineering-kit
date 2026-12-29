@@ -578,6 +578,8 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 	// excluded files never create an accumulator), matching Collect.
 	resolveFan(beforePath, beforeAcc, pkgPathSet(beforePath, accDirs(beforeAcc)))
 	resolveFan(m.ModulePath, afterAcc, pkgPathSet(m.ModulePath, accDirs(afterAcc)))
+	beforeRev := reverseImports(beforePath, beforeAcc)
+	afterRev := reverseImports(m.ModulePath, afterAcc)
 
 	var pkgs []report.PackageMetricsDelta
 	var afterPms []report.PackageMetrics
@@ -590,22 +592,9 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 		if b.files == 0 && a.files == 0 {
 			continue
 		}
-		bv, av := valuesOf(b), valuesOf(a)
-		status := "modified"
-		switch {
-		case b.files == 0:
-			status = "added"
-		case a.files == 0:
-			status = "deleted"
-		}
-		pkgs = append(pkgs, report.PackageMetricsDelta{
-			Package: t.pkgDir, Module: m.RelDir, Status: status,
-			Before: bv, After: av, Delta: deltaValues(bv, av),
-			Regressions: deltaRegressions(status, bv, av, b.fns, a.fns),
-		})
-		if sig, ok := exportedAPIGrowthSignal(m.RelDir, t.pkgDir, status, bv, av); ok {
-			deltaSigs = append(deltaSigs, sig)
-		}
+		pkg, sigs := assembleTouchDelta(m, t.pkgDir, b, a, beforePath, beforeRev, afterRev)
+		pkgs = append(pkgs, pkg)
+		deltaSigs = append(deltaSigs, sigs...)
 		if a.files == 0 {
 			continue
 		}
@@ -626,6 +615,62 @@ func collectModuleDelta(ctx context.Context, gitRoot, mergeBase string, m module
 		sortSignals(signals)
 	}
 	return pkgs, signals, nil
+}
+
+// assembleTouchDelta builds one touched package's delta row and its delta
+// cues (impact radius and exported API growth) from the before/after
+// accumulators.
+func assembleTouchDelta(m modules.Module, pkgDir string, b, a *pkgAccum, beforePath string, beforeRev, afterRev map[string][]string) (report.PackageMetricsDelta, []report.DesignSignal) {
+	bv, av := valuesOf(b), valuesOf(a)
+	status := "modified"
+	switch {
+	case b.files == 0:
+		status = "added"
+	case a.files == 0:
+		status = "deleted"
+	}
+	ir := impactRadiusFor(status, beforePath, beforeRev, m.ModulePath, afterRev, pkgDir)
+	var sigs []report.DesignSignal
+	if status == "modified" && ir.After.TransitiveImporters >= HighImpactRadiusMin {
+		sigs = append(sigs, highImpactRadiusSignal(m.RelDir, pkgDir, ir.After.TransitiveImporters))
+	}
+	if sig, ok := exportedAPIGrowthSignal(m.RelDir, pkgDir, status, bv, av); ok {
+		sigs = append(sigs, sig)
+	}
+	return report.PackageMetricsDelta{
+		Package: pkgDir, Module: m.RelDir, Status: status,
+		Before: bv, After: av, Delta: deltaValues(bv, av),
+		Regressions:  deltaRegressions(status, bv, av, b.fns, a.fns),
+		ImpactRadius: ir,
+	}, sigs
+}
+
+// impactRadiusFor measures one touched package's impact radius per status:
+// added measures only the working tree, deleted only the baseline, modified
+// both sides.
+func impactRadiusFor(status, beforePath string, beforeRev map[string][]string, afterPath string, afterRev map[string][]string, pkgDir string) *report.PackageImpactRadiusDelta {
+	switch status {
+	case "added":
+		r := computeImpactRadius(afterPath, afterRev, pkgDir)
+		return &report.PackageImpactRadiusDelta{After: &r}
+	case "deleted":
+		r := computeImpactRadius(beforePath, beforeRev, pkgDir)
+		return &report.PackageImpactRadiusDelta{Before: &r}
+	default:
+		br := computeImpactRadius(beforePath, beforeRev, pkgDir)
+		ar := computeImpactRadius(afterPath, afterRev, pkgDir)
+		return &report.PackageImpactRadiusDelta{Before: &br, After: &ar}
+	}
+}
+
+// highImpactRadiusSignal is the audit-only Review Radar cue for a modified
+// package whose change reaches many transitive importers.
+func highImpactRadiusSignal(modRel, pkgDir string, transitive int) report.DesignSignal {
+	return report.DesignSignal{
+		ID: "high-impact-radius", Module: modRel, Package: pkgDir,
+		Message: fmt.Sprintf("inspect high impact radius: %d transitive importers (>= %d) (widely used stable API is legitimate; moving imports behind a facade does not remove the coupling)",
+			transitive, HighImpactRadiusMin),
+	}
 }
 
 // accOr returns the package's accumulator, or an empty one when none of its
@@ -894,6 +939,78 @@ func pkgPathSet(modulePath string, dirs map[string]bool) map[string]bool {
 		out[pkgImportPath(modulePath, d)] = true
 	}
 	return out
+}
+
+// reverseImports builds the intra-module reverse import graph over the folded
+// packages: importer paths keyed by imported path. Only edges between folded
+// packages of this one module count (no cross-module, stdlib, or vendor
+// edges), matching resolveFan's fan rules; self-edges are excluded so a
+// package is never its own importer.
+func reverseImports(modulePath string, acc map[string]*pkgAccum) map[string][]string {
+	allPaths := pkgPathSet(modulePath, accDirs(acc))
+	rev := make(map[string][]string, len(acc))
+	for _, a := range acc {
+		own := pkgImportPath(modulePath, a.relDir)
+		for imp := range a.imports {
+			if imp == own || !allPaths[imp] {
+				continue
+			}
+			rev[imp] = append(rev[imp], own)
+		}
+	}
+	return rev
+}
+
+// computeImpactRadius measures one package's impact radius inside the reverse
+// import graph: direct importers (unique immediate reverse neighbors,
+// lexicographically sorted and capped at ImpactImporterDisplayLimit) and the
+// transitive reverse-reachable importer count excluding self (the visited set
+// terminates cycles). Measured zero is a non-nil snapshot with an empty,
+// non-nil direct list.
+func computeImpactRadius(modulePath string, rev map[string][]string, pkgDir string) report.PackageImpactRadius {
+	own := pkgImportPath(modulePath, pkgDir)
+	seen := map[string]bool{}
+	direct := make([]string, 0, len(rev[own]))
+	for _, imp := range rev[own] {
+		if seen[imp] {
+			continue
+		}
+		seen[imp] = true
+		direct = append(direct, pkgDirOfImportPath(modulePath, imp))
+	}
+	sort.Strings(direct)
+	transitive := 0
+	visited := map[string]bool{own: true}
+	queue := []string{own}
+	for head := 0; head < len(queue); head++ {
+		for _, imp := range rev[queue[head]] {
+			if visited[imp] {
+				continue
+			}
+			visited[imp] = true
+			transitive++
+			queue = append(queue, imp)
+		}
+	}
+	truncated := false
+	if len(direct) > ImpactImporterDisplayLimit {
+		direct = direct[:ImpactImporterDisplayLimit]
+		truncated = true
+	}
+	return report.PackageImpactRadius{
+		TransitiveImporters:      transitive,
+		DirectImporters:          direct,
+		DirectImportersTruncated: truncated,
+	}
+}
+
+// pkgDirOfImportPath maps an intra-module import path back to its
+// module-relative package directory.
+func pkgDirOfImportPath(modulePath, importPath string) string {
+	if importPath == modulePath {
+		return "."
+	}
+	return strings.TrimPrefix(importPath, modulePath+"/")
 }
 
 func valuesOf(a *pkgAccum) report.PackageMetricsValues {

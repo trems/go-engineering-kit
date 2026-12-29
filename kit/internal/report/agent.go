@@ -63,7 +63,32 @@ func renderAgent(r *Report, opts RenderOptions) string {
 	}
 	writeAgentFindings(&b, r)
 	writeAgentHints(&b, r)
+	writeAgentImpactRadius(&b, r)
 	return b.String()
+}
+
+// writeAgentImpactRadius appends the compact impact radius triage for touched
+// packages so an agent sees how widely each change is used. Empty when no
+// package has a measured impact radius.
+func writeAgentImpactRadius(b *strings.Builder, r *Report) {
+	if r.DesignMetricsDelta == nil {
+		return
+	}
+	rows, total := impactTriageRows(r.DesignMetricsDelta.Packages)
+	if len(rows) == 0 {
+		return
+	}
+	if total > len(rows) {
+		fmt.Fprintf(b, "\nIMPACT RADIUS (top %d of %d by transitive importers; +%d more omitted):\n", len(rows), total, total-len(rows))
+	} else {
+		fmt.Fprintf(b, "\nIMPACT RADIUS (top %d by transitive importers):\n", len(rows))
+	}
+	for _, row := range rows {
+		fmt.Fprintf(b, "- %s (module %s) [%s, snapshot %s] direct=%d transitive=%d exported=%+d: %s\n",
+			displayText(row.pkg), displayText(row.module), displayText(row.status), displayText(row.side),
+			row.directFanIn, row.transitive, row.exportedDelta,
+			displayText(formatImpactDirect(row.direct, row.directTruncated, row.directFanIn)))
+	}
 }
 
 // agentExceptions renders the EXCEPTIONS & SUPPRESSIONS block: gate-integrity

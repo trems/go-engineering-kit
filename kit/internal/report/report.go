@@ -128,16 +128,34 @@ type PackageMetricsValues struct {
 	MaxInterfaceMethods int     `json:"max_interface_methods"`
 }
 
+// PackageImpactRadius measures how widely one package snapshot is used inside
+// its module: the unique reverse-reachable importer count (transitive,
+// excluding self) and the immediate importers, lexicographically sorted and
+// capped for display.
+type PackageImpactRadius struct {
+	TransitiveImporters      int      `json:"transitive_importers"`
+	DirectImporters          []string `json:"direct_importers"`
+	DirectImportersTruncated bool     `json:"direct_importers_truncated"`
+}
+
+// PackageImpactRadiusDelta compares the impact radius before and after a PR;
+// the absent side (added/deleted) serializes as null.
+type PackageImpactRadiusDelta struct {
+	Before *PackageImpactRadius `json:"before"`
+	After  *PackageImpactRadius `json:"after"`
+}
+
 // PackageMetricsDelta compares one package's design metrics before and after
 // a PR; Status is added, deleted, or modified.
 type PackageMetricsDelta struct {
-	Package     string               `json:"package"`
-	Module      string               `json:"module"`
-	Status      string               `json:"status"`
-	Before      PackageMetricsValues `json:"before"`
-	After       PackageMetricsValues `json:"after"`
-	Delta       PackageMetricsValues `json:"delta"`
-	Regressions []string             `json:"regressions,omitempty"`
+	Package      string                    `json:"package"`
+	Module       string                    `json:"module"`
+	Status       string                    `json:"status"`
+	Before       PackageMetricsValues      `json:"before"`
+	After        PackageMetricsValues      `json:"after"`
+	Delta        PackageMetricsValues      `json:"delta"`
+	Regressions  []string                  `json:"regressions,omitempty"`
+	ImpactRadius *PackageImpactRadiusDelta `json:"impact_radius,omitempty"`
 }
 
 // LayerCycle describes a directed dependency cycle between distinct logical
@@ -598,6 +616,95 @@ func writeDesignMetricsDeltaText(b *strings.Builder, d *DesignMetricsDelta) {
 			fmt.Fprintf(b, "  module %s: %s %s (%s)\n", dc.Module, dc.Status, dc.Dependency, formatDependencyChangeVersion(dc))
 		}
 	}
+	writeImpactRadiusText(b, d)
+}
+
+// impactTriageLimit caps the compact impact radius section.
+const impactTriageLimit = 10
+
+// impactTriageRow is one prepared row of the compact impact radius section:
+// the applicable snapshot side (after for added/modified, before/baseline for
+// deleted) with its fan-in and signed exported-symbol delta.
+type impactTriageRow struct {
+	pkg, module, status, side string
+	direct                    []string
+	directTruncated           bool
+	directFanIn               int
+	transitive                int
+	exportedDelta             int
+}
+
+// impactTriageRows prepares the impact section rows: packages with a measured
+// applicable snapshot, sorted by transitive importers desc then module/package,
+// capped at impactTriageLimit. The input slice is never mutated.
+func impactTriageRows(pkgs []PackageMetricsDelta) ([]impactTriageRow, int) {
+	rows := []impactTriageRow{}
+	for _, p := range pkgs {
+		if p.ImpactRadius == nil {
+			continue
+		}
+		side, snap, fanIn := "after", p.ImpactRadius.After, p.After.InternalFanIn
+		if p.Status == "deleted" {
+			side, snap, fanIn = "before", p.ImpactRadius.Before, p.Before.InternalFanIn
+		}
+		if snap == nil {
+			continue
+		}
+		rows = append(rows, impactTriageRow{
+			pkg: p.Package, module: p.Module, status: p.Status, side: side,
+			direct: snap.DirectImporters, directTruncated: snap.DirectImportersTruncated,
+			directFanIn: fanIn, transitive: snap.TransitiveImporters,
+			exportedDelta: p.Delta.ExportedSymbols,
+		})
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].transitive != rows[j].transitive {
+			return rows[i].transitive > rows[j].transitive
+		}
+		if rows[i].module != rows[j].module {
+			return rows[i].module < rows[j].module
+		}
+		return rows[i].pkg < rows[j].pkg
+	})
+	total := len(rows)
+	if total > impactTriageLimit {
+		rows = rows[:impactTriageLimit]
+	}
+	return rows, total
+}
+
+// formatImpactDirect renders the direct importer list with the exact omitted
+// count when truncated.
+func formatImpactDirect(direct []string, truncated bool, directCount int) string {
+	list := "(none)"
+	if len(direct) > 0 {
+		list = strings.Join(direct, ", ")
+	}
+	if omitted := directCount - len(direct); truncated && omitted > 0 {
+		return fmt.Sprintf("%s (+%d omitted)", list, omitted)
+	}
+	return list
+}
+
+// writeImpactRadiusText renders the compact impact radius section after the
+// delta table in text format.
+func writeImpactRadiusText(b *strings.Builder, d *DesignMetricsDelta) {
+	rows, total := impactTriageRows(d.Packages)
+	if len(rows) == 0 {
+		return
+	}
+	b.WriteByte('\n')
+	if total > len(rows) {
+		fmt.Fprintf(b, "Impact Radius (top %d of %d by transitive importers; +%d more packages omitted):\n",
+			len(rows), total, total-len(rows))
+	} else {
+		fmt.Fprintf(b, "Impact Radius (top %d by transitive importers):\n", len(rows))
+	}
+	for _, r := range rows {
+		fmt.Fprintf(b, "  %s (module %s): %s snapshot=%s direct=%d transitive=%d exported=%+d\n",
+			r.pkg, r.module, r.status, r.side, r.directFanIn, r.transitive, r.exportedDelta)
+		fmt.Fprintf(b, "    direct importers: %s\n", formatImpactDirect(r.direct, r.directTruncated, r.directFanIn))
+	}
 }
 
 func formatSuppressionDeltaDetail(s SuppressionDelta) string {
@@ -727,7 +834,29 @@ func writeDesignMetricsDeltaMarkdown(b *strings.Builder, d *DesignMetricsDelta) 
 				mdEscape(dc.Module), mdEscape(dc.Status), mdEscape(dc.Dependency), mdEscape(dc.Before), mdEscape(dc.After))
 		}
 	}
+	writeImpactRadiusMarkdown(b, d)
 	b.WriteByte('\n')
+}
+
+// writeImpactRadiusMarkdown renders the compact impact radius section after
+// the delta tables in markdown format.
+func writeImpactRadiusMarkdown(b *strings.Builder, d *DesignMetricsDelta) {
+	rows, total := impactTriageRows(d.Packages)
+	if len(rows) == 0 {
+		return
+	}
+	b.WriteString("\n**Impact Radius**\n\n")
+	if total > len(rows) {
+		fmt.Fprintf(b, "Top %d of %d touched packages by transitive importers; +%d more packages omitted.\n\n",
+			len(rows), total, total-len(rows))
+	}
+	b.WriteString("| Package | Module | Status | Snapshot | Direct | Transitive | Exported | Direct importers |\n")
+	b.WriteString("|---|---|---|---|---:|---:|---:|---|\n")
+	for _, r := range rows {
+		fmt.Fprintf(b, "| `%s` | `%s` | %s | %s | %d | %d | %+d | %s |\n",
+			mdEscape(r.pkg), mdEscape(r.module), mdEscape(r.status), mdEscape(r.side),
+			r.directFanIn, r.transitive, r.exportedDelta, mdEscape(formatImpactDirect(r.direct, r.directTruncated, r.directFanIn)))
+	}
 }
 
 // FormatFindingLine formats one finding preserving linter suffixes and

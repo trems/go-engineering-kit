@@ -382,6 +382,29 @@ and a built-in Review Radar:
   - `dependency-drift` (`design_metrics_delta.dependency_drift`): added,
     removed, or version-changed direct module requirements in `go.mod` vs
     merge-base.
+  - `high-impact-radius` (`design_metrics_delta.packages[].impact_radius`):
+    PR impact radius for touched packages. Per snapshot side, direct
+    importers = unique immediate reverse neighbors over the intra-module
+    package import graph (count equals `internal_fan_in`, displayed as up to
+    10 lexicographically sorted paths with `direct_importers_truncated`);
+    transitive importers = all unique reverse-reachable packages excluding
+    self (visited set terminates cycles). Added packages measure only the
+    working tree (`before: null`), deleted only the baseline (`after: null`);
+    measured zero is a non-null object with an empty importer list. Only
+    folded, same-module packages form edges — never cross-module, workspace,
+    replace, stdlib, vendor, or generated/test-only files. `modified` packages
+    measure both the baseline and the working tree; `direct_importers_truncated`
+    is true exactly when the direct importer count exceeds the 10 displayed
+    paths. `impact_radius` (and the whole delta block) is omitted when
+    telemetry is unavailable — no `--design-metrics` flag or collector
+    failure — and is never fabricated as zeros. Selection parity with the rest
+    of the design metrics holds: build tags (`--tags` and `GOFLAGS`/project
+    config), GOOS/GOARCH constraints, generated-file exclusion, and
+    nested/deleted module ownership under multi-module off/on behave exactly
+    as for `internal_fan_in`. The audit-only
+    `high-impact-radius` cue fires only for `modified` packages with
+    `transitive_importers >= 5`: a widely used stable API is legitimate, and
+    moving imports behind a facade does not remove the coupling.
   Packages with zero selected files on both sides are skipped for structural
   deltas, and `go.mod` boundary changes (dissolution and inverse split) track
   both baseline and working-tree ownership without double-counting.
