@@ -25,6 +25,7 @@ type Options struct {
 	Profile string // minimal | standard | strict (required)
 	Apply   bool   // default false (dry-run)
 	Format  string // text | json (default "text")
+	Skills  bool   // also adopt .agents/skills/* SKILL.md files (default false)
 }
 
 // Plan actions, mirroring the retired scripts/preview-adopt.sh semantics.
@@ -109,7 +110,7 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	default:
 		return "", 2, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", opts.Profile)
 	}
-	p, err := BuildPlan(ctx, opts.Target, opts.Profile)
+	p, err := BuildPlanWithOptions(ctx, opts.Target, opts.Profile, opts.Skills)
 	if err != nil {
 		return "", 2, err
 	}
@@ -143,6 +144,12 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 // symlink-ancestor preflight, classifies every destination and collects
 // preflight warnings. It never writes to disk.
 func BuildPlan(ctx context.Context, target, profile string) (*Plan, error) {
+	return BuildPlanWithOptions(ctx, target, profile, false)
+}
+
+// BuildPlanWithOptions is BuildPlan with an explicit opt-in for the optional
+// .agents/skills SKILL.md adoption items (skills=false matches BuildPlan).
+func BuildPlanWithOptions(ctx context.Context, target, profile string, skills bool) (*Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -154,7 +161,7 @@ func BuildPlan(ctx context.Context, target, profile string) (*Plan, error) {
 	default:
 		return nil, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", profile)
 	}
-	items, err := buildPlan(profile)
+	items, err := buildPlan(profile, skills)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +212,7 @@ func ApplyPlan(ctx context.Context, p *Plan) (created, conflicts, preserved int,
 
 // buildPlan loads the embedded adoption payloads. scripts/*.sh are retired:
 // only profiles and templates ship.
-func buildPlan(profile string) ([]PlanItem, error) {
+func buildPlan(profile string, skills bool) ([]PlanItem, error) {
 	golangci, err := kitassets.ProfileConfig(profile)
 	if err != nil {
 		return nil, err
@@ -225,6 +232,15 @@ func buildPlan(profile string) ([]PlanItem, error) {
 		}
 		items = append(items, PlanItem{Dest: name, Content: data})
 	}
+	if skills {
+		for _, name := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md"} {
+			data, err := kitassets.Template(name)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, PlanItem{Dest: ".agents/" + name, Content: data})
+		}
+	}
 	return items, nil
 }
 
@@ -232,6 +248,9 @@ func buildPlan(profile string) ([]PlanItem, error) {
 // before anything is written. A symlinked target — or any symlink component
 // strictly inside the target leading to a write — fails closed, so adopt
 // never writes through a linked parent directory.
+// Staging is currently always Dest+".kit-new" (same directory, so its
+// ancestors are validated via Dest); the Staging loop guards direct
+// preflight callers that may set an arbitrary Staging path.
 func preflight(target string, items []PlanItem) error {
 	fi, err := os.Lstat(target)
 	if err != nil {
@@ -431,6 +450,10 @@ func writePlan(target string, items []PlanItem) (int, error) {
 			continue
 		}
 		dst := filepath.Join(target, filepath.FromSlash(rel))
+		// Preflight validated existing ancestors only; create the rest (e.g. .agents/skills/gek-review).
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return written, fmt.Errorf("create %s: %w", rel, err)
+		}
 		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
 			return written, fmt.Errorf("create %s: %w", rel, err)

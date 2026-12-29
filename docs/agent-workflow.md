@@ -116,6 +116,39 @@ floating profiles.
 
 ---
 
+## Optional: Agent Skills for Review and Design (Agent-Agnostic)
+
+Two optional skill files bundle this workflow for coding agents. They are
+plain Markdown, fully offline, and not tied to any agent vendor; they are
+**not** installed by default and never replace `gek` gate exit codes.
+
+- `gek-review` — Go Modularity & Anti-Gaming Review: read contract, map, diff,
+  callers, error flow and tests before judging; run
+  `gek diff --base <rev> --design-metrics --format agent`,
+  `gek gate-integrity --base <rev> --strict`, and
+  `gek audit --design-metrics --report-only --format agent` (with findings
+  present, `--report-only` overrides the exit to 0 and `--format agent`
+  prints `STATUS: PASS` — not proof of no findings); evaluate integration
+  strength, distance, and volatility jointly; check the 12 anti-gaming
+  families of [§10](#10-anti-gaming-and-independent-review); accept legitimate
+  composition-root wiring and narrow justified suppressions; report only
+  substantiated findings.
+- `gek-design` — Go Module & Boundary Design: identify owners and
+  Core/Supporting/Generic roles, change vectors, and volatility evidence;
+  reuse existing owners; specify integration, error-classification
+  (empty vs not-found vs unavailable vs corrupt vs cancelled), and
+  cancellation contracts; draft `archcheck.yaml` boundaries; require positive
+  and negative contract tests.
+
+Print for manual copying (or install with `gek init --profile <p> --skills
+[--apply]`, which writes `.agents/skills/<name>/SKILL.md`):
+
+```sh
+gek template --list
+gek template skills/gek-review/SKILL.md
+gek template skills/gek-design/SKILL.md
+```
+
 ## 10. Anti-Gaming and Independent Review
 
 Coding agents optimise for green checks. In controlled experiments, agents

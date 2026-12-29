@@ -25,6 +25,18 @@ Keep it under ~150 lines.
 | Service / use cases | `<internal/service/**>` | domain, storage, stdlib | `<net/http, internal/transport, internal/cli>` |
 | Transport / CLI | `<internal/transport/**, internal/cli/**>` | domain, service, stdlib | `<internal/storage>` (except via service) |
 
+## Volatility Map
+
+| Subdomain / Package | Role (Core / Supporting / Generic) | Change Drivers & Volatility | Business Knowledge Owner | Integration Contract | Evidence / Unknown |
+|---|---|---|---|---|---|
+| `<internal/domain>` | Core | `<new states, new rules>` — expected: frequent; observed: unknown | `<team/package>` | `<stdlib-only types, constructors>` | `<git history or "unknown">` |
+| `<internal/storage>` | Supporting | `<schema, driver changes>` — expected: occasional; observed: unknown | `<package>` | `<repository interfaces, error classes>` | `<...>` |
+| `<internal/transport>` | Supporting | `<API surface, protocols>` — expected: occasional; observed: unknown | `<package>` | `<DTOs, HTTP contract>` | `<...>` |
+| `<internal/util>` | Generic | `<pure helpers>` — expected: rare; observed: unknown | `<package>` | `<stdlib-only functions, no domain types>` | `<...>` |
+
+Core/Supporting/Generic describe strategic role, not an automatic volatility score;
+unknown history stays unknown, and stable generic code may need less design work.
+
 ## Domain Invariants
 
 - Named domain IDs (`TaskID`, `SessionID`, ...) are parsed only through validated constructors; never convert to/from raw strings outside the declaring package.
