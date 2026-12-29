@@ -469,7 +469,7 @@ Makefile              kit development/test entry points
 - [Architecture](docs/architecture.md) — Go domain modeling across 17 topics,
   good/bad snippets, sealed interfaces, and "When Primitives Win".
 - [Adoption and Distribution](docs/adoption.md) — greenfield workflow and
-  evaluation of five distribution strategies.
+  evaluation of four distribution strategies.
 - [Brownfield Adoption](docs/brownfield.md) — incremental rollout, changed-line
   filtering, git edge cases, shallow clones, multi-module.
 - [Agent Workflow](docs/agent-workflow.md) — cross-agent cadence, 12 anti-gaming
@@ -482,8 +482,9 @@ Makefile              kit development/test entry points
   verified vs unverified behavior.
 - [`examples/README.md`](examples/README.md) — runnable good and bad patterns.
 - [Releasing and Rollback](docs/releasing.md) — maintainer CI vs consumer CI,
-  manual candidate build and verification, tag/GitHub Release publishing,
-  install/upgrade/rollback, and remaining release gates.
+  manual tagging and GitHub Release publishing, pre-/post-tag smoke checks,
+  and install/upgrade/rollback.
+- [Roadmap](ROADMAP.md) — concise pointer to GitHub Milestones and Issues.
 - [`AGENTS.md`](AGENTS.md) — rules for maintaining this kit itself (not the
   consuming-repo template; that is [`templates/AGENTS.md`](templates/AGENTS.md)).
 - [`ci/gitlab/README.md`](ci/gitlab/README.md) — runner image, caching, shallow

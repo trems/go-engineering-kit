@@ -99,6 +99,8 @@ consumers:
   Treat research percentages as empirical observations with caveats; never as
   universal guarantees. Keep the six follow-up corrections in
   `docs/research.md` and `docs/rule-catalog.md` honest.
+- Future work lives in GitHub Issues and Milestones; repository docs describe
+  current behavior and dated shipped history (see `ROADMAP.md`).
 - Templates for consuming repos must not mention this kit's maintainer layout or
   paths unless explicitly referencing a copy step; `templates/AGENTS.md` stays
   under ~110 lines and delegates project specifics to
