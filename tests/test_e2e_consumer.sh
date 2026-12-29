@@ -302,9 +302,15 @@ if [ "$OVERRIDE" != "1" ]; then
 	assert_has "archcheck commit stamped" "$COMMIT" "$CAP_OUT"
 fi
 
-t "offline smoke: CGO_ENABLED=0 GOPROXY=off go build of single-binary gek"
+t "offline smoke: CGO_ENABLED=0 GOPROXY=off go build of single-binary gek (local source check; NOT consumer install evidence)"
 cap_in "$KIT_ROOT" env CGO_ENABLED=0 GOPROXY=off go build -o "$WORK/gek-offline" ./kit/cmd/gek
 assert_rc "offline gek build exits 0" 0 "$CAP_RC"
+if [ "$OVERRIDE" = "1" ]; then
+	t "override integrity: local offline build did not replace installed GEK_BIN"
+	gek_run sh -c 'command -v gek'
+	assert_rc "command -v gek still exits 0" 0 "$CAP_RC"
+	assert_eq "gek still resolves to override bin dir" "$OVBIN/gek" "$CAP_OUT"
+fi
 
 # =============================================================================
 # 2. Greenfield adoption (standard profile): preview, apply, doctor, make
@@ -496,12 +502,20 @@ gek_run gek init --target "$GFS" --profile strict --apply
 assert_rc "strict init apply exits 0" 0 "$CAP_RC"
 assert_file "archcheck.yaml written" "$GFS/archcheck.yaml"
 assert_file "strict .golangci.yml written" "$GFS/.golangci.yml"
+git_commit_all "$GFS" "adopt strict profile"
 
 t "make verify (strict): green on clean layered module"
 cap_in "$GFS" make -f Makefile.kit verify
 assert_rc "strict verify exits 0" 0 "$CAP_RC"
 
-t "ARCH001 violation: verify and check-architecture fail"
+t "strict changed-hunk diff: clean Go comment change exits 0"
+git -C "$GFS" checkout -qb strict-change
+printf '\n// Clean change on feature branch.\n' >>"$GFS/internal/service/service.go"
+git_commit_all "$GFS" "clean service comment"
+gek_run gek diff --dir "$GFS" --base main --profile strict
+assert_rc "clean strict diff exits 0" 0 "$CAP_RC"
+
+t "ARCH001 violation: verify, check-architecture, and changed-hunk diff fail (exit 1)"
 cat >"$GFS/internal/service/bypass.go" <<'EOF'
 package service
 
@@ -512,17 +526,25 @@ func BreakRules() domain.Task {
 	return domain.Task{}
 }
 EOF
+gek_run gek verify --dir "$GFS" --profile strict
+assert_rc "strict gek verify fails with exit 1 on ARCH001" 1 "$CAP_RC"
+assert_has "gek verify reports ARCH001" "[ARCH001]" "$CAP_OUT"
 cap_in "$GFS" make -f Makefile.kit verify
-assert_nonzero "strict verify fails on ARCH001" "$CAP_RC"
-assert_has "verify reports ARCH001" "[ARCH001]" "$CAP_OUT"
+assert_nonzero "strict make verify fails on ARCH001" "$CAP_RC"
+assert_has "make verify reports ARCH001" "[ARCH001]" "$CAP_OUT"
 gek_run gek check-architecture --dir "$GFS"
 assert_rc "check-architecture fails on ARCH001" 1 "$CAP_RC"
 assert_has "check-architecture reports ARCH001" "[ARCH001]" "$CAP_OUT"
+gek_run gek diff --dir "$GFS" --base main --profile strict
+assert_rc "strict changed-hunk diff fails with exit 1 on ARCH001" 1 "$CAP_RC"
+assert_has "diff reports ARCH001" "[ARCH001]" "$CAP_OUT"
 
-t "ARCH001 fixed: verify green again"
+t "ARCH001 fixed: verify and diff green again"
 rm "$GFS/internal/service/bypass.go"
 cap_in "$GFS" make -f Makefile.kit verify
 assert_rc "strict verify green after fix" 0 "$CAP_RC"
+gek_run gek diff --dir "$GFS" --base main --profile strict
+assert_rc "strict diff green after fix" 0 "$CAP_RC"
 
 # =============================================================================
 # 4. Brownfield: incremental diff, formats, audit + compare
@@ -737,7 +759,7 @@ fi
 
 t "install rollback: switching current symlink restores the previous version"
 if [ "$OVERRIDE" = "1" ]; then
-	printf '  SKIP install rollback: GEK_BIN/ARCHCHECK_BIN override has no versioned install dir to roll back\n' >&2
+	printf '  SKIP install rollback: GEK_BIN override skips local stamped binary build and versioned-dir rollback test\n' >&2
 else
 	PREV="$INSTALL/0.4.0-legacy"
 	mkdir -p "$PREV"

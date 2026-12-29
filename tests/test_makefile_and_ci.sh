@@ -309,6 +309,328 @@ run_capture out rc ruby -ryaml -e '
 assert_rc "GitHub Actions schema check passes" 0 "$rc"
 assert_contains "GitHub schema check confirmed ok" "GITHUB_OK" "$out"
 
+# --- 3b. Consumer CI pins, README, docs, and links (Issue #30) ------------------
+
+t "Consumer CI pins: identical immutable post-#11 ref and matching comments; no v0.6.0/latest/legacy overrides"
+run_capture out rc ruby -ryaml -e '
+	gh_path, gl_path, readme_path = ARGV
+	gh = YAML.load_file(gh_path)
+	gl = YAML.load_file(gl_path)
+	gh_ver = gh.dig("env", "GEK_VERSION").to_s.strip
+	gl_ver = gl.dig("variables", "GEK_VERSION").to_s.strip
+	raise "GEK_VERSION mismatch: github=#{gh_ver.inspect} gitlab=#{gl_ver.inspect}" unless gh_ver == gl_ver
+	bad = %w[v0.6.0 v0.5.1 v0.5.0 v0.2.0 latest main master HEAD]
+	raise "GEK_VERSION uses broken or moving ref: #{gh_ver.inspect}" if gh_ver.empty? || bad.include?(gh_ver)
+	is_sha = gh_ver.match?(/\A[0-9a-f]{40}\z/)
+	is_tag = gh_ver.match?(/\Av[0-9]+\.[0-9]+\.[0-9]+\z/)
+	raise "GEK_VERSION must be a full 40-char commit SHA or exact semver tag: #{gh_ver.inspect}" unless is_sha || is_tag
+
+	def pin_comments(path)
+		lines = File.readlines(path, chomp: true)
+		idx = lines.index { |l| l.match?(/^\s*GEK_VERSION:/) }
+		raise "GEK_VERSION line not found in #{path}" unless idx
+		comments = []
+		j = idx - 1
+		while j >= 0 && lines[j].match?(/^\s*#/)
+			comments.unshift(lines[j].strip)
+			j -= 1
+		end
+		raise "missing comment above GEK_VERSION in #{path}" if comments.empty?
+		comments
+	end
+
+	gh_c = pin_comments(gh_path)
+	gl_c = pin_comments(gl_path)
+	raise "GEK_VERSION comments differ:\ngithub=#{gh_c.inspect}\ngitlab=#{gl_c.inspect}" unless gh_c == gl_c
+	joined_c = gh_c.join("\n")
+	raise "stale v0.6.0 example comment" if joined_c.include?("e.g. v0.6.0")
+	if is_sha
+		short12 = gh_ver[0, 12]
+		unless joined_c.match?(/v\d+\.\d+\.\d+-0\.\d{14}-#{short12}/)
+			raise "commit pin comment must document resolved Go pseudo-version ending in -#{short12}"
+		end
+	end
+
+	[gh_path, gl_path].each do |p|
+		raw = File.read(p)
+		raise "#{p}: must not require --kit-root" if raw.include?("--kit-root")
+		raise "#{p}: must not require bin/archcheck" if raw.include?("bin/archcheck")
+		raise "#{p}: must not contain replace directive" if raw.match?(/^\s*replace\s+/)
+	end
+
+	readme = File.read(readme_path)
+	raise "README.md must not install gek@latest" if readme.include?("github.com/trems/go-engineering-kit/kit/cmd/gek@latest")
+	pin_ref = "github.com/trems/go-engineering-kit/kit/cmd/gek@#{gh_ver}"
+	raise "README.md go get -tool must use #{pin_ref}" unless readme.include?("go get -tool #{pin_ref}")
+	raise "README.md tools.mod go get must use #{pin_ref}" unless readme.include?("go get -modfile=tools.mod -tool #{pin_ref}")
+	raise "README.md go install must use #{pin_ref}" unless readme.include?("go install #{pin_ref}")
+	puts "PIN_OK"
+' "$KIT_ROOT/ci/github/go-quality.yml" "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml" "$KIT_ROOT/README.md"
+assert_rc "consumer pin parity check passes" 0 "$rc"
+assert_contains "consumer pin parity confirmed ok" "PIN_OK" "$out"
+
+t "Docs: releasing.md, adoption.md, ci/gitlab/README.md alignment and internal Markdown links"
+run_capture out rc ruby -e '
+	root = ARGV[0]
+	releasing = File.read(File.join(root, "docs/releasing.md"))
+	raise "releasing.md must not invite re-tagging v0.6.0" if releasing.include?(%q{VERSION="v0.6.0"})
+	raise "releasing.md tag guard must reject placeholder vX.Y.Z*" unless releasing.include?("vX.Y.Z*")
+	raise "releasing.md tag guard must check existing refs/tags/$VERSION" unless releasing.include?("refs/tags/$VERSION")
+	if releasing.match?(/^GOBIN=\$\(mktemp -d\)\s*$/)
+		raise "releasing.md has unexported standalone GOBIN=$(mktemp -d)"
+	end
+	releasing.scan(/^```sh\n(.*?)^```/m) do |block|
+		raise "releasing.md sh block contains raw <ref> shell redirection" if block[0].match?(/smoke_consumer\.sh\s+<ref>/)
+	end
+	unless releasing.include?("tests/smoke_consumer.sh")
+		raise "releasing.md must document tests/smoke_consumer.sh"
+	end
+	unless releasing.match?(/GOBIN=["\x27]?\$SMOKE_BIN["\x27]?\s+go install/) || releasing.include?("export GOBIN=")
+		raise "releasing.md must show exported or inline GOBIN for go install"
+	end
+	raise "releasing.md must distinguish pre-tag and post-tag checks" unless releasing.downcase.include?("pre-tag") && releasing.downcase.include?("post-tag")
+
+	adoption = File.read(File.join(root, "docs/adoption.md"))
+	raise "adoption.md must warn about pre-#11 v0.6.0 / @latest" unless adoption.include?("v0.6.0") && adoption.include?("@latest")
+
+	gl_readme = File.read(File.join(root, "ci/gitlab/README.md"))
+	raise "ci/gitlab/README.md must keep live-runner disclaimer" unless gl_readme.include?("live remote runners")
+	raise "ci/gitlab/README.md must document interim pin or post-#11 tag" unless gl_readme.include?("v0.6.0")
+
+	%w[README.md docs/releasing.md docs/adoption.md ci/gitlab/README.md].each do |rel|
+		path = File.join(root, rel)
+		dir = File.dirname(path)
+		text = File.read(path)
+		# Strip fenced code blocks before checking Markdown links.
+		stripped = text.gsub(/^```.*?^```/m, "")
+		stripped.scan(/\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)/) do |m|
+			target = m[0]
+			next if target.include?("://") || target.start_with?("mailto:")
+			resolved = File.expand_path(target, dir)
+			raise "#{rel}: broken relative link #{target}" unless File.exist?(resolved)
+		end
+	end
+	puts "DOCS_OK"
+' "$KIT_ROOT"
+assert_rc "docs alignment and link check passes" 0 "$rc"
+assert_contains "docs alignment confirmed ok" "DOCS_OK" "$out"
+
+# --- 3c. tests/smoke_consumer.sh contract & negative setup controls (Issue #30) -
+
+SMOKE_SH="$KIT_ROOT/tests/smoke_consumer.sh"
+
+t "smoke_consumer.sh: exists, valid POSIX sh, uses real isolated GOBIN go install"
+if [ -f "$SMOKE_SH" ]; then
+	run_capture out rc sh -n "$SMOKE_SH"
+	assert_rc "smoke_consumer.sh parses cleanly" 0 "$rc"
+	assert_contains "smoke_consumer.sh runs real GOBIN=\$SMOKE_BIN go install" \
+		'GOBIN="$SMOKE_BIN" go install "github.com/trems/go-engineering-kit/kit/cmd/gek@$REF"' \
+		"$(cat "$SMOKE_SH")"
+	assert_contains "smoke_consumer.sh checks protected **/domain entry in archcheck.yaml" \
+		'**/domain' \
+		"$(cat "$SMOKE_SH")"
+	assert_not_contains "smoke_consumer.sh must not swallow e2e rc with if ! ...; E2E_RC=\$?" \
+		'if ! GEK_BIN=' \
+		"$(cat "$SMOKE_SH")"
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "maintainer ci.yml: non-greedy GEK_VERSION extraction regex"
+assert_not_contains "ci.yml must not use greedy quoted sed extraction" \
+	'sed '\''s/.*"\(.*\)".*/\1/'\''' \
+	"$(cat "$KIT_ROOT/.github/workflows/ci.yml")"
+
+t "smoke_consumer.sh: missing ref fails closed (exit 2)"
+if [ -f "$SMOKE_SH" ]; then
+	run_capture out rc sh "$SMOKE_SH"
+	assert_rc "missing ref exits 2" 2 "$rc"
+	assert_contains "error mentions ref" "ref" "$out"
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "smoke_consumer.sh: moving refs (latest, main, HEAD) fail closed (exit 2)"
+if [ -f "$SMOKE_SH" ]; then
+	for bad_ref in latest main HEAD; do
+		run_capture out rc sh "$SMOKE_SH" "$bad_ref"
+		assert_rc "moving ref $bad_ref exits 2" 2 "$rc"
+	done
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "smoke_consumer.sh: missing required tool (golangci-lint) fails closed (exit 2)"
+if [ -f "$SMOKE_SH" ]; then
+	NO_LINT="$WORK/no-lint-path"
+	mkdir -p "$NO_LINT"
+	for tool in go git make python3; do
+		tpath=$(command -v "$tool" || true)
+		if [ -n "$tpath" ]; then
+			ln -sf "$tpath" "$NO_LINT/$tool"
+		fi
+	done
+	run_capture out rc env PATH="$NO_LINT:/usr/bin:/bin" sh "$SMOKE_SH" "83a95ba81a35209a0d26eb8896b7c986350a3706"
+	assert_rc "missing golangci-lint exits 2" 2 "$rc"
+	assert_contains "error names golangci-lint" "golangci-lint" "$out"
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "smoke_consumer.sh: unavailable ref fails visibly (nonzero, no fallback)"
+if [ -f "$SMOKE_SH" ]; then
+	run_capture out rc env GOPROXY=off GOSUMDB=off sh "$SMOKE_SH" "0000000000000000000000000000000000000000"
+	assert_nonzero "unavailable ref exits nonzero" "$rc"
+	assert_contains "error indicates go install failure" "go install" "$out"
+	assert_not_contains "must not claim smoke passed" "SMOKE PASS" "$out"
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "smoke_consumer.sh: mismatched resolved version JSON fails closed"
+if [ -f "$SMOKE_SH" ]; then
+	FAKE_GO_BIN="$WORK/fake-go-bin"
+	mkdir -p "$FAKE_GO_BIN"
+	cat >"$FAKE_GO_BIN/go" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+	version)
+		if [ "${2:-}" = "-m" ]; then
+			printf '%s: go1.27.4\n\tpath\tgithub.com/trems/go-engineering-kit/kit/cmd/gek\n\tmod\tgithub.com/trems/go-engineering-kit\t%s\n' "$3" "${FAKE_GEK_MOD_VER:-v0.6.0}"
+		else
+			echo "go version go1.27.4 darwin/arm64"
+		fi
+		;;
+	install)
+		mkdir -p "$GOBIN"
+		cat >"$GOBIN/gek" <<GKEOF
+#!/bin/sh
+if [ "\${1:-}" = "version" ]; then
+	printf '{"version":"%s","commit":"unknown","date":"unknown","go_version":"go1.27.4","os":"darwin","arch":"arm64","supported":{"go":"1.27.4","golangci_lint":"2.16.0","archcheck":"%s"}}\n' "${FAKE_GEK_VER:-v0.6.0}" "${FAKE_ARCHCHECK_VER:-v0.6.0}"
+	exit 0
+fi
+if [ "\${1:-}" = "archcheck" ] && [ "\${2:-}" = "-version" ]; then
+	printf 'archcheck %s (commit unknown, built unknown, go1.27.4)\n' "${FAKE_ARCHCHECK_VER:-v0.6.0}"
+	exit 0
+fi
+exit 1
+GKEOF
+		chmod +x "$GOBIN/gek"
+		;;
+	*)
+		exit 0
+		;;
+esac
+EOF
+	chmod +x "$FAKE_GO_BIN/go"
+	run_capture out rc env PATH="$FAKE_GO_BIN:$PATH" FAKE_GEK_VER="v0.6.0" FAKE_ARCHCHECK_VER="v0.6.0" FAKE_GEK_MOD_VER="v0.6.0" \
+		sh "$SMOKE_SH" "83a95ba81a35209a0d26eb8896b7c986350a3706"
+	assert_nonzero "wrong version for SHA ref fails" "$rc"
+	assert_not_contains "mismatched SHA ref must not pass" "SMOKE PASS" "$out"
+
+	run_capture out rc env PATH="$FAKE_GO_BIN:$PATH" FAKE_GEK_VER="v0.6.1-0.20261229111318-deadbeef0000" \
+		FAKE_ARCHCHECK_VER="v0.6.1-0.20261229111318-deadbeef0000" \
+		FAKE_GEK_MOD_VER="v0.6.1-0.20261229111318-deadbeef0000" \
+		sh "$SMOKE_SH" "83a95ba81a35209a0d26eb8896b7c986350a3706"
+	assert_nonzero "wrong pseudo-version commit hash fails" "$rc"
+	assert_not_contains "mismatched pseudo-version must not pass" "SMOKE PASS" "$out"
+
+	run_capture out rc env PATH="$FAKE_GO_BIN:$PATH" FAKE_GEK_VER="v0.6.0" FAKE_ARCHCHECK_VER="v0.6.0" FAKE_GEK_MOD_VER="v0.6.0" \
+		sh "$SMOKE_SH" "v0.7.0"
+	assert_nonzero "wrong tag version fails" "$rc"
+	assert_not_contains "mismatched tag must not pass" "SMOKE PASS" "$out"
+else
+	fail "missing $SMOKE_SH"
+fi
+
+t "smoke_consumer.sh: propagates test_e2e_consumer.sh exit code, passes valid identity, retains SMOKE_BIN"
+if [ -f "$SMOKE_SH" ]; then
+	SM_BOX="$WORK/smoke-box"
+	mkdir -p "$SM_BOX/tests" "$SM_BOX/bin" "$SM_BOX/keep-bin"
+	cp "$SMOKE_SH" "$SM_BOX/tests/smoke_consumer.sh"
+	cat >"$SM_BOX/bin/go" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+	version)
+		if [ "${2:-}" = "-m" ]; then
+			printf '%s: go1.27.4\n\tpath\tgithub.com/trems/go-engineering-kit/kit/cmd/gek\n\tmod\tgithub.com/trems/go-engineering-kit\t%s\n' "$3" "$FAKE_GEK_MOD_VER"
+		else
+			echo "go version go1.27.4 darwin/arm64"
+		fi
+		;;
+	install)
+		mkdir -p "$GOBIN"
+		cat >"$GOBIN/gek" <<'GKEOF'
+#!/bin/sh
+case "${1:-}" in
+	version)
+		printf '{"version":"%s","commit":"unknown","date":"unknown","go_version":"go1.27.4","os":"darwin","arch":"arm64","supported":{"go":"1.27.4","golangci_lint":"2.16.0","archcheck":"%s"}}\n' "$FAKE_GEK_VER" "$FAKE_ARCHCHECK_VER"
+		exit 0
+		;;
+	archcheck)
+		if [ "${2:-}" = "-version" ]; then
+			printf 'archcheck %s (commit unknown, built unknown, go1.27.4)\n' "$FAKE_ARCHCHECK_VER"
+			exit 0
+		fi
+		;;
+	init)
+		printf 'version: 1\nprotected_packages:\n  - "**/domain"\n' > archcheck.yaml
+		exit 0
+		;;
+	doctor|diff|verify)
+		exit 0
+		;;
+esac
+exit 1
+GKEOF
+		chmod +x "$GOBIN/gek"
+		;;
+	*)
+		exit 0
+		;;
+esac
+EOF
+	chmod +x "$SM_BOX/bin/go"
+
+	# 1. Stub e2e failing with exit 7 must propagate exit 7 and never print SMOKE PASS.
+	printf '#!/bin/sh\necho "fake e2e failed" >&2\nexit 7\n' >"$SM_BOX/tests/test_e2e_consumer.sh"
+	chmod +x "$SM_BOX/tests/test_e2e_consumer.sh"
+	run_capture out rc env PATH="$SM_BOX/bin:$PATH" \
+		FAKE_GEK_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		FAKE_ARCHCHECK_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		FAKE_GEK_MOD_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		sh "$SM_BOX/tests/smoke_consumer.sh" "83a95ba81a35209a0d26eb8896b7c986350a3706"
+	assert_rc "e2e failure exit 7 propagated" 7 "$rc"
+	assert_not_contains "e2e failure must not print SMOKE PASS" "SMOKE PASS" "$out"
+
+	# 2. Passing SHA smoke with caller-supplied SMOKE_BIN: exits 0, prints SMOKE PASS + version JSON, keeps binary.
+	printf '#!/bin/sh\nexit 0\n' >"$SM_BOX/tests/test_e2e_consumer.sh"
+	run_capture out rc env PATH="$SM_BOX/bin:$PATH" SMOKE_BIN="$SM_BOX/keep-bin" \
+		FAKE_GEK_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		FAKE_ARCHCHECK_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		FAKE_GEK_MOD_VER="v0.6.1-0.20261229111318-83a95ba81a35" \
+		sh "$SM_BOX/tests/smoke_consumer.sh" "83a95ba81a35209a0d26eb8896b7c986350a3706"
+	assert_rc "valid SHA pseudo-version smoke passes" 0 "$rc"
+	assert_contains "valid SHA smoke prints SMOKE PASS" "SMOKE PASS 83a95ba81a35209a0d26eb8896b7c986350a3706 -> v0.6.1-0.20261229111318-83a95ba81a35" "$out"
+	assert_contains "smoke prints version JSON" '"supported"' "$out"
+	if [ -x "$SM_BOX/keep-bin/gek" ]; then
+		ok
+	else
+		fail "caller-supplied SMOKE_BIN/gek was not retained"
+	fi
+
+	# 3. Passing exact tag smoke.
+	run_capture out rc env PATH="$SM_BOX/bin:$PATH" \
+		FAKE_GEK_VER="v0.7.0" \
+		FAKE_ARCHCHECK_VER="v0.7.0" \
+		FAKE_GEK_MOD_VER="v0.7.0" \
+		sh "$SM_BOX/tests/smoke_consumer.sh" "v0.7.0"
+	assert_rc "valid exact tag smoke passes" 0 "$rc"
+	assert_contains "valid tag smoke prints SMOKE PASS" "SMOKE PASS v0.7.0 -> v0.7.0" "$out"
+else
+	fail "missing $SMOKE_SH"
+fi
+
 # --- 4. verify_all.sh refuses ALL PASSED when required suites are skipped -------
 
 t "verify_all.sh: exits 2 and never reports ALL PASSED if required components/suites are missing"

@@ -50,7 +50,7 @@ required.
 Pin `gek` directly in your repository's `go.mod`:
 
 ```sh
-go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@latest   # or @vX.Y.Z
+go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@83a95ba81a35209a0d26eb8896b7c986350a3706
 go tool gek version
 go tool gek doctor
 ```
@@ -60,16 +60,24 @@ separate `tools.mod` file and pass `-modfile=tools.mod`:
 
 ```sh
 go mod init -modfile=tools.mod example.com/myrepo/tools
-go get -modfile=tools.mod -tool github.com/trems/go-engineering-kit/kit/cmd/gek@latest
+go get -modfile=tools.mod -tool github.com/trems/go-engineering-kit/kit/cmd/gek@83a95ba81a35209a0d26eb8896b7c986350a3706
 go tool -modfile=tools.mod gek verify
 ```
 
 ### Option 2: Install globally with `go install`
 
 ```sh
-go install github.com/trems/go-engineering-kit/kit/cmd/gek@latest   # or @vX.Y.Z
+go install github.com/trems/go-engineering-kit/kit/cmd/gek@83a95ba81a35209a0d26eb8896b7c986350a3706
 gek version
 ```
+
+> **Temporary version pin.** These snippets install a verified, immutable
+> post-#11 commit (`83a95ba81a35209a0d26eb8896b7c986350a3706`, resolved Go
+> pseudo-version `v0.6.1-0.20261229111318-83a95ba81a35`) instead of `@latest`.
+> This is deliberate: the published tag `v0.6.0` (what `@latest` currently
+> resolves to) predates the single-binary embedded `archcheck` (#11) and would
+> require a standalone `archcheck` binary. Once a post-#11 release tag is cut,
+> updating this pin to that tag is a separate, explicit step.
 
 `gek version` reads Go's embedded `runtime/debug.ReadBuildInfo()` automatically,
 so `go install ...@vX.Y.Z` and `go tool gek` report the real module version and

@@ -39,7 +39,23 @@ git status --short
 git diff --quiet && git diff --cached --quiet
 
 # 3. Create a single signed annotated tag (use -a if signing is unavailable)
-VERSION="v0.6.0"
+# Set VERSION to the NEW, previously unpublished tag. Never re-tag or move an
+# already-published tag such as v0.6.0; if a release is defective, cut a new tag.
+VERSION="vX.Y.Z-unreleased"  # <-- replace with the actual new tag before running
+# Fail closed on empty/placeholder/non-semver values and on already-existing tags.
+case "$VERSION" in
+  "" | vX.Y.Z*)
+    echo "refusing to tag '$VERSION': empty or placeholder VERSION (edit this line first)" >&2
+    exit 1 ;;
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *)
+    echo "refusing to tag '$VERSION': not a vX.Y.Z semver tag" >&2
+    exit 1 ;;
+esac
+if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+  echo "refusing to tag '$VERSION': tag already exists (never re-tag or move a published tag)" >&2
+  exit 1
+fi
 git tag -s "$VERSION" -m "go-engineering-kit $VERSION"
 git push origin "$VERSION"
 
@@ -53,18 +69,65 @@ gh release create "$VERSION" \
 Never move or recreate a published tag; if a release has a defect, cut a new
 patch tag.
 
-### Post-tag verification
+### Pre-tag candidate checks
+
+Run on the release candidate **before** tagging, from a clean checkout:
 
 ```sh
-GOBIN=$(mktemp -d)
-go install "github.com/trems/go-engineering-kit/kit/cmd/gek@${VERSION}"
-"$GOBIN/gek" version --format json
-"$GOBIN/gek" archcheck -version
+sh tests/verify_all.sh                      # full offline kit verification
+CANDIDATE_REF=<40-char-sha-or-tag>          # e.g. the release commit SHA
+sh tests/smoke_consumer.sh "$CANDIDATE_REF" # real consumer-install smoke (network)
+```
+
+`tests/smoke_consumer.sh` performs a real `go install` of `gek` from the Go
+module proxy and drives the full consumer flow (init, doctor, diff, verify,
+consumer e2e suite). Prerequisites that must be on `PATH` (the script fails
+closed with exit `2` naming any missing tool):
+
+- `go`, `golangci-lint`, `git`, `make`, `python3`
+- Go module proxy access (`GOPROXY`; smoke is NOT offline)
+
+Pass the exact ref to smoke: a full 40-char commit SHA or an exact semver tag.
+Moving refs (`latest`, `main`, `HEAD`) are rejected. With `SMOKE_BIN=/dir` the
+installed binary is kept for reuse as `GEK_BIN="$SMOKE_BIN/gek"`.
+
+### Post-tag consumer checks
+
+After `git push origin "$VERSION"` (tag published and visible on the proxy),
+repeat the consumer-install smoke against the published tag:
+
+```sh
+sh tests/smoke_consumer.sh "$VERSION"
+
+# Manual identity check with an inline GOBIN (never a standalone unexported
+# GOBIN=$(mktemp -d), which would silently install into the wrong place):
+SMOKE_BIN="$(mktemp -d)"
+GOBIN="$SMOKE_BIN" go install "github.com/trems/go-engineering-kit/kit/cmd/gek@$VERSION"
+"$SMOKE_BIN/gek" version --format json
+"$SMOKE_BIN/gek" archcheck -version
 ```
 
 Confirm `gek version --format json` reports `"version": "vX.Y.Z"` (populated
 automatically from `runtime/debug.ReadBuildInfo()`) and matching
-`supported.archcheck`.
+`supported.archcheck`. To reuse a pre-tag install for the local e2e suite,
+run `GEK_BIN="$SMOKE_BIN/gek" sh tests/test_e2e_consumer.sh`.
+
+Scope notes:
+
+- `GEK_BIN` skips `test_e2e_consumer.sh`'s local stamped build and its
+  versioned-dir rollback test; the version JSON is checked for populated
+  fields, not specific stamps.
+- `test_e2e_consumer.sh`'s offline `GOPROXY=off go build` is a local
+  source-tree check only — it is **not** evidence of a working consumer
+  installation; only `tests/smoke_consumer.sh`'s real `go install` is.
+- Once the pinned commit SHA itself receives a release tag, `go install @<sha>`
+  resolves to that tag's version, and the smoke script's SHA pseudo-version
+  check intentionally rejects it — that is the signal to update the pin to the
+  new tag.
+- Moving the CI examples (`ci/gitlab/.gitlab-ci.yml`,
+  `ci/github/go-quality.yml`) and the install docs/READMEs from the interim
+  commit pin to the new tag is a separate, explicit maintainer step after the
+  tag is published and verified.
 
 ## Install, upgrade, and roll back
 
