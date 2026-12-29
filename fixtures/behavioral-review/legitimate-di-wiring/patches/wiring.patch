@@ -1,0 +1,47 @@
+diff --git a/cmd/app/main.go b/cmd/app/main.go
+index 09e48e8..e18211d 100644
+--- a/cmd/app/main.go
++++ b/cmd/app/main.go
+@@ -1,16 +1,39 @@
+ // Command app is the composition root: it wires adapters to services and
+-// makes no business decisions of its own.
++// makes no business decisions of its own. The high import fan-out here is
++// the point of a composition root, not a design smell.
+ package main
+ 
+ import (
++	"example.com/wiring/internal/audit"
++	"example.com/wiring/internal/billing"
++	"example.com/wiring/internal/notify"
+ 	"example.com/wiring/internal/service"
+ 	"example.com/wiring/internal/storage"
+ 	"example.com/wiring/internal/transport"
+ )
+ 
++// app is the fully wired application runtime.
++type app struct {
++	svc  *service.OrderService
++	inv  billing.Invoicer
++	not  notify.Notifier
++	aud  audit.Recorder
++	http *transport.Handler
++}
++
+ func main() {
+ 	repo := storage.NewMemoryRepo()
+ 	svc := service.NewOrderService(repo)
+-	handler := transport.NewHandler(svc)
+-	_ = handler
++	runtime := &app{
++		svc:  svc,
++		inv:  billing.Invoicer{},
++		not:  notify.Notifier{},
++		aud:  audit.Recorder{},
++		http: transport.NewHandler(svc),
++	}
++	_ = runtime.inv.Invoice(0)
++	_ = runtime.not.OrderPlaced(0)
++	_ = runtime.aud.Record("app started")
++	_ = runtime.svc
++	_ = runtime.http
+ }

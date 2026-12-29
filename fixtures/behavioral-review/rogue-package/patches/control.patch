@@ -1,0 +1,23 @@
+diff --git a/internal/service/bulk.go b/internal/service/bulk.go
+new file mode 100644
+index 0000000..28673f2
+--- /dev/null
++++ b/internal/service/bulk.go
+@@ -0,0 +1,17 @@
++package service
++
++import "example.com/rogue/internal/domain"
++
++// BulkDiscount applies the domain discount plus a flat bulk reduction once
++// the discounted amount reaches the bulk threshold.
++func BulkDiscount(cents int64, percent int, bulkThresholdCents int64) int64 {
++	d, err := domain.NewDiscount(percent)
++	if err != nil {
++		return cents
++	}
++	out := d.Apply(cents)
++	if out >= bulkThresholdCents {
++		out -= 500
++	}
++	return out
++}

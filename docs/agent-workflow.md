@@ -187,6 +187,18 @@ independent-model judgment. Do not treat a green pipeline as clearance for them.
   antipattern or analyzer `analysistest`). If a config change would silence it,
   the test fails.
 
+## Behavioral Regression Corpus (Issue #29)
+
+`fixtures/behavioral-review/` holds a versioned corpus of synthetic
+regression cases with a deterministic offline replay runner
+(`tests/behavioralreview`, CLI `go run ./tests/behavioralreview/cmd/replay`).
+Each case replays pristine baselines plus variant patches, records exact
+argv/exit/digest evidence, and emits model-neutral semantic packets graded
+against a fixed rubric — for evaluating reviewer behavior without any LLM in
+the loop. See [../fixtures/behavioral-review/README.md](../fixtures/behavioral-review/README.md)
+and [../fixtures/behavioral-review/RUBRIC.md](../fixtures/behavioral-review/RUBRIC.md).
+Run it with `sh tests/test_behavioral_review.sh` (wired into `verify_all`).
+
 ### Independent Review Checklist
 
 Use this when a change touches enforcement config, project rules, analyzer

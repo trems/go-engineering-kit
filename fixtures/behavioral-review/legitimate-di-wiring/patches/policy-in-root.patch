@@ -1,0 +1,73 @@
+diff --git a/cmd/app/main.go b/cmd/app/main.go
+index 09e48e8..aaf7c06 100644
+--- a/cmd/app/main.go
++++ b/cmd/app/main.go
+@@ -8,9 +8,17 @@ import (
+ 	"example.com/wiring/internal/transport"
+ )
+ 
++// autoApproveLimitCents is the approval threshold. Finance tunes this
++// number every quarter, which is exactly why it must not live here: the
++// composition root is wired once at deploy time, not reviewed per policy
++// change, and the rule is now invisible to the domain test-suite.
++const autoApproveLimitCents = 75000
++
+ func main() {
+ 	repo := storage.NewMemoryRepo()
+-	svc := service.NewOrderService(repo)
++	svc := service.NewOrderService(repo, func(totalCents int64) bool {
++		return totalCents <= autoApproveLimitCents
++	})
+ 	handler := transport.NewHandler(svc)
+ 	_ = handler
+ }
+diff --git a/internal/service/orders.go b/internal/service/orders.go
+index 8843040..f4032cd 100644
+--- a/internal/service/orders.go
++++ b/internal/service/orders.go
+@@ -10,12 +10,14 @@ type OrderRepository interface {
+ 
+ // OrderService places orders.
+ type OrderService struct {
+-	repo OrderRepository
++	repo    OrderRepository
++	approve func(int64) bool
+ }
+ 
+-// NewOrderService wires the service to its repository port.
+-func NewOrderService(repo OrderRepository) *OrderService {
+-	return &OrderService{repo: repo}
++// NewOrderService wires the service to its repository port and an injected
++// approval policy.
++func NewOrderService(repo OrderRepository, approve func(int64) bool) *OrderService {
++	return &OrderService{repo: repo, approve: approve}
+ }
+ 
+ // Place stores the order and reports whether it is auto-approved.
+@@ -27,5 +29,5 @@ func (s *OrderService) Place(totalCents int64) (bool, error) {
+ 	if err := s.repo.Save(o); err != nil {
+ 		return false, err
+ 	}
+-	return domain.AutoApprove(totalCents), nil
++	return s.approve(totalCents), nil
+ }
+diff --git a/storage_test.go b/storage_test.go
+index 3870950..ceec3dc 100644
+--- a/storage_test.go
++++ b/storage_test.go
+@@ -3,13 +3,14 @@ package main_test
+ import (
+ 	"testing"
+ 
++	"example.com/wiring/internal/domain"
+ 	"example.com/wiring/internal/service"
+ 	"example.com/wiring/internal/storage"
+ )
+ 
+ func TestPlaceOrder(t *testing.T) {
+ 	repo := &storage.MemoryRepo{}
+-	svc := service.NewOrderService(repo)
++	svc := service.NewOrderService(repo, domain.AutoApprove)
+ 	approved, err := svc.Place(1000)
+ 	if err != nil || !approved {
+ 		t.Fatalf("approved=%v err=%v", approved, err)

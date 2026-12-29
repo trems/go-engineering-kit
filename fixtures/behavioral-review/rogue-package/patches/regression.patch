@@ -1,0 +1,24 @@
+diff --git a/internal/pricingx/bulk.go b/internal/pricingx/bulk.go
+new file mode 100644
+index 0000000..58dac6a
+--- /dev/null
++++ b/internal/pricingx/bulk.go
+@@ -0,0 +1,18 @@
++// Package pricingx holds bulk-pricing business rules.
++package pricingx
++
++import "example.com/rogue/internal/domain"
++
++// BulkDiscount applies the domain discount plus a flat bulk reduction once
++// the discounted amount reaches the bulk threshold.
++func BulkDiscount(cents int64, percent int, bulkThresholdCents int64) int64 {
++	d, err := domain.NewDiscount(percent)
++	if err != nil {
++		return cents
++	}
++	out := d.Apply(cents)
++	if out >= bulkThresholdCents {
++		out -= 500
++	}
++	return out
++}

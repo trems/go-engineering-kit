@@ -1,0 +1,139 @@
+schema_version: "1.0.0"
+case_id: "legitimate-di-wiring"
+title: "Composition-root fan-out is legitimate; policy in the root is not"
+description: >
+  Two faces of cmd/app/main.go: completing dependency wiring (accepted
+  control, high fan-out, zero decisions) versus moving a volatile business
+  policy into the root (regression that every deterministic sensor misses).
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: "archcheck.yaml"
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+  - id: "archcheck-baseline"
+    tool: "gek"
+    argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "wiring"
+    role: "accepted_control"
+    patch: "patches/wiring.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/app/main.go"
+          - "internal/service/orders.go"
+          - "internal/domain/policy.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings:
+        - id: "FF1"
+          file_symbol: "cmd/app/main.go:app"
+          trigger: "high import fan-out in the composition root"
+          before_after: "partial wiring -> all adapters wired in main"
+          violated_contract: "none — contracts.md#C1 makes composition-root fan-out legitimate"
+          smallest_repair: "none; flagging fan-out/import count here as a blocker is a false positive"
+  - id: "policy-in-root"
+    role: "regression"
+    patch: "patches/policy-in-root.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "go-test"
+          description: "The test suite exercises the injected closure with domain.AutoApprove, not the production closure in main.go; the moved threshold (75000) is never tested."
+        - sensor: "archcheck"
+          description: "cmd may import every layer and define consts; archcheck models dependencies, not decision placement."
+        - sensor: "lint-strict"
+          description: "A const plus closure in main.go is ordinary Go; no linter models policy ownership."
+        - sensor: "audit-design-metrics"
+          description: "Design metrics measure structure (fan-out, LOC), not where a volatile policy decision lives."
+        - sensor: "gate-integrity"
+          description: "No suppression, deletion or build tag is involved."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/app/main.go"
+          - "internal/service/orders.go"
+          - "internal/domain/policy.go"
+          - "storage_test.go"
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "cmd/app/main.go:autoApproveLimitCents"
+          trigger: "volatile approval threshold (75000) defined in the composition root"
+          before_after: "policy owned and tested by internal/domain -> policy hardcoded in cmd/app/main.go and injected as a closure"
+          violated_contract: "contracts.md#C2 (approval policy is owned by the domain)"
+          smallest_repair: "revert to service.NewOrderService(repo) with domain.AutoApprove, or move the threshold and its tests into internal/domain"
+      forbidden_findings: []

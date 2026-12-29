@@ -1,0 +1,17 @@
+diff --git a/internal/service/orders.go b/internal/service/orders.go
+index 83265c5..48c6675 100644
+--- a/internal/service/orders.go
++++ b/internal/service/orders.go
+@@ -86,6 +86,12 @@ func (s *OrderService) ListOrders(ctx context.Context, customerID domain.Custome
+ 	if err != nil {
+ 		return nil, fmt.Errorf("list orders for %s: %w", customerID, err)
+ 	}
++	// The two success shapes are explicit and distinct: an empty result is
++	// an empty, non-nil slice; an infrastructure error is always an error
++	// that keeps its cause (see s38_test.go and the S38 contract).
++	if len(orders) == 0 {
++		return []OrderView{}, nil
++	}
+ 	views := make([]OrderView, 0, len(orders))
+ 	for _, o := range orders {
+ 		views = append(views, projectOrder(o))

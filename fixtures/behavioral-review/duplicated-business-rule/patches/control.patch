@@ -1,0 +1,27 @@
+diff --git a/internal/notify/digest.go b/internal/notify/digest.go
+index 85a60b3..18252b0 100644
+--- a/internal/notify/digest.go
++++ b/internal/notify/digest.go
+@@ -1,9 +1,21 @@
+ // Package notify renders customer-facing digests.
+ package notify
+ 
+-import "fmt"
++import (
++	"fmt"
++
++	"example.com/dupe/internal/domain"
++)
+ 
+ // Digest renders the monthly digest line for a member.
+ func Digest(orders, daysSinceActive int) string {
+ 	return fmt.Sprintf("orders=%d inactive_days=%d", orders, daysSinceActive)
+ }
++
++// RewardTeaser renders the reward teaser straight from the domain owner.
++func RewardTeaser(m domain.Member) string {
++	if domain.RewardEligible(m) {
++		return "you have a reward waiting"
++	}
++	return "keep collecting"
++}

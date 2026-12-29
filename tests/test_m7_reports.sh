@@ -766,7 +766,7 @@ make_verify_sandbox() {
 		test_makefile_and_ci.sh test_m6_gek.sh test_m0_reliability.sh \
 		test_m1_incremental.sh test_m2_coverage.sh test_m3_policy_and_adoption.sh \
 		test_m4_design_quality.sh test_m5_telemetry.sh test_v04_release.sh \
-		test_brownfield.sh test_negative_safety.sh test_m7_reports.sh test_m8_audit_signals.sh test_e2e_consumer.sh; do
+		test_brownfield.sh test_negative_safety.sh test_behavioral_review.sh test_m7_reports.sh test_m8_audit_signals.sh test_e2e_consumer.sh; do
 		printf '#!/bin/sh\nexit 0\n' >"$_root/tests/$s"
 		chmod +x "$_root/tests/$s"
 	done
