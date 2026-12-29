@@ -139,6 +139,38 @@ make check-fast   # gek check --fast
 make verify       # gek verify
 ```
 
+### Optional: review and design skills for coding agents
+
+`gek` embeds two agent-agnostic skill files — plain Markdown, fully offline,
+no plugin or agent-specific manifest:
+
+- [`templates/skills/gek-review/SKILL.md`](templates/skills/gek-review/SKILL.md)
+  — Go Modularity & Anti-Gaming Review (Balanced Coupling review lens,
+  deterministic gek checks, the 12 anti-gaming families).
+- [`templates/skills/gek-design/SKILL.md`](templates/skills/gek-design/SKILL.md)
+  — Go Module & Boundary Design (owners, change vectors, contracts,
+  archcheck draft, contract tests).
+
+Print them for manual copying anywhere:
+
+```sh
+gek template --list
+gek template skills/gek-review/SKILL.md
+gek template skills/gek-design/SKILL.md
+```
+
+Or install them with `gek init` (off by default; dry-run unless `--apply`):
+
+```sh
+gek init --profile <minimal|standard|strict> --skills [--apply]
+```
+
+This writes `.agents/skills/gek-review/SKILL.md` and
+`.agents/skills/gek-design/SKILL.md` from embedded assets (existing files are
+never overwritten; conflicts stage as `*.kit-new`). Skills are guidance for
+agents and reviewers only: they never replace `gek` gate exit codes or the
+enforced checks.
+
 For a Go module nested inside a non-Go (e.g. Python/JS) repository, run
 `gek init --target <subdir> --profile standard --apply` (writes only inside
 `<subdir>`, leaves the parent untouched) and pass `--dir <subdir>` to
@@ -194,9 +226,9 @@ exposes:
 
 | Command | Scope |
 |---|---|
-| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`); dry-run default |
+| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`; `--skills` adds `.agents/skills/gek-{review,design}/SKILL.md`, off by default); dry-run default |
 | `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), verify them (`golangci-lint config verify` + strict archcheck parse; failures are problems, exit 1), warn about risky settings (`std-error-handling` preset, `issues.uniq-by-line: true`) and toolchain drift (exit stays 0; exit 2 = invalid input), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
-| `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`) |
+| `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`; includes the agent skills `skills/gek-review/SKILL.md` and `skills/gek-design/SKILL.md`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
 | `archcheck` | run the built-in `go/analysis` architecture analyzers directly (`-config`, `-min-severity`, `-json`, `-version`, `./...`) |

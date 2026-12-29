@@ -448,10 +448,11 @@ func runModules(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("init", stderr, "init --profile <minimal|standard|strict> [--target <dir>] [--apply] [--format text|json]")
+	fs := newFlagSet("init", stderr, "init --profile <minimal|standard|strict> [--target <dir>] [--skills] [--apply] [--format text|json]")
 	var opts adopt.Options
 	fs.StringVar(&opts.Target, "target", ".", "target repository directory (default \".\")")
 	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (required)")
+	fs.BoolVar(&opts.Skills, "skills", false, "also adopt .agents/skills/gek-{review,design}/SKILL.md (default false)")
 	fs.BoolVar(&opts.Apply, "apply", false, "write non-conflicting files (default is dry-run)")
 	fs.StringVar(&opts.Format, "format", "text", "text | json")
 	if code, done := parse(fs, args); done {

@@ -3,6 +3,7 @@ package kitassets_test
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	kitassets "github.com/trems/go-engineering-kit"
@@ -21,6 +22,8 @@ var embeddedFiles = []string{
 	"templates/archcheck.yaml",
 	"templates/arch_dep_test.go.tmpl",
 	"templates/Makefile.kit",
+	"templates/skills/gek-review/SKILL.md",
+	"templates/skills/gek-design/SKILL.md",
 }
 
 func TestEmbeddedAssetsNonEmptyAndMatchDisk(t *testing.T) {
@@ -66,5 +69,83 @@ func TestAssetHelpers(t *testing.T) {
 	}
 	if _, err := kitassets.Template("missing.md"); err == nil {
 		t.Fatal("unknown template must error")
+	}
+}
+
+func TestSkillTemplateHygiene(t *testing.T) {
+	forbidden := []string{
+		"/Users/",
+		"/home/",
+		"mcp.json",
+		".claude/",
+		".cursor/",
+		".codex/",
+		".opencode/",
+		"kit/internal/",
+		"kit/cmd/gek",
+		"bin/gek",
+	}
+	for _, rel := range []string{
+		"templates/skills/gek-review/SKILL.md",
+		"templates/skills/gek-design/SKILL.md",
+		"templates/project-specific-rules.md",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			data, err := os.ReadFile(rel)
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			text := string(data)
+			for _, bad := range forbidden {
+				if strings.Contains(text, bad) {
+					t.Errorf("%s contains forbidden reference %q", rel, bad)
+				}
+			}
+		})
+	}
+
+	for _, rel := range []string{
+		"templates/skills/gek-review/SKILL.md",
+		"templates/skills/gek-design/SKILL.md",
+	} {
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		text := string(data)
+		if strings.Contains(text, "templates/") {
+			t.Errorf("%s contains maintainer checkout path %q", rel, "templates/")
+		}
+		if !strings.HasPrefix(text, "---\n") {
+			t.Errorf("%s missing YAML frontmatter start", rel)
+			continue
+		}
+		rest := text[len("---\n"):]
+		fm, _, ok := strings.Cut(rest, "\n---\n")
+		if !ok {
+			t.Errorf("%s missing closing YAML frontmatter delimiter", rel)
+			continue
+		}
+		var hasName, hasDesc bool
+		for _, line := range strings.Split(fm, "\n") {
+			if v, found := strings.CutPrefix(line, "name:"); found && strings.TrimSpace(v) != "" {
+				hasName = true
+			}
+			if v, found := strings.CutPrefix(line, "description:"); found && strings.TrimSpace(v) != "" {
+				hasDesc = true
+			}
+		}
+		if !hasName || !hasDesc {
+			t.Errorf("%s frontmatter must declare non-empty name and description (hasName=%v hasDesc=%v)", rel, hasName, hasDesc)
+		}
+	}
+
+	agentsData, err := os.ReadFile("templates/AGENTS.md")
+	if err != nil {
+		t.Fatalf("read templates/AGENTS.md: %v", err)
+	}
+	lines := strings.Count(string(agentsData), "\n")
+	if lines > 110 {
+		t.Fatalf("templates/AGENTS.md has %d lines (must stay <= 110)", lines)
 	}
 }
