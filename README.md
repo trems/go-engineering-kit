@@ -510,6 +510,8 @@ Makefile              kit development/test entry points
   retained/modified/rejected rules from research.
 - [Troubleshooting](docs/troubleshooting.md) — golangci-lint v2 pitfalls,
   merge-base failures, marker rules, suppressions, multi-module invocation.
+- [Performance Benchmarks](docs/performance.md) — opt-in synthetic overhead
+  benchmarks for diff/audit/--design-metrics, methodology and caveats.
 - [Research](docs/research.md) — empirical findings, corrections and caveats,
   verified vs unverified behavior.
 - [`examples/README.md`](examples/README.md) — runnable good and bad patterns.

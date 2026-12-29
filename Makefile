@@ -11,7 +11,7 @@ FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
 
 .PHONY: help build-gek test-gek verify-profiles dogfood test-examples \
 	test-fixtures test-brownfield test-negative test-gate-integrity \
-	test-s38 test-makefile-ci verify-all clean
+	test-s38 test-makefile-ci verify-all benchmark clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -59,6 +59,16 @@ test-makefile-ci: ## Run Makefile.kit, CI YAML, and verify_all skip tests
 
 verify-all: ## Run every suite with timing summary
 	sh tests/verify_all.sh
+
+benchmark: ## Opt-in perf benchmarks; NOT part of verify-all (requires GEK_BENCH_BIN)
+	@if [ -z "$(GEK_BENCH_BIN)" ]; then \
+		echo "benchmark: GEK_BENCH_BIN is empty — build the CLI first:"; \
+		echo "  go build -o /tmp/gek-benchmark ./kit/cmd/gek && make benchmark GEK_BENCH_BIN=/tmp/gek-benchmark"; \
+		exit 2; \
+	fi
+	GO="$(GO)" GEK_BENCH_BIN="$(GEK_BENCH_BIN)" $(GO) test -v ./tests/benchmarks -run '^$$' \
+		-bench "$${GEK_BENCH_PATTERN:-^BenchmarkGEK/}" \
+		-benchtime="$${GEK_BENCH_TIME:-1x}" -count="$${GEK_BENCH_COUNT:-5}"
 
 clean: ## Remove build artifacts
 	rm -rf bin
