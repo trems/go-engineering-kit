@@ -27,6 +27,10 @@ const (
 	TemporalCouplingMinRatio         = 0.50
 	TemporalCouplingMaxReported      = 10
 	SuppressionInventoryMinCount     = 3
+
+	// M8 diff impact radius (audit-only).
+	HighImpactRadiusMin        = 5
+	ImpactImporterDisplayLimit = 10
 )
 
 // MetricSpec documents one report.PackageMetrics field.
@@ -204,6 +208,11 @@ func DeltaCueSpecs() []DeltaCueSpec {
 			ID: "dependency-drift", Label: "Dependency Drift",
 			Condition: "direct module requirement added, removed, or version-changed in go.mod relative to merge-base (audit also summarizes direct/indirect counts per go.mod)",
 			Hint:      "verify new or upgraded direct dependencies for necessity, maintenance, and scope",
+		},
+		{
+			ID: "high-impact-radius", Label: "High Impact Radius",
+			Condition: fmt.Sprintf("modified && transitive_importers >= %d (direct importers = internal_fan_in, displayed up to %d lexicographically sorted paths)", HighImpactRadiusMin, ImpactImporterDisplayLimit),
+			Hint:      "widely used stable API is legitimate; verify the change carefully, and note that moving imports behind a facade does not remove the coupling",
 		},
 	}
 }
