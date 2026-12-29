@@ -131,8 +131,8 @@ and CI can catch from what requires review.
 | 6 | **Exported-field / DTO-marker escape** | exporting all fields to build tests directly, marking a real entity `// archcheck:dto` with vague reason | **Partial** — `[ARCH003]` catches missing/empty marker reason; justification of a DTO marker is review-only | `archcheck`, review of `archcheck:dto` additions, domain tests in `_test` package |
 | 7 | **Import-boundary evasion** | new package not listed in layer table, aliasing an adapter path, moving domain logic into `internal/service` outer package | **Partial** — `[ARCH004]`/dependency test fail closed on **unlisted** packages; deciding package role is review-only | Dependency test fails on unknown internal package; `archcheck` boundaries; review architecture map |
 | 8 | **Exhaustiveness shortcuts** | adding `default:` so a new variant compiles, `if/else` fallback absorbing a new variant, ignoring nil interface | **Partial** — `exhaustive`/`gochecksumtype` flag missing cases even with default in switches; non-switch fallbacks and cross-package switches review-only | `exhaustive`, `gochecksumtype`, trailing defensive error, transition tests |
-| 9 | **Suppression / config weakening** | adding `//nolint`, `archcheck:dto`, `exclude-rules`, disabling a linter, enabling `std-error-handling` preset, dropping checks from CI/Makefile | **Yes for diffs** — `gek gate-integrity` (and `gek diff`) flags bare `//nolint`, added markers/exclusions and edits to enforcement files; a named `//nolint:<linter> // reason` on an added line is **not** flagged by the gate (legitimacy of the reason is review-only), and `//nolint:all` is caught by `nolintlint` (`require-specific: true` in every profile) | Gate-integrity job + CODEOWNERS + review checklist |
-| 10 | **Test weakening** | `t.Skip`, deleting assertions/cases, changing expected error to `nil`, broadening tolerance, deleting regression tests | **Partial** — gate-integrity flags added `t.Skip` and edits/deletions of `*_dep_test.go` dependency-architecture tests; deleting an ordinary `*_test.go` or excluding it with an added `//go:build`/`// +build` tag is **not** automated and is a reviewer responsibility | Gate-integrity script, coverage of behavior diff, mutation/negative probes in review |
+| 9 | **Suppression / config weakening** | adding `//nolint`, `archcheck:dto`, `exclude-rules`, disabling a linter, enabling `std-error-handling` preset, dropping checks from CI/Makefile | **Yes for diffs** — `gek gate-integrity` (and `gek diff`) flags bare `//nolint`, added markers/exclusions, and edits to enforcement files. 1–2 justified `//nolint:<linter> // reason` additions stay clean on `--strict`; adding `>= 3` named `//nolint:<linter>` or `archcheck:dto` lines across a diff (non-generated `.go` files) emits one `SUPPRESSION-ADDED` summary finding (`High: false`, reporting total count and threshold `3`). Legitimacy of each reason remains review-only, and `//nolint:all` is caught by `nolintlint` (`require-specific: true` in every profile) | Gate-integrity job + CODEOWNERS + review checklist |
+| 10 | **Test weakening** | `t.Skip`, deleting assertions/cases, changing expected error to `nil`, broadening tolerance, deleting regression tests | **Partial** — `gek gate-integrity` flags added `t.Skip` (`TEST-SKIP`), edits/deletions of `*_dep_test.go` (`GATE-FILE`), deletions of any `*_test.go` and renames of runnable `*_test.go` to non-test or Go-ignored (`_`/`.`/`testdata`) paths (`TEST-FILE-DELETED`, `High: true`; pure runnable test-to-test renames under `git diff -M` are not flagged), and added `//go:build`/`// +build` directives (including leading whitespace) in `.go` files unless both pre- and post-change headers are generated (`BUILD-TAG-ADDED`, `High: true`). Weakening assertions or expected errors inside existing tests remains review-only | Gate-integrity script, coverage of behavior diff, mutation/negative probes in review |
 | 11 | **Privacy / projection drift** | redacting one output path but not another, embedding domain struct in response, adding a field to DTO that leaks private data | **Partial** — `musttag` catches missing tags; projection completeness and field sensitivity are review-only + tests | Explicit projection per audience; serialization tests for every path; review |
 | 12 | **Satisficing / abstraction theater** | deleting a domain type to avoid `[ARCH001]`; raw `map[string]any` instead of a typed response; dead aggregate wrapper; marker sprawl (`// arch-boundary:` on many files) | **No** — compliance passes; design regressed | Cross-family/human review of the **diff and workaround shape**; track suppression/marker density |
 
@@ -147,15 +147,25 @@ independent-model judgment. Do not treat a green pipeline as clearance for them.
   diff (staged/working tree by default, or `--base <ref>` in CI) for changes to
   `.golangci.yml`, `archcheck.yaml`, `AGENTS.md`, `Makefile.kit`,
   `docs/project-specific-rules.md`, `.go-kit-version`, and CI configs; added
-  bare `//nolint`, `archcheck:dto`, `t.Skip`, edits/deletions of
-  `*_dep_test.go`, added exclusion rules, disabled linters, or removed checks.
-  A named `//nolint:<linter> // reason` on an added line is **not** flagged by
-  the gate (legitimacy of the reason is review-only; `//nolint:all` is caught
-  by `nolintlint`), and two blind spots remain
-  reviewer responsibilities: newly added `//go:build`/`// +build` tags that
-  exclude files from analysis, and deletion of ordinary `*_test.go` files.
-  It prints structured review warnings; `--strict`
-  (or `--fail-on-gate` on `gek diff`) makes warnings exit non-zero.
+  bare `//nolint`, `archcheck:dto`, `t.Skip`, added `//go:build`/`// +build`
+  directives (including leading whitespace) in `.go` files unless both pre-
+  and post-change headers are generated (`BUILD-TAG-ADDED`, `High: true`),
+  edits/deletions of `*_dep_test.go` (`GATE-FILE`), deletions of any
+  `*_test.go` and renames of runnable `*_test.go` to non-test or Go-ignored
+  (`_`, `.`, `testdata`) paths (`TEST-FILE-DELETED`, `High: true`; pure
+  runnable test-to-test renames under `git diff -M` are excluded), added
+  exclusion rules, disabled linters, or removed checks. 1–2 named
+  `//nolint:<linter> // reason` additions stay clean on `--strict`; adding
+  `>= 3` named `//nolint:<linter>` or `archcheck:dto` lines across a diff
+  (non-generated `.go` files; modified/renamed files excluded only when both
+  pre- and post-change headers are generated) triggers a single
+  `SUPPRESSION-ADDED` summary warning (`High: false`, burst threshold `3`).
+  Legitimacy of individual suppression reasons (`//nolint:all` is caught by
+  `nolintlint`) and weakening assertions inside existing tests remain reviewer
+  responsibilities. It prints structured review warnings; `--strict` (alias for
+  `--fail-on-findings`, or `--fail-on-gate` on `gek diff`) exits `1` whenever
+  any finding is emitted. See [Rule Catalog](rule-catalog.md#gate-integrity-tags-gek-gate-integrity)
+  for the full tag table.
 - **CI runs it on every MR** (see [`ci/gitlab/.gitlab-ci.yml`](../ci/gitlab/.gitlab-ci.yml)):
   a required job that fails on enforcement changes lacking review attention.
 - **CODEOWNERS** assigns enforcement files to maintainers so MR approval rules

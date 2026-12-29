@@ -195,6 +195,33 @@ finding.
 | `[ARCH004]` | `domainboundary` | An importer package matched by a boundary rule's `from` globs imports a path matched by `deny_imports` (exact, prefix, or glob with `*`/`**`) and not matched by `allow_imports` | Move infrastructure/outer-layer code out of the protected package; depend inward via domain types or consumer-defined interfaces/ports. Update rule config only deliberately: narrow `from`, add an explicit `allow_imports` entry, or amend `reason`. | Explicit YAML config replaces the prototype's hardcoded layer heuristic; globs are path-segment aware; keep boundaries aligned with `templates/arch_dep_test.go.tmpl` and `depguard`. |
 | `[ARCH005]` | `passthrough` (experimental) | Single-statement function/method forwarding all parameters verbatim in order to a non-builtin, non-type-conversion callee; or 0-arg method forwarding to a same-named method on a receiver field (`r.dep.Foo()`), excluding Go protocol methods (`Close`, `String`, `Error`, `Unwrap`, `GoString`, `MarshalJSON`, `UnmarshalJSON`, `MarshalText`, `UnmarshalText`) | Remove shallow forwarding layers or pull real decisions (validation, normalization, retries, defaults) into the callee. Use `allow_in_paths` / `ignore_funcs` for intentional facade/adapter packages. | Disabled (`off`) when `passthrough:` is omitted from `archcheck.yaml`. Defaults to `audit` (non-blocking) when `enabled: true` without explicit `severity`; promote with `severity: advisory\|blocking` or `--rule-severity ARCH005=blocking`. 0-arg top-level helpers and field getters are never flagged. |
 
+## Gate-Integrity Tags (`gek gate-integrity`)
+
+`gek gate-integrity` (also embedded in `gek diff`) scans read-only git diffs
+for enforcement weakening. By default findings print as advisory warnings with
+exit `0`; with `--strict` (alias for `--fail-on-findings`) or
+`gek diff --fail-on-gate`, **any** emitted finding (both `High: true` and
+`High: false`) exits `1`. Invalid flags, missing/option-like `--base`, or git
+errors exit `2`.
+
+| Tag | `High` | Trigger | Notes |
+|---|---|---|---|
+| `GATE-CONFIG` | `true` | Modified, added, renamed-into, or deleted linter/policy config (`.golangci.yml`/`.yaml`, `.archcheck.yml`/`.yaml`, `archcheck.yaml`, `kit-severity.yml`/`.yaml`) | High-risk enforcement file change |
+| `GATE-FILE` | `true` | Touched enforcement/CI/governance path (`AGENTS.md`, `.gitlab-ci*.yml`, `.github/workflows/`, `ci/`, `docs/project-specific-rules.md`, `templates/`, `Makefile.kit`, `.go-kit-version`, `*_dep_test.go`, `archcheck/`, `kit/`) | High-risk gate file change |
+| `BUILD-TAG-ADDED` | `true` | Added `//go:build` or `// +build` (including `//+build` and optional leading spaces/tabs) directive in a non-generated `.go` file (including `*_test.go`) | Generated status uses stdlib `go/ast.IsGenerated`. Modified and renamed files are excluded only when both pre-change (merge-base/`HEAD`/index, following rename chains) and post-change headers are generated; adding or removing `// Code generated ... DO NOT EDIT.` does not bypass the check. Brand-new generated files are excluded |
+| `TEST-FILE-DELETED` | `true` | Deleted `*_test.go` file in `git diff -M`, or a runnable `*_test.go` renamed to a non-test or Go-ignored (`_`, `.`, `testdata`) path | Pure runnable test-to-test renames detected by `git diff -M` are not flagged; deleted `*_dep_test.go` emits both `GATE-FILE` and `TEST-FILE-DELETED` |
+| `SUPPRESSION-ADDED` | `false` | Burst threshold: `>= 3` unique newly added lines in non-generated `.go` files matching `//nolint:<linter>` or `archcheck:dto` across the diff | One summary finding reporting total count and threshold `3`. Each line counts at most once. Modified and renamed files are excluded only when both pre-change and post-change `go/ast.IsGenerated` headers are generated. 1–2 justified `//nolint:<linter> // reason` additions stay clean on `--strict`; bare `//nolint` is tracked separately by `BARE-NOLINT` |
+| `BARE-NOLINT` | `false` | Added bare `//nolint` (without `:<linter>`) in a `.go` file | Named `//nolint:<linter>` is not `BARE-NOLINT` |
+| `DTO-MARKER` | `false` | Added `archcheck:dto` marker in a `.go` file | Also counts toward `SUPPRESSION-ADDED` burst threshold in non-generated `.go` files |
+| `TEST-SKIP` | `false` | Added `t.Skip(` or `t.Skipf(` in a `.go` file | Weakening assertions inside existing tests remains review-only |
+| `MAP-ANY-DOMAIN` | `false` | Added `map[string]any` or `map[string]interface{}` in a path containing `domain` or `core` | Flags untyped-map fallbacks |
+| `EXCLUSION-RULE` | `false` | Added `exclude-dirs:` or `exclusions:` in YAML | Review scope carefully |
+| `CROSSCONV-WEAKEN` | `false` | Added `allow_to_basic: true` in YAML | Review brownfield justification |
+| `ANALYZER-DISABLED` | `false` | Added `enabled: false` in YAML | Confirm not silencing a failing check |
+| `EXEMPTION-WIDEN` | `false` | Added `ignore-package-globs:`, `ignore-pkg-globs:`, `exclude-rules:`, `check-blank: false`, `check-type-assertions: false`, `exclude_tests: true`, `ignore_tests: true`, `allow_in_paths:`, `allow_in_funcs:`, or `allow_target_packages:` in YAML | Review exemption width |
+| `SEVERITY-DOWNGRADE` | `false` | Added `severity: advisory|audit|off` in YAML | Review downgrade reason |
+| `GITIGNORE-HIDDEN` | `false` | Existing untracked gate candidate matched by per-directory `.gitignore` | Ignores tracked, absent, global excludesFile, and `.git/info/exclude` |
+
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
 `gek` provides opt-in, **informational-only** structural telemetry
