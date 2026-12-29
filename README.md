@@ -114,7 +114,10 @@ gek init --target /path/to/your-repo --profile standard --apply
 ```
 
 With `--apply`, `gek init` writes `.golangci.yml`, `Makefile.kit`, and
-`AGENTS.md` from embedded assets (only `strict` adds `archcheck.yaml`). It
+`AGENTS.md` from embedded assets (only `strict` adds `archcheck.yaml`; with
+`--discover`, strict instead proposes a tailored, commented `archcheck.yaml`
+per discovered Go module — a reviewable heuristic, never a proof of
+architecture). It
 never writes shell scripts or placeholder Go code, and it never overwrites
 existing files (conflicts are staged as `*.kit-new`). For optional starter
 files, print them verbatim from the consuming project root under `set -C`
@@ -226,7 +229,7 @@ exposes:
 
 | Command | Scope |
 |---|---|
-| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`; `--skills` adds `.agents/skills/gek-{review,design}/SKILL.md`, off by default); dry-run default |
+| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`; `--skills` adds `.agents/skills/gek-{review,design}/SKILL.md`, off by default; `--discover` (strict only) proposes a tailored, commented `archcheck.yaml` per discovered module — a reviewable heuristic, dry-run default) |
 | `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), verify them (`golangci-lint config verify` + strict archcheck parse; failures are problems, exit 1), warn about risky settings (`std-error-handling` preset, `issues.uniq-by-line: true`) and toolchain drift (exit stays 0; exit 2 = invalid input), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
 | `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`; includes the agent skills `skills/gek-review/SKILL.md` and `skills/gek-design/SKILL.md`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |

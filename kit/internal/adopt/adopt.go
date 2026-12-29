@@ -21,11 +21,12 @@ import (
 // Options configures an adoption run. The default is a dry-run that writes
 // nothing; Profile is required.
 type Options struct {
-	Target  string // default "."
-	Profile string // minimal | standard | strict (required)
-	Apply   bool   // default false (dry-run)
-	Format  string // text | json (default "text")
-	Skills  bool   // also adopt .agents/skills/* SKILL.md files (default false)
+	Target   string // default "."
+	Profile  string // minimal | standard | strict (required)
+	Apply    bool   // default false (dry-run)
+	Format   string // text | json (default "text")
+	Skills   bool   // also adopt .agents/skills/* SKILL.md files (default false)
+	Discover bool   // strict-only: propose a tailored archcheck.yaml per discovered module
 }
 
 // Plan actions, mirroring the retired scripts/preview-adopt.sh semantics.
@@ -63,6 +64,7 @@ type Plan struct {
 	Items       []PlanItem
 	Warnings    []string
 	MultiModule bool
+	Discovered  []DiscoveredConfig // tailored per-module archcheck proposals (Discover mode only)
 }
 
 type actionEntry struct {
@@ -79,12 +81,13 @@ type counts struct {
 }
 
 type report struct {
-	Target   string        `json:"target"`
-	Profile  string        `json:"profile"`
-	Apply    bool          `json:"apply"`
-	Actions  []actionEntry `json:"actions"`
-	Warnings []string      `json:"warnings"`
-	Counts   counts        `json:"counts"`
+	Target            string             `json:"target"`
+	Profile           string             `json:"profile"`
+	Apply             bool               `json:"apply"`
+	Actions           []actionEntry      `json:"actions"`
+	Warnings          []string           `json:"warnings"`
+	Counts            counts             `json:"counts"`
+	DiscoveredConfigs []DiscoveredConfig `json:"discovered_configs,omitempty"`
 }
 
 // Run performs the adoption and returns the rendered report, the process
@@ -110,7 +113,10 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	default:
 		return "", 2, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", opts.Profile)
 	}
-	p, err := BuildPlanWithOptions(ctx, opts.Target, opts.Profile, opts.Skills)
+	if opts.Discover && opts.Profile != "strict" {
+		return "", 2, fmt.Errorf("--discover requires --profile strict (minimal/standard adoption has no archcheck config)")
+	}
+	p, err := buildPlanWithOptions(ctx, opts.Target, opts.Profile, opts.Skills, opts.Discover)
 	if err != nil {
 		return "", 2, err
 	}
@@ -133,7 +139,7 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 2, err
 	}
-	out, err := render(opts, p.Target, p.Items, p.Warnings, c)
+	out, err := render(opts, p, c)
 	if err != nil {
 		return "", 2, err
 	}
@@ -150,6 +156,10 @@ func BuildPlan(ctx context.Context, target, profile string) (*Plan, error) {
 // BuildPlanWithOptions is BuildPlan with an explicit opt-in for the optional
 // .agents/skills SKILL.md adoption items (skills=false matches BuildPlan).
 func BuildPlanWithOptions(ctx context.Context, target, profile string, skills bool) (*Plan, error) {
+	return buildPlanWithOptions(ctx, target, profile, skills, false)
+}
+
+func buildPlanWithOptions(ctx context.Context, target, profile string, skills, discover bool) (*Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -161,11 +171,16 @@ func BuildPlanWithOptions(ctx context.Context, target, profile string, skills bo
 	default:
 		return nil, fmt.Errorf("unknown --profile %q (want minimal, standard or strict)", profile)
 	}
-	items, err := buildPlan(profile, skills)
+	abs, err := filepath.Abs(target)
 	if err != nil {
 		return nil, err
 	}
-	abs, err := filepath.Abs(target)
+	// Reject a symlinked/non-directory target before any discovery read:
+	// discovery must never inspect paths outside the target.
+	if err := checkTargetDir(abs); err != nil {
+		return nil, err
+	}
+	items, discovered, discWarnings, err := buildPlan(abs, profile, skills, discover)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +194,7 @@ func BuildPlanWithOptions(ctx context.Context, target, profile string, skills bo
 		return nil, err
 	}
 	warnings := bothSpellings(abs, items)
+	warnings = append(warnings, discWarnings...)
 	warnings = append(warnings, gitignoreWarnings(ctx, abs, items)...)
 	multiModule := false
 	if note, ok := nestedModuleNote(abs); ok {
@@ -188,7 +204,7 @@ func BuildPlanWithOptions(ctx context.Context, target, profile string, skills bo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return &Plan{Target: abs, Profile: profile, Items: items, Warnings: warnings, MultiModule: multiModule}, nil
+	return &Plan{Target: abs, Profile: profile, Items: items, Warnings: warnings, MultiModule: multiModule, Discovered: discovered}, nil
 }
 
 // ApplyPlan writes the creates and .kit-new staging files of a plan with
@@ -211,24 +227,33 @@ func ApplyPlan(ctx context.Context, p *Plan) (created, conflicts, preserved int,
 }
 
 // buildPlan loads the embedded adoption payloads. scripts/*.sh are retired:
-// only profiles and templates ship.
-func buildPlan(profile string, skills bool) ([]PlanItem, error) {
+// only profiles and templates ship. In Discover mode the strict archcheck
+// config is replaced by one tailored, validated config per discovered module.
+func buildPlan(target, profile string, skills, discover bool) ([]PlanItem, []DiscoveredConfig, []string, error) {
 	golangci, err := kitassets.ProfileConfig(profile)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	items := []PlanItem{{Dest: ".golangci.yml", Content: golangci, Alt: ".golangci.yaml"}}
+	var discovered []DiscoveredConfig
+	var planDiscWarnings []string
 	if profile == "strict" {
-		archcheck, err := kitassets.StrictArchcheckConfig()
-		if err != nil {
-			return nil, err
+		var err error
+		if discover {
+			var modItems []PlanItem
+			modItems, discovered, planDiscWarnings, err = discoverArchcheckItems(target)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			items = append(items, modItems...)
+		} else if items, err = appendStrictArchcheck(items); err != nil {
+			return nil, nil, nil, err
 		}
-		items = append(items, PlanItem{Dest: "archcheck.yaml", Content: archcheck, Alt: ".archcheck.yaml"})
 	}
 	for _, name := range []string{"Makefile.kit", "AGENTS.md"} {
 		data, err := kitassets.Template(name)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		items = append(items, PlanItem{Dest: name, Content: data})
 	}
@@ -236,12 +261,39 @@ func buildPlan(profile string, skills bool) ([]PlanItem, error) {
 		for _, name := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md"} {
 			data, err := kitassets.Template(name)
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 			items = append(items, PlanItem{Dest: ".agents/" + name, Content: data})
 		}
 	}
-	return items, nil
+	return items, discovered, planDiscWarnings, nil
+}
+
+// appendStrictArchcheck appends the embedded strict archcheck payload,
+// propagating asset-load errors like every other buildPlan load.
+func appendStrictArchcheck(items []PlanItem) ([]PlanItem, error) {
+	data, err := kitassets.StrictArchcheckConfig()
+	if err != nil {
+		return nil, err
+	}
+	return append(items, PlanItem{Dest: "archcheck.yaml", Content: data, Alt: ".archcheck.yaml"}), nil
+}
+
+// checkTargetDir is the preflight target validation, runnable before any
+// target read (discovery) so a symlinked target is rejected without inspecting
+// its destination.
+func checkTargetDir(target string) error {
+	fi, err := os.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("target directory not found: %s", target)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write through symlinked target: %s (pass the real directory)", target)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("target is not a directory: %s", target)
+	}
+	return nil
 }
 
 // preflight validates the target and every destination/staging ancestor
@@ -252,15 +304,8 @@ func buildPlan(profile string, skills bool) ([]PlanItem, error) {
 // ancestors are validated via Dest); the Staging loop guards direct
 // preflight callers that may set an arbitrary Staging path.
 func preflight(target string, items []PlanItem) error {
-	fi, err := os.Lstat(target)
-	if err != nil {
-		return fmt.Errorf("target directory not found: %s", target)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write through symlinked target: %s (pass the real directory)", target)
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("target is not a directory: %s", target)
+	if err := checkTargetDir(target); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -487,7 +532,8 @@ func summarize(items []PlanItem, written int) counts {
 	return c
 }
 
-func render(opts Options, target string, items []PlanItem, warnings []string, c counts) (string, error) {
+func render(opts Options, p *Plan, c counts) (string, error) {
+	items, warnings, target := p.Items, p.Warnings, p.Target
 	if opts.Format == "json" {
 		rep := report{
 			Target:   target,
@@ -496,6 +542,9 @@ func render(opts Options, target string, items []PlanItem, warnings []string, c 
 			Actions:  make([]actionEntry, 0, len(items)),
 			Warnings: warnings,
 			Counts:   c,
+		}
+		if opts.Discover {
+			rep.DiscoveredConfigs = p.Discovered
 		}
 		for _, it := range items {
 			rep.Actions = append(rep.Actions, actionEntry{File: it.Dest, Action: it.Action, Staging: it.Staging})
@@ -548,6 +597,13 @@ func render(opts Options, target string, items []PlanItem, warnings []string, c 
 		}
 	}
 	b.WriteString("\n")
+	if opts.Discover && len(p.Discovered) > 0 {
+		b.WriteString("Discovered archcheck configs (heuristics — review every inferred root before applying):\n")
+		for _, dc := range p.Discovered {
+			fmt.Fprintf(&b, "\n--- %s ---\n%s\n", dc.Destination, dc.Content)
+		}
+		b.WriteString("\n")
+	}
 	if opts.Apply {
 		fmt.Fprintf(&b, "Applied: %d file(s) created, %d conflict(s) left for manual merge (%d edited .kit-new preserved).\n", c.Written, c.Conflicts, c.Preserved)
 	} else {
