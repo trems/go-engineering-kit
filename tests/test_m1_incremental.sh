@@ -48,12 +48,6 @@ linters:
     - errcheck
 EOF
 
-# archcheck binary built into $WORK so the repo's bin/ is never touched.
-ARCHCHECK="$WORK/archcheck-bin"
-if [ ! -x "$ARCHCHECK" ]; then
-	( cd "$KIT_ROOT/archcheck" && go build -o "$ARCHCHECK" ./cmd/archcheck ) \
-		|| { echo "archcheck build failed" >&2; exit 1; }
-fi
 
 # BOUNDARY_YAML: ARCH004 domainboundary rule; packages under domain/ must not
 # import net/http (shape copied from archcheck analyzer testdata configs).
@@ -143,14 +137,14 @@ rename_mod() {
 t "pure rename plain/x.go -> domain/x.go flags ARCH004 in destination (normal mode)"
 MOD=$(rename_mod m1renamewf)
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "cross-dir pure rename is flagged with 0 added lines" 1 "$rc"
 assert_contains "finding is ARCH004 in the renamed destination" "domain/x.go.*ARCH004" "$out"
 
 t "pure rename plain/x.go -> domain/x.go flags ARCH004 (--whole-files)"
 MOD=$(rename_mod m1rename)
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
+	--archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "cross-dir pure rename is flagged in whole-files mode" 1 "$rc"
 assert_contains "finding is ARCH004 in the renamed destination" "domain/x.go.*ARCH004" "$out"
 
@@ -291,7 +285,7 @@ t "committed cross-directory rename flags ARCH004 with --base HEAD~1"
 MOD=$(rename_mod m1commitrename)
 commit_all "$MOD" "move x into domain"
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "committed cross-dir rename is flagged" 1 "$rc"
 assert_contains "ARCH004 in committed rename destination" "domain/x.go.*ARCH004" "$out"
 
@@ -339,24 +333,24 @@ t "same-dir pure rename: normal mode exits 0, --whole-files exits 1"
 MOD=$(same_dir_mod m1samedir)
 ( cd "$MOD" && git mv plain/x.go plain/y.go )
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "same-dir pure rename does not match in normal line mode" 0 "$rc"
 MOD=$(same_dir_mod m1samedirwf)
 ( cd "$MOD" && git mv plain/x.go plain/y.go )
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
+	--archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "same-dir pure rename matches with --whole-files" 1 "$rc"
 
 t "deletion-only edit: normal mode exits 0, --whole-files exits 1"
 MOD=$(same_dir_mod m1deledit)
 ( cd "$MOD" && grep -v 'removable filler' plain/x.go >plain/x.tmp && mv plain/x.tmp plain/x.go )
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "deletion-only edit does not match in normal line mode" 0 "$rc"
 MOD=$(same_dir_mod m1deleditwf)
 ( cd "$MOD" && grep -v 'removable filler' plain/x.go >plain/x.tmp && mv plain/x.tmp plain/x.go )
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
+	--archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "deletion-only edit matches with --whole-files" 1 "$rc"
 
 t "untracked C-quoted path (tab in filename) is detected and flagged"
@@ -387,7 +381,7 @@ commit_all "$MOD" "existing domain + violating x"
 ( cd "$MOD" && git mv plain/x.go domain/x.go )
 printf '\n// edited after move\n' >>"$MOD/domain/x.go"
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "edited cross-dir rename into existing package is flagged" 1 "$rc"
 assert_contains "ARCH004 in edited rename destination" "domain/x.go.*ARCH004" "$out"
 
@@ -400,7 +394,7 @@ printf 'package plain\n\nfunc Do() {}\n' >"$MOD/plain/a b.go"
 commit_all "$MOD" "clean spaced file"
 printf 'package plain\n\nimport _ "net/http"\n\nfunc Do() {}\n' >"$MOD/plain/a b.go"
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "spaced tracked file finding is not lost by the added-line filter" 1 "$rc"
 assert_contains "ARCH004 in plain/a b.go" "plain/a b.go.*ARCH004" "$out"
 
@@ -469,7 +463,7 @@ commit_all "$MOD" "commit cross-dir rename"
 # Revert back to the merge-base (HEAD~1) in the working tree.
 ( cd "$MOD" && mkdir -p plain && git mv domain/x.go plain/x.go && rmdir domain )
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD~1 --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "worktree matching merge-base exits 0 (no false ARCH004)" 0 "$rc"
 
 t "same-dir rename+edit (R0xx) with untouched ARCH004: normal exits 0, --whole-files exits 1"
@@ -510,10 +504,10 @@ func F() {
 }
 EOF
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML"
+	--archcheck-config "$BOUNDARY_YAML"
 assert_rc "same-dir rename+edit does not flag untouched ARCH004 in normal mode" 0 "$rc"
 run_capture out rc "$GEK" diff --dir "$MOD" --base HEAD --config "$PLAINCFG" \
-	--archcheck-bin "$ARCHCHECK" --archcheck-config "$BOUNDARY_YAML" --whole-files
+	--archcheck-config "$BOUNDARY_YAML" --whole-files
 assert_rc "same-dir rename+edit flags ARCH004 in --whole-files mode" 1 "$rc"
 assert_contains "whole-files ARCH004 names plain/y.go" "plain/y.go.*ARCH004" "$out"
 

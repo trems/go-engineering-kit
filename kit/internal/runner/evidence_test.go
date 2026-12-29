@@ -124,11 +124,12 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 			t.Fatalf("archcheck digest=%q want=%q", got, sha256Hex(acWant))
 		}
 		assertSHA256Hex(t, rep.PolicyDigest, "policy_digest")
-		if rep.Versions["gek"] != version.Version {
-			t.Fatalf("versions[gek]=%q want=%q", rep.Versions["gek"], version.Version)
+		cur := version.Current()
+		if rep.Versions["gek"] != cur.Version {
+			t.Fatalf("versions[gek]=%q want=%q", rep.Versions["gek"], cur.Version)
 		}
-		if rep.Versions["gek_commit"] != version.Commit {
-			t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
+		if rep.Versions["gek_commit"] != cur.Commit {
+			t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], cur.Commit)
 		}
 		if rep.Versions["go"] != runtime.Version() {
 			t.Fatalf("versions[go]=%q want=%q", rep.Versions["go"], runtime.Version())
@@ -145,6 +146,48 @@ func TestAuditEvidenceFieldsAndEmbeddedProfile(t *testing.T) {
 		}
 		if got := rep.Versions["archcheck"]; got != "archcheck 0.4.0-dev (commit abc, built now, go1.27.4)" {
 			t.Fatalf("versions[archcheck]=%q", got)
+		}
+	})
+
+	t.Run("built-in archcheck populates version banner without extra probe", func(t *testing.T) {
+		dir, glCfg, acCfg, _ := setupEvidenceRepo(t, true)
+		var archCalls int
+		var versionProbes int
+		fe := &fakeExec{run: func(c call) Result {
+			if c.name == "golangci-lint" {
+				if len(c.args) == 1 && (c.args[0] == "--version" || c.args[0] == "version") {
+					return Result{Stdout: []byte("golangci-lint 2.16.0\n")}
+				}
+				return Result{ExitCode: 0, Stdout: []byte(`{"Issues":[]}`)}
+			}
+			if len(c.args) > 0 && c.args[0] == "archcheck" {
+				if len(c.args) == 2 && c.args[1] == "-version" {
+					versionProbes++
+					return Result{Stdout: []byte("unexpected-probe\n")}
+				}
+				archCalls++
+				return Result{ExitCode: 0, Stdout: []byte(`{}`)}
+			}
+			return Result{ExitCode: 1, Err: os.ErrNotExist}
+		}}
+		rep, code := runAuditJSON(t, Options{
+			Dir:             dir,
+			Config:          glCfg,
+			ArchcheckConfig: acCfg,
+			Env:             []string{"PATH=/bin", "HOME=/tmp"},
+			Exec:            fe,
+		})
+		if code != 0 {
+			t.Fatalf("code=%d, want 0", code)
+		}
+		if archCalls != 1 {
+			t.Fatalf("built-in archcheck calls=%d, want 1", archCalls)
+		}
+		if versionProbes != 0 {
+			t.Fatalf("built-in archcheck should not spawn -version probe, got %d", versionProbes)
+		}
+		if got, want := rep.Versions["archcheck"], version.ArchcheckBanner(); got != want {
+			t.Fatalf("versions[archcheck]=%q want=%q", got, want)
 		}
 	})
 
@@ -361,11 +404,12 @@ func TestAuditProbeFailureDoesNotAlterExitCode(t *testing.T) {
 	if _, ok := rep.Versions["archcheck"]; ok {
 		t.Fatalf("expected archcheck version omitted on probe failure, got %q", rep.Versions["archcheck"])
 	}
-	if rep.Versions["gek"] != version.Version || rep.Versions["go"] != runtime.Version() {
+	cur := version.Current()
+	if rep.Versions["gek"] != cur.Version || rep.Versions["go"] != runtime.Version() {
 		t.Fatalf("unexpected static versions: %v", rep.Versions)
 	}
-	if rep.Versions["gek_commit"] != version.Commit {
-		t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], version.Commit)
+	if rep.Versions["gek_commit"] != cur.Commit {
+		t.Fatalf("versions[gek_commit]=%q want=%q", rep.Versions["gek_commit"], cur.Commit)
 	}
 	effGOOS, effGOARCH, effCGO := effectiveGoEnv(t, toolEnv)
 	if want := effGOOS + "/" + effGOARCH; rep.Versions["go_platform"] != want {

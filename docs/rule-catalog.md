@@ -94,12 +94,11 @@ Notes:
 
 ## `archcheck` Rules (`ARCH001`–`ARCH005`)
 
-`archcheck` is a standalone `go/analysis` multichecker built from
-`archcheck/cmd/archcheck` (own `go.mod`). Run as:
+`archcheck` is built into `gek` as the `gek archcheck` subcommand (package
+`archcheck/` inside the single root Go module). Run directly as:
 
 ```sh
-archcheck [-config archcheck.yaml] ./...
-ARCHCHECK_CONFIG="$PWD/archcheck.yaml" go vet -vettool="$(which archcheck)" ./...
+gek archcheck [-config archcheck.yaml] ./...
 ```
 
 Config discovery walks upward from the package/CWD to `go.mod` looking for
@@ -107,27 +106,24 @@ Config discovery walks upward from the package/CWD to `go.mod` looking for
 keys fail with exit `1`, as do top-level `-config`/`-min-severity` validation
 errors (missing argument, invalid value). Multichecker flag parse errors (an
 unknown flag, mixed `-version` usage) exit `2`. Findings report exit `3` in
-text mode and clean exits `0`; with
-`-json`, findings are reported in the JSON document with exit `0` (the mode
-`gek` parses). Under `go vet -vettool`, the vettool runs from each package's
-directory, so a relative `ARCHCHECK_CONFIG` resolves per package — use an
-absolute path or rely on auto-discovery. All rules
+text mode and clean exits `0`; with `-json`, findings are reported in the JSON
+document with exit `0` (the mode `gek` parses). All rules
 skip generated files (`ast.IsGenerated` / standard generated header) and handle
 type aliases and generics; the config schema is in
 [`templates/archcheck.yaml`](../templates/archcheck.yaml).
 
-### Rule explanations and version (`gek explain`, `archcheck -version`)
+### Rule explanations and version (`gek explain`, `gek archcheck -version`)
 
 ```sh
 gek explain --list                                  # all rule IDs and names
 gek explain [--format text|json|markdown] <RULE_ID>  # CLI also accepts a trailing --format
-archcheck -version                                  # standalone single argument only
+gek archcheck -version                              # standalone single argument only
 ```
 
 `gek explain` gives an offline explanation of each rule: reason, a bad
 example, a good example, the suggested fix, and the verified
 `archcheck.yaml` config keys (`ARCH005` experimental and disabled by
-default). Unknown rule IDs exit `2`. `archcheck -version` prints version,
+default). Unknown rule IDs exit `2`. `gek archcheck -version` prints version,
 commit (default `unknown` for source builds), build date, and Go runtime
 version; mixed arguments fall through to normal analysis and fail closed.
 

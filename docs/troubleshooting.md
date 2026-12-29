@@ -292,9 +292,9 @@ job on platforms or packages that require it.
 - Run `golangci-lint run ./...` **inside each module directory**; from a `go.work`
   root it does not aggregate nested modules. `archcheck` and `go vet` similarly
   run per module (each has its own `go.mod`, optional `archcheck.yaml`).
-- Build `archcheck` once and put it beside `gek` or on `PATH`; `gek` runs it
-  per module (resolution order: `--archcheck-bin`, `--kit-root/bin/archcheck`,
-  sibling of `gek`, `PATH` — never CWD).
+- `archcheck` is built into `gek` (`gek archcheck`) and runs per module
+  automatically (`--archcheck-bin` remains available as an explicit override;
+  never CWD or ambient PATH).
 - Run `gek diff --base "$MERGE_BASE" --multi-module on` from the repository
   root (or `--multi-module auto`, the default, to check modules containing
   changed files). Run `gek modules --check-coverage` (or `gek doctor`) to
@@ -304,5 +304,6 @@ job on platforms or packages that require it.
 - `templates/arch_dep_test.go.tmpl` (`gek template arch_dep_test.go.tmpl`)
   finds the nearest `go.mod` by walking upward and checking `internalRoot`
   relative to it; for non-standard layouts edit `internalRoot`/`modulePath`.
-- Avoid duplicating `archcheck/` per module; keep it in one module (own
-  `go.mod`) so its dependencies never enter application modules.
+- `gek` is a single tool binary outside your application's runtime imports
+  (or isolated in `tools.mod` via `go get -tool`), so its dependencies never
+  enter application modules.

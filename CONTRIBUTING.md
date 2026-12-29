@@ -11,10 +11,9 @@ Keep changes small, tested, and consistent with the existing layout.
 
 ## Repository Layout
 
-- Root module (`go.mod`): the `gek` CLI in `kit/`, embedded assets in
-  `assets.go`, and `kit/cmd/release` for release packaging.
-- `archcheck/`: standalone Go module with the `archcheck` analyzer and
-  `cmd/archcheck`.
+- Root module (`go.mod`): the single `gek` CLI in `kit/`, built-in
+  `archcheck` analyzers (`archcheck/`, exposed as `gek archcheck`), and
+  embedded assets in `assets.go`.
 - `profiles/`: `minimal`, `standard`, `strict` golangci-lint v2 configs.
 - `templates/`: files embedded into `gek` and written by `gek init`
   (`AGENTS.md`, `project-specific-rules.md`, `archcheck.yaml`,
@@ -31,16 +30,13 @@ Run the smallest relevant checks for the files you touched, then the broader
 suite when feasible. Do not claim a check passed without running it.
 
 ```sh
-# Root module (gek and embedded assets)
+# Unified root module (gek + built-in archcheck + embedded assets)
 go vet ./... && go test -race -count=1 ./...
-
-# archcheck module
-(cd archcheck && go vet ./... && go test -race -count=1 ./...)
 
 # Linter profiles
 make verify-profiles
 
-# Strict dogfood lint (root + kit + archcheck)
+# Strict dogfood lint (unified root module)
 make dogfood
 
 # Full verification suite
@@ -61,9 +57,8 @@ CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 
 ## Contribution Rules
 
-- Keep dependencies minimal: the root `go.mod` requires only
-  `gopkg.in/yaml.v3`; `archcheck/go.mod` requires only `golang.org/x/tools`
-  and `gopkg.in/yaml.v3`.
+- Keep dependencies minimal: the unified root `go.mod` requires only
+  `golang.org/x/tools` and `gopkg.in/yaml.v3`.
 - New non-trivial logic gets a test or self-check. Analyzer changes need
   positive and negative `analysistest` cases. Config changes need
   `golangci-lint config verify`.

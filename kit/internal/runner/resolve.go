@@ -21,42 +21,36 @@ func isValidProfile(profile string) bool {
 	}
 }
 
-// FindArchcheckBin resolves the archcheck binary in the documented order:
-// explicit flag, <kit-root>/bin/archcheck, sibling of the canonicalized gek
-// executable, then PATH (the process environment). It never inspects the
-// CWD, so an arbitrary repo's bin/archcheck can never silently execute.
-func FindArchcheckBin(explicitBin, explicitKitRoot string) (string, string, error) {
-	return FindArchcheckBinEnv(explicitBin, explicitKitRoot, os.Environ())
+// ArchcheckInvocation describes how gek executes archcheck.
+// By default gek invokes its built-in `gek archcheck` subcommand via the
+// canonicalized running executable; an explicit --archcheck-bin overrides it.
+type ArchcheckInvocation struct {
+	Bin    string
+	Prefix []string
+	Source string // "built-in" or "flag"
 }
 
-// FindArchcheckBinEnv is FindArchcheckBin with the PATH fallback resolved
-// strictly against env (last-wins PATH=, empty and relative entries skipped),
-// so callers that bind a custom env get a lookup consistent with it.
-func FindArchcheckBinEnv(explicitBin, explicitKitRoot string, env []string) (string, string, error) {
+// ResolveArchcheck resolves how gek invokes archcheck: an explicit
+// --archcheck-bin (failing closed if missing or non-executable) or the
+// built-in `gek archcheck` subcommand via os.Executable(). It never inspects
+// the CWD or PATH, so an arbitrary repo's bin/archcheck can never silently
+// execute.
+func ResolveArchcheck(explicitBin string) (ArchcheckInvocation, error) {
 	if explicitBin != "" {
 		if err := checkExecutable(explicitBin); err != nil {
-			return "", "", fmt.Errorf("--archcheck-bin: %w", err)
+			return ArchcheckInvocation{}, fmt.Errorf("--archcheck-bin: %w", err)
 		}
-		return explicitBin, "flag", nil
+		return ArchcheckInvocation{Bin: explicitBin, Source: "flag"}, nil
 	}
-	if explicitKitRoot != "" {
-		candidate := filepath.Join(explicitKitRoot, "bin", "archcheck")
-		if checkExecutable(candidate) == nil {
-			return candidate, "kit-root", nil
-		}
+	exe, err := os.Executable()
+	if err != nil {
+		return ArchcheckInvocation{}, fmt.Errorf("resolve gek executable for built-in archcheck: %w", err)
 	}
-	// A sibling archcheck next to the trusted gek binary wins over PATH; a
-	// symlinked gek invocation resolves to its real directory first.
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(diff.EvalSymlinks(exe)), "archcheck")
-		if checkExecutable(candidate) == nil {
-			return candidate, "sibling", nil
-		}
-	}
-	if bin := lookPathEnv(env, "archcheck"); bin != "" {
-		return bin, "path", nil
-	}
-	return "", "", errors.New("archcheck binary not found; run 'make build-archcheck' in the kit checkout or pass --archcheck-bin")
+	return ArchcheckInvocation{
+		Bin:    diff.EvalSymlinks(exe),
+		Prefix: []string{"archcheck"},
+		Source: "built-in",
+	}, nil
 }
 
 func checkExecutable(path string) error {
@@ -118,20 +112,4 @@ func ResolveTagsSource(flagValue string, env []string) ([]string, string) {
 		return tags, "GOFLAGS"
 	}
 	return nil, "none"
-}
-
-// lookPathEnv resolves name against env's PATH (last-wins PATH=, matching
-// child-process env dedup). Empty and non-absolute entries are skipped, so
-// tools are never discovered via the CWD.
-func lookPathEnv(env []string, name string) string {
-	for _, dir := range filepath.SplitList(envValue(env, "PATH")) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		candidate := filepath.Join(dir, name)
-		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-			return candidate
-		}
-	}
-	return ""
 }

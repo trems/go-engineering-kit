@@ -2,8 +2,7 @@
 #
 # This is NOT the consumer-facing example: ci/github/go-quality.yml shows
 # adopting repositories how to run gek in their own pipelines. This workflow
-# verifies the kit's own sources (profiles, analyzers, test suites, release
-# packaging) and builds a NON-PUBLISHING release candidate artifact.
+# verifies the kit's own sources (profiles, analyzers, CLI, and test suites).
 # It never creates tags, releases, or publishes anything.
 #
 # Supply-chain pinning: every action is pinned to a full commit SHA and the
@@ -36,9 +35,6 @@ env:
   GOLANGCI_LINT_SHA256: "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758"
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Job 1: full verification of the kit's own sources.
-  # ---------------------------------------------------------------------------
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -54,10 +50,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-          # Two modules: the root module (gek) and archcheck/.
-          cache-dependency-path: |
-            go.sum
-            archcheck/go.sum
+          cache-dependency-path: go.sum
 
       - name: Install pinned golangci-lint (checksum-verified)
         run: |
@@ -80,205 +73,12 @@ jobs:
           python3 --version
           gcc --version | head -n 1
 
-      # verify_all.sh already runs make verify-profiles + make dogfood
-      # (profiles config verify and strict dogfood lint) among its suites, so
-      # they are not duplicated here.
-      #
-      # verify_all.sh runs archcheck tests WITHOUT -race; exercise the race
-      # detector on the archcheck module explicitly here.
-      - name: archcheck module vet + tests (race)
-        run: |
-          set -euo pipefail
-          cd archcheck
-          go vet ./...
-          go test -race -count=1 ./...
-
-      # Covers examples, fixtures (race), archcheck build+tests, gek build +
-      # offline build + vet+race, profiles, dogfood, s38, gate integrity,
-      # makefile&ci, m6, m0-m5, v0.4 release, m7 reports, consumer e2e,
-      # brownfield, negative safety. ubuntu-latest has gcc, so -race runs with
-      # CGO_ENABLED=1 (its default when a C compiler is present).
+      # Covers examples, fixtures (race), single-module gek+archcheck build +
+      # offline build + vet+race, profiles, strict dogfood, s38, gate integrity,
+      # makefile&ci, m6, m0-m5, v0.4 CLI/upgrade/explain, m7 reports, consumer
+      # e2e, brownfield, negative safety. ubuntu-latest has gcc, so -race runs
+      # with CGO_ENABLED=1 (its default when a C compiler is present).
       - name: Full verification suite (verify_all.sh)
         run: |
           set -euo pipefail
           sh tests/verify_all.sh
-
-  # ---------------------------------------------------------------------------
-  # Job 2: build a reproducible, NON-PUBLISHING release candidate and smoke
-  # test it the way a consumer would. The artifact is a non-publishing
-  # workflow artifact (7-day retention); nothing is tagged, released, or
-  # published.
-  # ---------------------------------------------------------------------------
-  release-candidate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      RELEASE_VERSION: "0.5.0-rc"
-      RELEASE_COMMIT: ${{ github.sha }}
-      RELEASE_DATE: "1970-01-01T00:00:00Z"
-    steps:
-      - name: Check out (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # git provenance/diff in the fixture smoke test
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            archcheck/go.sum
-
-      - name: Install pinned golangci-lint (checksum-verified)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin"
-          cd "$RUNNER_TEMP"
-          curl -fsSLo golangci-lint.tar.gz \
-            "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64.tar.gz"
-          printf '%s  golangci-lint.tar.gz\n' "$GOLANGCI_LINT_SHA256" | sha256sum -c -
-          tar -xzf golangci-lint.tar.gz -C "$RUNNER_TEMP/bin" --strip-components=1
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      # Existing make target; stamps version/commit/date via env (Makefile
-      # uses ?= so environment values win). Builds all four os/arch targets
-      # and self-verifies SHA256SUMS (--verify).
-      - name: Build reproducible release candidate (non-publishing)
-        run: |
-          set -euo pipefail
-          RELEASE_OUT="$RUNNER_TEMP/dist" make release-artifacts
-
-      # Reproducibility must not depend on the build directory: rebuild from a
-      # copy at a different path length and require byte-identical output.
-      - name: Cross-directory reproducibility check
-        run: |
-          set -euo pipefail
-          COPY="$RUNNER_TEMP/repro-check/repo-copy-with-a-deliberately-longer-directory-name"
-          mkdir -p "$COPY"
-          # Copy the checkout WITHOUT .git and bin: identical build inputs,
-          # only the on-disk path differs.
-          tar -C "$GITHUB_WORKSPACE" --exclude=./.git --exclude=./bin -cf - . | tar -C "$COPY" -xf -
-          RELEASE_OUT="$RUNNER_TEMP/dist-2" make -C "$COPY" release-artifacts
-          diff -u "$RUNNER_TEMP/dist/SHA256SUMS" "$RUNNER_TEMP/dist-2/SHA256SUMS"
-          for archive in "$RUNNER_TEMP"/dist/*.tar.gz; do
-            cmp "$archive" "$RUNNER_TEMP/dist-2/$(basename "$archive")"
-          done
-          echo "reproducibility: identical SHA256SUMS and byte-identical archives from a different build path"
-
-      - name: Checksum verification + tamper rejection
-        run: |
-          set -euo pipefail
-          LINUX_ARCHIVE="go-engineering-kit_${RELEASE_VERSION}_linux_amd64.tar.gz"
-          # Non-vacuous tamper check: copy the FULL release directory, verify
-          # sha256sum -c passes BEFORE tampering, then corrupt one archive and
-          # require rejection.
-          TAMPER="$RUNNER_TEMP/tamper"
-          mkdir -p "$TAMPER"
-          cp "$RUNNER_TEMP/dist/"* "$TAMPER/"
-          (cd "$TAMPER" && sha256sum -c SHA256SUMS)
-          printf 'X' >> "$TAMPER/$LINUX_ARCHIVE"
-          if (cd "$TAMPER" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
-            echo "ERROR: corrupted archive passed sha256sum -c" >&2
-            exit 1
-          fi
-          echo "tamper check: pre-tamper verify green, corrupted archive correctly rejected"
-
-      - name: Fresh install + stamp/build-metadata checks
-        run: |
-          set -euo pipefail
-          LINUX_ARCHIVE="go-engineering-kit_${RELEASE_VERSION}_linux_amd64.tar.gz"
-          INSTALL="$RUNNER_TEMP/install"
-          VNEW="$INSTALL/v-new"
-          mkdir -p "$VNEW"
-          tar -xzf "$RUNNER_TEMP/dist/$LINUX_ARCHIVE" -C "$VNEW" --strip-components=1
-          ln -sfn "$VNEW" "$INSTALL/current"
-          grep -Fq "version=$RELEASE_VERSION" "$VNEW/VERSION"
-          grep -Fq "commit=$RELEASE_COMMIT" "$VNEW/VERSION"
-          PATH="$INSTALL/current:$PATH"
-          export PATH
-          test "$(command -v gek)" = "$INSTALL/current/gek"
-          test "$(command -v archcheck)" = "$INSTALL/current/archcheck"
-          gek version --format json | python3 -c '
-            import json, os, sys
-            d = json.load(sys.stdin)
-            assert d["version"] == os.environ["RELEASE_VERSION"], d
-            assert d["commit"] == os.environ["RELEASE_COMMIT"], d
-            assert (d.get("supported") or {}).get("archcheck") == os.environ["RELEASE_VERSION"], d
-          '
-          archcheck -version | grep -Fq "$RELEASE_VERSION"
-          archcheck -version | grep -Fq "$RELEASE_COMMIT"
-          # Build metadata: trimpath on, CGO off, no runner/worktree path
-          # leaks. Captured once to a file (no early-exit pipes under
-          # pipefail); line 1 is the binary path itself, so it is stripped
-          # before the leak check.
-          go version -m "$VNEW/gek" > "$RUNNER_TEMP/gek-buildinfo.txt"
-          go version -m "$VNEW/archcheck" > "$RUNNER_TEMP/archcheck-buildinfo.txt"
-          for buildinfo in "$RUNNER_TEMP/gek-buildinfo.txt" "$RUNNER_TEMP/archcheck-buildinfo.txt"; do
-            tail -n +2 "$buildinfo" > "$buildinfo.body"
-            if grep -F -e "$GITHUB_WORKSPACE" -e '/home/runner/work' "$buildinfo.body" >/dev/null 2>&1; then
-              echo "ERROR: $(basename "$buildinfo") build metadata leaks a runner/worktree path" >&2
-              exit 1
-            fi
-          done
-          grep -Fq $'build\t-trimpath=true' "$RUNNER_TEMP/gek-buildinfo.txt.body"
-          grep -Fq $'build\tCGO_ENABLED=0' "$RUNNER_TEMP/gek-buildinfo.txt.body"
-          echo "install stamp checks: version/commit/trimpath/CGO/leak all OK"
-
-      # Scratch-fixture smoke test on a COPY of fixtures/layered-service,
-      # strictly outside the checkout and with no kit repo binaries on PATH.
-      # This is NOT a live external adopter repository.
-      - name: Consumer fixture smoke test (scratch copy, not a live adopter)
-        run: |
-          set -euo pipefail
-          INSTALL="$RUNNER_TEMP/install"
-          VNEW="$INSTALL/v-new"
-          test ! -e "$GITHUB_WORKSPACE/bin/gek" # repo binaries must not be on PATH
-          SMOKE="$RUNNER_TEMP/smoke/consumer"
-          mkdir -p "$(dirname "$SMOKE")"
-          cp -R "$GITHUB_WORKSPACE/fixtures/layered-service" "$SMOKE"
-          GIT_ID='-c user.email=ci@example.com -c user.name=gek-ci'
-          git -C "$SMOKE" init -q -b main
-          git -C "$SMOKE" $GIT_ID add -A
-          git -C "$SMOKE" $GIT_ID commit -qm "fixture baseline"
-          PATH="$INSTALL/current:$PATH"
-          export PATH
-          gek init --target "$SMOKE" --profile strict --apply
-          gek doctor --dir "$SMOKE"
-          (cd "$SMOKE" && make -f Makefile.kit check-fast)
-          (cd "$SMOKE" && make -f Makefile.kit verify)
-          # Upgrade flow: local adopter edit preserved, .kit-new staged, rollback hint.
-          printf '\n# local adopter customization\n' >> "$SMOKE/.golangci.yml"
-          UPGRADE_OUT="$(gek upgrade --target "$SMOKE" --profile strict --apply)"
-          printf '%s\n' "$UPGRADE_OUT"
-          grep -Fq '# local adopter customization' "$SMOKE/.golangci.yml"
-          test -f "$SMOKE/.golangci.yml.kit-new"
-          printf '%s\n' "$UPGRADE_OUT" | grep -Fq 'rollback:'
-          # Install rollback: flip `current` to a previous stamped install, then back.
-          PREV="$INSTALL/0.4.0-legacy"
-          mkdir -p "$PREV"
-          (cd "$GITHUB_WORKSPACE" && go build -o "$PREV/gek" \
-            -ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=0.4.0-legacy -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=oldsha -X github.com/trems/go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
-            ./kit/cmd/gek)
-          ln -sfn "$PREV" "$INSTALL/current"
-          gek version | grep -Fq '0.4.0-legacy'
-          ln -sfn "$VNEW" "$INSTALL/current"
-          gek version | grep -Fq "$RELEASE_VERSION"
-          echo "smoke test: init/doctor/check/verify/upgrade/rollback all green on the scratch fixture"
-
-      - name: Stage release candidate artifact (private; never publishes)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/release-artifacts"
-          cp "$RUNNER_TEMP/dist/"* "$RUNNER_TEMP/release-artifacts/"
-
-      # Non-publishing workflow artifact (7-day retention); this
-      # workflow NEVER publishes a GitHub release or tag.
-      - name: Upload release candidate artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gek-release-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/release-artifacts/*
-          if-no-files-found: error
-          retention-days: 7

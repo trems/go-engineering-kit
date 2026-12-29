@@ -27,12 +27,7 @@ mkdir -p "$BIN"
 	echo "failed to build gek" >&2
 	exit 2
 }
-(cd "$KIT_ROOT/archcheck" && go build -o "$BIN/archcheck" ./cmd/archcheck) || {
-	echo "failed to build archcheck" >&2
-	exit 2
-}
 GEK="$BIN/gek"
-ARCHCHECK="$BIN/archcheck"
 PATH="$BIN:$PATH"
 export PATH
 

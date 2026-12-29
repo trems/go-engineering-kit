@@ -70,21 +70,14 @@ step "fixtures: vet+test (race)" \
 	 cd '$KIT_ROOT/fixtures/brownfield-legacy' && go vet ./... && go test -count=1 ./... && \
 	 cd '$KIT_ROOT/fixtures/nonstandard-layout' && go vet ./... && go test -race -count=1 ./..."
 
-if [ "$HAVE_ARCHCHECK" = "1" ]; then
-	step "archcheck: build" "cd '$KIT_ROOT/archcheck' && go build -o '$KIT_ROOT/bin/archcheck' ./cmd/archcheck"
-	step "archcheck: module tests" "cd '$KIT_ROOT/archcheck' && go vet ./... && go test -count=1 ./..."
-else
-	skip_step "archcheck build+tests" "archcheck/ missing"
-fi
-
 if [ "$HAVE_GEK_SRC" = "1" ]; then
 	step "gek: build" "cd '$KIT_ROOT' && go build -o '$KIT_ROOT/bin/gek' ./kit/cmd/gek"
 	step "gek: offline build" \
 		"cd '$KIT_ROOT' && _d=\$(mktemp -d \"\${TMPDIR:-/tmp}/gek-offline.XXXXXX\") && \
 		 CGO_ENABLED=0 GOPROXY=off go build -o \"\$_d/gek\" ./kit/cmd/gek && rm -rf \"\$_d\""
-	step "gek: vet+test (race)" "cd '$KIT_ROOT' && go vet ./... && go test -race -count=1 ./..."
+	step "gek+archcheck: vet+test (race)" "cd '$KIT_ROOT' && go vet ./... && go test -race -count=1 ./..."
 else
-	# Fail-closed: gek is a required v0.3.0 component, never silently absent.
+	# Fail-closed: gek is a required component, never silently absent.
 	skip_step "gek build+vet+tests" "go.mod or kit/cmd/gek missing"
 fi
 
@@ -97,9 +90,8 @@ if [ "$HAVE_PROFILES" = "1" ] && [ "$HAVE_GOLANGCI" = "1" ]; then
 	step "suite: profiles" "sh '$TESTS_DIR/test_profiles.sh'"
 
 	if [ "$HAVE_ARCHCHECK" = "1" ] && [ "$HAVE_GEK_SRC" = "1" ]; then
-		step "dogfood: strict lint (root+kit+archcheck)" \
-			"cd '$KIT_ROOT' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' . ./kit/... && \
-			 cd '$KIT_ROOT/archcheck' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./..."
+		step "dogfood: strict lint (unified root module)" \
+			"cd '$KIT_ROOT' && golangci-lint run -c '$KIT_ROOT/profiles/strict/.golangci.yml' ./..."
 	else
 		skip_step "dogfood: strict lint" "archcheck/ or go.mod/kit/cmd/gek missing"
 	fi

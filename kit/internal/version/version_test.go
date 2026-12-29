@@ -3,21 +3,23 @@ package version
 import (
 	"bytes"
 	"encoding/json"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
 
 func TestRenderText(t *testing.T) {
+	info := Current()
 	out, err := Render("text")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for _, want := range []string{
-		"gek " + Version,
-		"commit " + Commit,
+		"gek " + info.Version,
+		"commit " + info.Commit,
 		"supported: go " + SupportedGo,
 		"golangci-lint " + SupportedGolangciLint,
-		"archcheck " + Version,
+		"archcheck " + info.Version,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text output missing %q:\n%s", want, out)
@@ -80,8 +82,107 @@ func TestCurrentPopulated(t *testing.T) {
 	}
 	if info.Supported.Go != SupportedGo ||
 		info.Supported.GolangciLint != SupportedGolangciLint ||
-		info.Supported.Archcheck != Version {
+		info.Supported.Archcheck != info.Version {
 		t.Errorf("supported matrix mismatch: %+v", info.Supported)
+	}
+}
+
+func TestArchcheckBanner(t *testing.T) {
+	info := Current()
+	got := ArchcheckBanner()
+	wantPrefix := "archcheck " + info.Version + " (commit " + info.Commit + ", built " + info.Date + ", "
+	if !strings.HasPrefix(got, wantPrefix) || !strings.HasSuffix(got, ")") {
+		t.Fatalf("ArchcheckBanner() = %q, want prefix %q and trailing ')'", got, wantPrefix)
+	}
+	if strings.Contains(got, " go go") {
+		t.Fatalf("ArchcheckBanner() contains redundant 'go go': %q", got)
+	}
+}
+
+func TestResolveMetadata(t *testing.T) {
+	biTagged := &debug.BuildInfo{
+		Main: debug.Module{Version: "v0.6.0"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "1234567890abcdef"},
+			{Key: "vcs.time", Value: "2026-12-29T00:00:00Z"},
+			{Key: "vcs.modified", Value: "false"},
+		},
+	}
+	biDirty := &debug.BuildInfo{
+		Main: debug.Module{Version: "(devel)"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "deadbeef"},
+			{Key: "vcs.time", Value: "2026-12-29T12:00:00Z"},
+			{Key: "vcs.modified", Value: "true"},
+		},
+	}
+
+	cases := []struct {
+		name                          string
+		ver, commit, date             string
+		bi                            *debug.BuildInfo
+		wantVer, wantCommit, wantDate string
+	}{
+		{
+			name:       "nil build info preserves defaults",
+			ver:        defaultVersion,
+			commit:     defaultCommit,
+			date:       defaultDate,
+			bi:         nil,
+			wantVer:    defaultVersion,
+			wantCommit: defaultCommit,
+			wantDate:   defaultDate,
+		},
+		{
+			name:       "go install tagged version and vcs settings",
+			ver:        defaultVersion,
+			commit:     defaultCommit,
+			date:       defaultDate,
+			bi:         biTagged,
+			wantVer:    "v0.6.0",
+			wantCommit: "1234567890abcdef",
+			wantDate:   "2026-12-29T00:00:00Z",
+		},
+		{
+			name:       "devel build keeps default version and marks dirty commit",
+			ver:        defaultVersion,
+			commit:     defaultCommit,
+			date:       defaultDate,
+			bi:         biDirty,
+			wantVer:    defaultVersion,
+			wantCommit: "deadbeef-dirty",
+			wantDate:   "2026-12-29T12:00:00Z",
+		},
+		{
+			name:       "ldflags overrides take precedence over build info",
+			ver:        "v0.6.0-rc1",
+			commit:     "cafebabe",
+			date:       "2026-01-01T00:00:00Z",
+			bi:         biTagged,
+			wantVer:    "v0.6.0-rc1",
+			wantCommit: "cafebabe",
+			wantDate:   "2026-01-01T00:00:00Z",
+		},
+		{
+			name:       "partial ldflags override fills unset fields from build info",
+			ver:        "v0.6.0-custom",
+			commit:     defaultCommit,
+			date:       defaultDate,
+			bi:         biTagged,
+			wantVer:    "v0.6.0-custom",
+			wantCommit: "1234567890abcdef",
+			wantDate:   "2026-12-29T00:00:00Z",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotVer, gotCommit, gotDate := resolveMetadata(tc.ver, tc.commit, tc.date, tc.bi)
+			if gotVer != tc.wantVer || gotCommit != tc.wantCommit || gotDate != tc.wantDate {
+				t.Fatalf("resolveMetadata = (%q, %q, %q), want (%q, %q, %q)",
+					gotVer, gotCommit, gotDate, tc.wantVer, tc.wantCommit, tc.wantDate)
+			}
+		})
 	}
 }
 

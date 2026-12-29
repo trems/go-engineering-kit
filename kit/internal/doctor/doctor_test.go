@@ -91,8 +91,9 @@ func TestDoctorCleanRepo(t *testing.T) {
 	if mr.GolangciConfig != "embedded:standard" || mr.GolangciSource != "embedded" {
 		t.Fatalf("config: %+v", mr)
 	}
-	if toolOf(t, rep, "archcheck").Required {
-		t.Fatal("archcheck must be optional without an archcheck config")
+	ac := toolOf(t, rep, "archcheck")
+	if ac.Required || !ac.Found || ac.Source != "built-in" {
+		t.Fatalf("archcheck must be optional and built-in without an archcheck config: %+v", ac)
 	}
 	if toolOf(t, rep, "go").Version == "" {
 		t.Fatal("go version not reported")
@@ -116,8 +117,8 @@ func TestDoctorDecoyCwdIgnored(t *testing.T) {
 	dir := t.TempDir()
 	writeCleanModule(t, dir)
 	writeT(t, filepath.Join(dir, "archcheck.yaml"), "rules: {}\n")
-	// PATH without the decoy: archcheck must be reported missing, not found
-	// via CWD or process PATH.
+	// PATH without go/golangci-lint: decoy CWD bin/archcheck must never be
+	// consulted; archcheck resolves to built-in instead of the decoy.
 	env := []string{"PATH=/nonexistent-doctor-test"}
 	out, code, rep := run(t, Options{Dir: dir, Format: "json", Env: env})
 	if code != 1 {
@@ -127,8 +128,8 @@ func TestDoctorDecoyCwdIgnored(t *testing.T) {
 		t.Fatalf("decoy CWD profiles/ leaked: %+v", rep.Modules[0])
 	}
 	ac := toolOf(t, rep, "archcheck")
-	if ac.Found || !ac.Required {
-		t.Fatalf("archcheck must be required and missing: %+v", ac)
+	if !ac.Found || !ac.Required || ac.Source != "built-in" {
+		t.Fatalf("archcheck must be required and built-in: %+v", ac)
 	}
 	if strings.Contains(out, filepath.Join(decoy, "bin", "archcheck")) {
 		t.Fatal("decoy archcheck leaked into the report")
@@ -187,22 +188,21 @@ func TestDoctorCoverageProblems(t *testing.T) {
 	}
 }
 
-// TestDoctorArchcheckRequiredMissing: an archcheck config makes the
-// archcheck binary required; missing it is a coverage problem (exit 1).
-func TestDoctorArchcheckRequiredMissing(t *testing.T) {
+// TestDoctorArchcheckBuiltInWithConfig: an archcheck config makes archcheck
+// required, and the built-in `gek archcheck` satisfies it with zero external
+// archcheck binary on PATH.
+func TestDoctorArchcheckBuiltInWithConfig(t *testing.T) {
+	requireLinters(t)
 	dir := t.TempDir()
 	writeCleanModule(t, dir)
-	writeT(t, filepath.Join(dir, "archcheck.yaml"), "rules: {}\n")
-	_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: []string{"PATH=/nonexistent-doctor-test"}})
-	if code != 1 {
+	writeT(t, filepath.Join(dir, "archcheck.yaml"), "version: 1\n")
+	_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+	if code != 0 {
 		t.Fatalf("code=%d problems=%v", code, rep.Problems)
 	}
 	ac := toolOf(t, rep, "archcheck")
-	if !ac.Required || ac.Found {
+	if !ac.Required || !ac.Found || ac.Source != "built-in" || ac.Version == "" {
 		t.Fatalf("archcheck: %+v", ac)
-	}
-	if len(rep.Problems) == 0 {
-		t.Fatal("missing required archcheck must be a problem")
 	}
 }
 
@@ -286,9 +286,9 @@ func TestDoctorInvalidInput(t *testing.T) {
 	}
 }
 
-// TestDoctorEnvIsolatesTools: with a PATH that contains nothing, no tool is
-// found, no version probe runs (empty versions), and archcheck is missing —
-// even though this host's real PATH has go/golangci-lint.
+// TestDoctorEnvIsolatesTools: with a PATH that contains nothing, no external
+// tool is found and no version probe runs (empty versions), even though this
+// host's real PATH has go/golangci-lint. Built-in archcheck remains found.
 func TestDoctorEnvIsolatesTools(t *testing.T) {
 	dir := t.TempDir()
 	writeCleanModule(t, dir)
@@ -296,15 +296,18 @@ func TestDoctorEnvIsolatesTools(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("code=%d problems=%v", code, rep.Problems)
 	}
-	for _, name := range []string{"go", "golangci-lint", "archcheck", "git"} {
+	for _, name := range []string{"go", "golangci-lint", "git"} {
 		tl := toolOf(t, rep, name)
 		if tl.Found || tl.Path != "" {
 			t.Fatalf("%s leaked from the process PATH: %+v", name, tl)
 		}
-		if name != "archcheck" && tl.Version != "" {
-			// archcheck's empty version is the "not required" note.
+		if tl.Version != "" {
 			t.Fatalf("%s version probed despite missing from env PATH: %+v", name, tl)
 		}
+	}
+	ac := toolOf(t, rep, "archcheck")
+	if !ac.Found || ac.Source != "built-in" {
+		t.Fatalf("built-in archcheck must not depend on PATH: %+v", ac)
 	}
 }
 

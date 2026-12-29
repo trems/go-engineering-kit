@@ -26,11 +26,6 @@ command -v ruby >/dev/null 2>&1 || { echo "ruby not found" >&2; exit 1; }
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-ARCHCHECK="$KIT_ROOT/bin/archcheck"
-if [ ! -x "$ARCHCHECK" ]; then
-	(cd "$KIT_ROOT/archcheck" && go build -o "$WORK/archcheck" ./cmd/archcheck) || exit 1
-	ARCHCHECK="$WORK/archcheck"
-fi
 GEK="$KIT_ROOT/bin/gek"
 if [ ! -x "$GEK" ]; then
 	(cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek) || exit 1
@@ -107,7 +102,7 @@ make_boundary_repo "$R1"
 t "ARCH004: soft-first and hard-first yield identical blocking=1 and both diagnostics"
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
 run_capture sf_out sf_rc env PATH="$CLEAN_PATH" "$GEK" diff \
-	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" --format text
+	--dir "$R1" --base HEAD --kit-root "$KIT_ROOT" --format text
 assert_rc "soft-first diff exits 1" 1 "$sf_rc"
 assert_contains "soft-first emits ARCH004:general" "ARCH004:general" "$sf_out"
 assert_contains "soft-first emits ARCH004:critical" "ARCH004:critical" "$sf_out"
@@ -116,7 +111,7 @@ assert_contains "soft-first reports advisory=1" "advisory=1" "$sf_out"
 
 printf 'version: 1\nboundaries:\n%s%s' "$HARD_B" "$SOFT_B" >"$R1/archcheck.yaml"
 run_capture hf_out hf_rc env PATH="$CLEAN_PATH" "$GEK" diff \
-	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" --format text
+	--dir "$R1" --base HEAD --kit-root "$KIT_ROOT" --format text
 assert_rc "hard-first diff exits 1" 1 "$hf_rc"
 assert_contains "hard-first emits ARCH004:general" "ARCH004:general" "$hf_out"
 assert_contains "hard-first emits ARCH004:critical" "ARCH004:critical" "$hf_out"
@@ -126,14 +121,14 @@ assert_contains "hard-first reports advisory=1" "advisory=1" "$hf_out"
 t "ARCH004: targeted --rule-severity touches only the named boundary"
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
-	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" \
+	--dir "$R1" --base HEAD --kit-root "$KIT_ROOT" \
 	--rule-severity ARCH004:general=off
 assert_rc "general=off keeps critical blocking (exit 1)" 1 "$rc"
 assert_not_contains "general=off drops ARCH004:general" "ARCH004:general" "$out"
 assert_contains "general=off preserves ARCH004:critical" "ARCH004:critical" "$out"
 
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" diff \
-	--dir "$R1" --base HEAD --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT" \
+	--dir "$R1" --base HEAD --kit-root "$KIT_ROOT" \
 	--rule-severity ARCH004:critical=advisory
 assert_rc "critical=advisory makes both advisory (exit 0)" 0 "$rc"
 assert_contains "critical=advisory keeps ARCH004:general" "ARCH004:general" "$out"
@@ -154,7 +149,7 @@ for _cmd in diff audit check-architecture verify; do
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
 		"$GEK" $_gc --dir "$R1" $_extra \
-		--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+		--kit-root "$KIT_ROOT"
 	assert_rc "$_cmd advisory exits 0 (even with ARCHCHECK_MIN_SEVERITY=blocking)" 0 "$rc"
 	assert_contains "$_cmd shows ADVISORY section" "ADVISORY" "$out"
 	assert_contains "$_cmd shows ARCH004:general" "ARCH004:general" "$out"
@@ -168,21 +163,21 @@ for _cmd in diff audit check-architecture verify; do
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
 		"$GEK" $_gc --dir "$R1" $_extra \
-		--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+		--fail-on-advisory --kit-root "$KIT_ROOT"
 	assert_rc "$_cmd --fail-on-advisory exits 1" 1 "$rc"
 done
 
 t "Policy: audit --report-only --fail-on-advisory exits 0"
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" audit --dir "$R1" \
-	--report-only --fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--report-only --fail-on-advisory --kit-root "$KIT_ROOT"
 assert_rc "audit --report-only --fail-on-advisory exits 0" 0 "$rc"
 assert_contains "audit report-only still prints ADVISORY" "ADVISORY" "$out"
 
 t "Policy: ARCHCHECK_MIN_SEVERITY=blocking does not prevent promotion to blocking"
 run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
 	"$GEK" diff --dir "$R1" --base HEAD \
-	--rule-severity ARCH004:general=blocking --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--rule-severity ARCH004:general=blocking --kit-root "$KIT_ROOT"
 assert_rc "promoted advisory exits 1" 1 "$rc"
 assert_contains "promoted advisory appears in BLOCKING" "BLOCKING" "$out"
 
@@ -190,7 +185,7 @@ t "Policy: audit-tier only exits 0 even with --fail-on-advisory"
 printf 'version: 1\nboundaries:\n%s' "$AUDIT_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" audit --dir "$R1" \
-	--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--fail-on-advisory --kit-root "$KIT_ROOT"
 assert_rc "audit-tier only exits 0 with --fail-on-advisory" 0 "$rc"
 assert_contains "audit-tier printed" "AUDIT" "$out"
 
@@ -202,8 +197,7 @@ for _cmd in diff audit check-architecture verify; do
 	if [ "$_cmd" = "diff" ]; then _extra="--base HEAD"; fi
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
-		"$GEK" $_gc --dir "$R1" $_extra \
-		--archcheck-bin "$ARCHCHECK"
+		"$GEK" $_gc --dir "$R1" $_extra
 	assert_rc "gek $_cmd advisory exits 0" 0 "$rc"
 	assert_contains "gek $_cmd shows ADVISORY section" "ADVISORY" "$out"
 	assert_contains "gek $_cmd shows ARCH004:general" "ARCH004:general" "$out"
@@ -213,33 +207,40 @@ for _cmd in diff audit check-architecture verify; do
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" ARCHCHECK_MIN_SEVERITY=blocking \
 		"$GEK" $_gc --dir "$R1" $_extra \
-		--fail-on-advisory --archcheck-bin "$ARCHCHECK"
+		--fail-on-advisory
 	assert_rc "gek $_cmd --fail-on-advisory exits 1" 1 "$rc"
 done
 
 t "Policy: audit --report-only advisory exits 0; mixed advisory+blocking exits 1"
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" audit --dir "$R1" \
-	--report-only --fail-on-advisory --archcheck-bin "$ARCHCHECK"
+	--report-only --fail-on-advisory
 assert_rc "gek audit --report-only --fail-on-advisory exits 0" 0 "$rc"
 assert_contains "gek audit report-only prints ADVISORY" "ADVISORY" "$out"
 
 printf 'version: 1\nboundaries:\n%s%s' "$SOFT_B" "$HARD_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
-	"$GEK" check-architecture --dir "$R1" \
-	--archcheck-bin "$ARCHCHECK"
+	"$GEK" check-architecture --dir "$R1"
 assert_rc "gek check-architecture mixed advisory+blocking exits 1" 1 "$rc"
 assert_contains "gek mixed preserves ADVISORY" "ADVISORY" "$out"
 assert_contains "gek mixed preserves blocking boundary" "critical" "$out"
 
-t "Policy (I4): missing archcheck binary exits 2 (not 1)"
+t "Policy (I4): built-in archcheck works with standalone gek; missing explicit --archcheck-bin exits 2"
 printf 'version: 1\nboundaries:\n%s' "$SOFT_B" >"$R1/archcheck.yaml"
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$ISOG/gek" audit --dir "$R1" --report-only
-assert_rc "gek audit missing archcheck exits 2" 2 "$rc"
+assert_rc "standalone gek audit runs built-in archcheck (exit 0)" 0 "$rc"
+assert_contains "standalone gek audit reports ARCH004" "ARCH004" "$out"
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$ISOG/gek" check-architecture --dir "$R1"
-assert_rc "gek check-architecture missing archcheck exits 2" 2 "$rc"
+assert_rc "standalone gek check-architecture runs built-in archcheck (advisory exit 0)" 0 "$rc"
+assert_contains "standalone gek check-architecture reports ARCH004" "ARCH004" "$out"
+run_capture out rc env PATH="$CLEAN_PATH" \
+	"$ISOG/gek" audit --dir "$R1" --report-only --archcheck-bin "$WORK/no-such-archcheck"
+assert_rc "gek audit missing explicit --archcheck-bin exits 2" 2 "$rc"
+run_capture out rc env PATH="$CLEAN_PATH" \
+	"$ISOG/gek" check-architecture --dir "$R1" --archcheck-bin "$WORK/no-such-archcheck"
+assert_rc "gek check-architecture missing explicit --archcheck-bin exits 2" 2 "$rc"
 
 t "Policy (I1): verify --multi-module off skips nested module"
 MMOFF="$WORK/mm-off"
@@ -258,7 +259,7 @@ func Code() int { return http.StatusOK }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" verify --dir "$MMOFF" --multi-module off \
-	--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--kit-root "$KIT_ROOT"
 assert_rc "verify --multi-module off skips nested sub module (exit 0)" 0 "$rc"
 assert_not_contains "verify --multi-module off does not report sub/domain/d.go" "sub/domain/d.go" "$out"
 
@@ -293,12 +294,12 @@ for _cmd in audit check-architecture verify diff; do
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" \
 		"$GEK" $_gc --dir "$R1" $_extra \
-		--archcheck-bin "$ARCHCHECK" --rule-severity ARCH004:general=bogus
+		--rule-severity ARCH004:general=bogus
 	assert_rc "gek $_cmd invalid --rule-severity exits 2" 2 "$rc"
 	# shellcheck disable=SC2086
 	run_capture out rc env PATH="$CLEAN_PATH" \
 		"$GEK" $_gc --dir "$R1" $_extra \
-		--archcheck-bin "$ARCHCHECK" --severity-config "$SEV_YAML"
+		--severity-config "$SEV_YAML"
 	assert_rc "gek $_cmd --severity-config enforces blocking (exit 1)" 1 "$rc"
 	assert_contains "gek $_cmd --severity-config prints BLOCKING" "BLOCKING" "$out"
 done
@@ -320,13 +321,13 @@ func Code() int { return http.StatusOK }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" verify --dir "$MM" --multi-module on \
-	--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--kit-root "$KIT_ROOT"
 assert_rc "multi-module verify advisory exits 0" 0 "$rc"
 assert_contains "multi-module verify prints ADVISORY" "ADVISORY" "$out"
 
 run_capture out rc env PATH="$CLEAN_PATH" \
 	"$GEK" verify --dir "$MM" --multi-module on \
-	--fail-on-advisory --archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+	--fail-on-advisory --kit-root "$KIT_ROOT"
 assert_rc "multi-module verify --fail-on-advisory exits 1" 1 "$rc"
 
 # =============================================================================
@@ -353,7 +354,7 @@ import "os"
 func Bad() { os.Remove("dummy") }
 EOF
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit --dir "$NS" \
-	--report-only --format json --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--report-only --format json --kit-root "$KIT_ROOT"
 assert_rc "native-sev audit exits 0" 0 "$rc"
 printf '%s\n' "$out" | ruby -rjson -e '
 d = JSON.parse(STDIN.read)
@@ -368,7 +369,7 @@ ok
 # and tool_severity must be omitted (not fabricated).
 printf '%s' "$MINCFG" >"$NS/.golangci.yml"
 run_capture out rc env PATH="$CLEAN_PATH" "$GEK" audit --dir "$NS" \
-	--report-only --format json --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--report-only --format json --kit-root "$KIT_ROOT"
 assert_rc "empty native-sev audit exits 0" 0 "$rc"
 printf '%s\n' "$out" | ruby -rjson -e '
 d = JSON.parse(STDIN.read)
@@ -394,7 +395,7 @@ git -C "$AD" add -A
 git -C "$AD" -c commit.gpgsign=false commit -qm base
 
 run_capture before_out before_rc env PATH="$CLEAN_PATH" "$GEK" audit \
-	--dir "$AD" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$AD" --kit-root "$KIT_ROOT"
 assert_rc "audit before adoption catches forbidigo (exit 1)" 1 "$before_rc"
 assert_contains "audit before adoption mentions forbidigo" "forbidigo" "$before_out"
 
@@ -428,7 +429,7 @@ fi
 [ "$(cksum "$AD/.golangci.yaml")" = "$ORIG_SHA" ] && ok || fail ".golangci.yaml was modified"
 
 run_capture after_out after_rc env PATH="$CLEAN_PATH" "$GEK" audit \
-	--dir "$AD" --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+	--dir "$AD" --kit-root "$KIT_ROOT"
 assert_rc "audit after adoption still catches forbidigo (exit 1)" 1 "$after_rc"
 assert_contains "audit after adoption still mentions forbidigo" "forbidigo" "$after_out"
 

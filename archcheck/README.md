@@ -1,7 +1,8 @@
 # archcheck
 
-`archcheck` is a standalone Go static-analysis tool (`go/analysis`) with five
-architecture rules for disciplined Go codebases:
+`archcheck` is the built-in Go static-analysis engine (`go/analysis`) inside
+`gek` (`gek archcheck`) with five architecture rules for disciplined Go
+codebases:
 
 | Rule | Analyzer | Checks |
 | --- | --- | --- |
@@ -11,23 +12,24 @@ architecture rules for disciplined Go codebases:
 | `[ARCH004]` | `domainboundary` | config-driven package import boundaries |
 | `[ARCH005]` | `passthrough` (experimental) | simple forwarding functions and methods, [details and exceptions](../docs/rule-catalog.md) |
 
-It is its own Go module (`github.com/trems/go-engineering-kit/archcheck`) and never enters an
-application's dependency graph.
+It lives under `archcheck/` inside the single root Go module
+(`github.com/trems/go-engineering-kit`) and is invoked as `gek archcheck` (never
+entering an adopting application's runtime dependency graph).
 
 ## Build and Run
 
 ```sh
-cd archcheck
-go build -o /tmp/archcheck ./cmd/archcheck
+# Build the single gek binary (from repo root)
+go build -o bin/gek ./kit/cmd/gek
 
-# Standalone, with an explicit config
-/tmp/archcheck -config /path/to/archcheck.yaml ./...
+# Direct subcommand, with an explicit config
+gek archcheck -config /path/to/archcheck.yaml ./...
 
-# Standalone, auto-discovering archcheck.yaml from each package directory
-/tmp/archcheck ./...
+# Direct subcommand, auto-discovering archcheck.yaml from each package directory
+gek archcheck ./...
 
-# Through go vet (verified; auto-discovery finds archcheck.yaml per module)
-ARCHCHECK_CONFIG="$PWD/archcheck.yaml" go vet -vettool="$(which archcheck)" ./...
+# Print version banner (standalone single argument only)
+gek archcheck -version
 ```
 
 Exit codes follow the `go/analysis` multichecker contract:
@@ -42,10 +44,10 @@ Exit codes follow the `go/analysis` multichecker contract:
 - `3` — findings were reported (text mode)
 
 When invoked through `gek` (`check-architecture`, `verify`, `diff`, `audit`),
-`gek` resolves the binary via explicit `--archcheck-bin`,
-`--kit-root/bin/archcheck`, a sibling next to the canonicalized `gek` binary,
-or `PATH` (never CWD), and always passes `-min-severity=audit` so severity
-policy applies consistently.
+`gek` executes its built-in `gek archcheck` subcommand by default (explicit
+`--archcheck-bin` remains supported as an override; never CWD or ambient PATH),
+and always passes `-min-severity=audit` so severity policy applies
+consistently.
 
 ## Configuration Resolution (Fail Closed)
 
@@ -69,10 +71,10 @@ required. Omitted sections keep safe defaults (`exclude_generated: true`,
 analyzers enabled, `constructor_prefixes: ["New", "Parse"]`,
 `dto_marker: "archcheck:dto"`, `require_dto_reason: true`).
 
-Under `go vet -vettool=<archcheck>`, the vettool runs with the working
-directory set to each analyzed package's directory, so a **relative**
-`ARCHCHECK_CONFIG` path resolves per package and usually fails for
-multi-package modules. Pass an absolute path
+If you wrap `gek archcheck` in a small shell shim for `go vet -vettool`, note
+that `go vet` runs with the working directory set to each analyzed package's
+directory, so a **relative** `ARCHCHECK_CONFIG` path resolves per package and
+usually fails for multi-package modules. Pass an absolute path
 (`ARCHCHECK_CONFIG="$PWD/archcheck.yaml"`) or rely on auto-discovery, which
 walks upward from each package and stops at `go.mod`.
 
@@ -159,7 +161,7 @@ Diagnostics keep `[ARCH00X]` and mark non-blocking tiers:
 [ARCH001] [audit] ctorbypass: ...         # audit
 ```
 
-`archcheck -min-severity <blocking|advisory|audit>` (or
+`gek archcheck -min-severity <blocking|advisory|audit>` (or
 `ARCHCHECK_MIN_SEVERITY`, default `audit` = report all non-`off` rules)
 filters output: `blocking` reports only blocking rules, `advisory` reports
 blocking and advisory, `audit` reports every non-`off` rule. Invalid values
@@ -272,36 +274,33 @@ matching `exclude_paths`.
 
 ## golangci-lint Compatibility
 
-- **Standalone binary** — verified (`archcheck [-config <path>] ./...`).
-- **`go vet -vettool`** — verified (`ARCHCHECK_CONFIG="$PWD/archcheck.yaml"
-  go vet -vettool="$(which archcheck)" ./...`, or auto-discovered
-  `archcheck.yaml`; see [Configuration Resolution](#configuration-resolution-fail-closed)). Findings cause
-  `go vet` to fail; config/load errors fail closed.
+- **Built-in `gek archcheck` subcommand** — verified (`gek archcheck [-config <path>] ./...`, and automatically invoked by `gek check-architecture`, `gek diff`, `gek verify`, and `gek audit`).
 - **golangci-lint linters** — these analyzers are **not built into**
   golangci-lint. Running `golangci-lint run` does not invoke `archcheck`. Use
-  the standalone binary or `go vet -vettool` alongside the golangci-lint
-  profiles in `../profiles/`.
+  `gek` (or `gek archcheck`) alongside the golangci-lint profiles in
+  `../profiles/`.
 - **golangci-lint `custom` module plugins** — golangci-lint v2 can build a
   custom binary (`golangci-lint custom`) from `.custom-gcl.yml` and a Go module
   plugin using `github.com/golangci/plugin-module-register/register` to wrap
   `go/analysis` analyzers. That path is **optional and unverified in this kit**:
-  it requires extra plugin-module dependencies outside `archcheck`'s minimal
+  it requires extra plugin-module dependencies outside the kit's minimal
   dependency set, is not covered by the kit's tests, and may need version
   alignment with golangci-lint. If you need it, verify it against your pinned
-  golangci-lint release before relying on it in CI; otherwise use standalone
-  `archcheck` or `go vet -vettool`.
+  golangci-lint release before relying on it in CI; otherwise use `gek` /
+  `gek archcheck`.
 
 ## Development
 
 ```sh
-cd archcheck
-go test -v -race ./...
-go vet ./...
-go build ./cmd/archcheck
+# From repository root (single Go module)
+go test -v -race ./archcheck/...
+go vet ./archcheck/...
+go build ./kit/cmd/gek
 ```
 
 Tests cover all five analyzers (positive/negative fixtures, generated files,
 aliases, generics, pointer constructors, external dependencies, white-box vs
 external tests, build tags, non-standard layouts, `allow_to_basic`, DTO
-markers, missing/invalid configs) plus config resolution and `go vet -vettool`
-integration. See `analyzers/testdata/` and `internal/config/config_test.go`.
+markers, missing/invalid configs) plus config resolution and `gek archcheck`
+CLI integration. See `analyzers/testdata/`, `internal/config/config_test.go`,
+and `run_test.go`.

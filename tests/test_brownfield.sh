@@ -11,17 +11,6 @@ KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found" >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "git not found" >&2; exit 1; }
 
-# archcheck + gek binaries (fail closed: cannot skip silently).
-ARCHCHECK="$KIT_ROOT/bin/archcheck"
-if [ ! -x "$ARCHCHECK" ]; then
-	if [ -f "$KIT_ROOT/archcheck/cmd/archcheck/main.go" ]; then
-		(cd "$KIT_ROOT/archcheck" && go build -o "$ARCHCHECK" ./cmd/archcheck) || { echo "archcheck build failed" >&2; exit 1; }
-	else
-		echo "archcheck module not found; run 'make build-archcheck' once archcheck/ exists" >&2
-		exit 1
-	fi
-fi
-
 WORK=$(tmpdir)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
@@ -188,13 +177,13 @@ func LegacyBypass() *domain.Order {
 EOF
 run_capture out rc git add -A
 run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "legacy arch violation"
-run_capture out rc "$ARCHCHECK" -config archcheck.yaml ./...
+run_capture out rc "$GEK" archcheck -config archcheck.yaml ./...
 assert_rc "sanity: committed ARCH violation present" 3 "$rc"
 
 t "gek diff: legacy ARCH findings do not block a benign change"
 printf '\n// benign comment\n' >>internal/service/orders.go
 run_capture out rc git commit -qam "benign change"
-run_capture out rc "$GEK" diff --dir "$ARCHGATE" --base HEAD~1 --archcheck-bin "$ARCHCHECK"
+run_capture out rc "$GEK" diff --dir "$ARCHGATE" --base HEAD~1
 assert_rc "legacy ARCH violation passes" 0 "$rc"
 [ "$rc" != "0" ] && printf '%s\n' "$out" >&2
 true
@@ -213,7 +202,7 @@ func NewBypass() *domain.Order {
 EOF
 run_capture out rc git add -A
 run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "new arch violation"
-run_capture out rc "$GEK" diff --dir "$ARCHGATE" --base HEAD~1 --archcheck-bin "$ARCHCHECK"
+run_capture out rc "$GEK" diff --dir "$ARCHGATE" --base HEAD~1
 assert_rc "new ARCH-only violation fails" 1 "$rc"
 assert_contains "failure names the ARCH001 rule" "[ARCH001]" "$out"
 
@@ -343,7 +332,7 @@ cd "$KIT_ROOT"
 # Quoted wrapper: paths with spaces survive, and every call site passes the
 # same kit-root/archcheck-bin pair.
 kit_check_changes() {
-	run_capture out rc "$GEK" diff --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" "$@"
+	run_capture out rc "$GEK" diff --kit-root "$KIT_ROOT" "$@"
 }
 
 if true; then
@@ -371,7 +360,7 @@ func LegacyBypass() *domain.Order {
 EOF
 	run_capture out rc git add -A
 	run_capture out rc git -c user.email=t@t -c user.name=t commit -qm "legacy arch violation"
-	run_capture out rc "$ARCHCHECK" -config archcheck.yaml ./...
+	run_capture out rc "$GEK" archcheck -config archcheck.yaml ./...
 	assert_rc "gek: sanity legacy ARCH violation present" 3 "$rc"
 
 	t "gek: benign edit to a legacy-ARCH file passes (hunk-level filter)"
@@ -489,7 +478,7 @@ EOF
 
 	sev_check_changes() {
 		run_capture out rc "$GEK" diff --dir "$SEV" --base HEAD~1 \
-			--profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" "$@"
+			--profile minimal --kit-root "$KIT_ROOT" "$@"
 	}
 
 	t "gek: default severity (blocking) fails"
@@ -514,7 +503,7 @@ EOF
 
 	engine_audit_json() {
 		run_capture out rc "$GEK" audit --dir "$SEV" --format json \
-			--report-only --profile minimal --kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK"
+			--report-only --profile minimal --kit-root "$KIT_ROOT"
 	}
 
 	t "gek: --format json audit output is valid JSON"
@@ -542,13 +531,13 @@ print("JSON_OK")
 
 	t "gek check-architecture accepts its own flags without parse error (C1)"
 	run_capture out rc "$GEK" check-architecture --dir "$SEV" \
-		--archcheck-bin "$ARCHCHECK" --kit-root "$KIT_ROOT"
+		--kit-root "$KIT_ROOT"
 	assert_not_contains "no flag-parse error on check-architecture" "flag provided but not defined" "$out"
 	if [ "$rc" = "2" ]; then fail "check-architecture exited 2 (flag mismatch)"; else ok; fi
 
 	t "gek audit honors --fail-on-advisory; --report-only keeps exit 0"
 	run_capture out rc "$GEK" audit --dir "$SEV" --profile minimal \
-		--kit-root "$KIT_ROOT" --archcheck-bin "$ARCHCHECK" --report-only --fail-on-advisory
+		--kit-root "$KIT_ROOT" --report-only --fail-on-advisory
 	assert_rc "gek audit exits 0 with --report-only" 0 "$rc"
 	assert_not_contains "no flag-parse error on audit" "flag provided but not defined" "$out"
 

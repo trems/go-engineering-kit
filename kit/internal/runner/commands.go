@@ -109,9 +109,10 @@ func (p *prepared) probeReportVersions() error {
 	if !shouldProbeVersions(p.format) {
 		return nil
 	}
+	cur := version.Current()
 	vers := map[string]string{
-		"gek":        version.Version,
-		"gek_commit": version.Commit,
+		"gek":        cur.Version,
+		"gek_commit": cur.Commit,
 		"go":         runtime.Version(),
 	}
 	goos, goarch, cgo, err := probeGoEnv(p.ctx, p.root, p.baseEnv())
@@ -617,7 +618,7 @@ func Audit(opts Options) (string, int, error) {
 	rep.ModulePlan = p.buildModulePlan(p.moduleLabels(), p.moduleLabels(), "no changes in module")
 	rep.Context = p.reportContext()
 	rep.Versions = p.versions
-	probeAuditVersions(p.ctx, p, rep.Versions, stats, ev.archBin)
+	probeAuditVersions(p.ctx, p, rep.Versions, stats, ev.archInv)
 	rep.Complete = true
 	rep.ConfigDigests = ev.configDigests
 	rep.PolicyDigest = pDigest
@@ -676,9 +677,9 @@ func (p *prepared) auditModule(m modules.Module, stats *toolStats, ev *auditEvid
 	if err != nil {
 		return nil, err
 	}
-	if ev.archBin == "" {
-		if bin, binErr := p.resolveArchcheckBin(); binErr == nil {
-			ev.archBin = bin
+	if ev.archInv.Source == "" {
+		if inv, invErr := p.resolveArchcheckInvocation(); invErr == nil {
+			ev.archInv = inv
 		}
 	}
 	stats.arch.Ran = true

@@ -1,19 +1,16 @@
 #!/bin/sh
 # test_e2e_consumer.sh - standalone consumer CLI E2E suite.
 #
-# Exercises GEK the way a real adopter would: builds the reproducible local
-# release artifacts, installs them into a versioned directory with a `current`
-# symlink, and then drives greenfield adoption, brownfield incremental gates,
-# upgrade conflicts, rollback, and fail-closed paths — all from an unrelated
-# empty temp directory with zero kit-checkout environment. Anything the kit
-# would only find by living inside its own repo must fail here.
+# Exercises GEK the way a real adopter would: builds the single `gek` binary
+# (which embeds `gek archcheck`, profiles, and templates), installs it into a
+# versioned directory with a `current` symlink (zero separate `archcheck`
+# binary on PATH), and then drives greenfield adoption, brownfield incremental
+# gates, upgrade conflicts, rollback, and fail-closed paths — all from an
+# unrelated empty temp directory with zero kit-checkout environment. Anything
+# the kit would only find by living inside its own repo must fail here.
 #
-# Env overrides: GEK_BIN and ARCHCHECK_BIN must be set TOGETHER (both or
-# neither; a single one fails closed with exit 2) and point at prebuilt
-# binaries, skipping the release build. The suite symlinks both into a
-# dedicated override bin dir prepended to PATH, so bare-name resolution tests
-# exactly those binaries even if another gek/archcheck is installed. Requires:
-# go, golangci-lint, git, make, python3, tar, and shasum or sha256sum.
+# Env override: GEK_BIN points at a prebuilt single `gek` binary, skipping the
+# local build. Requires: go, golangci-lint, git, make, python3.
 set -eu
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -21,42 +18,28 @@ KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd -P)
 # shellcheck source=tests/lib.sh
 . "$TESTS_DIR/lib.sh"
 
-for tool in go golangci-lint git make python3 tar; do
+for tool in go golangci-lint git make python3; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
 		echo "e2e consumer suite: required tool '$tool' not found in PATH" >&2
 		exit 2
 	fi
 done
-if ! command -v shasum >/dev/null 2>&1 && ! command -v sha256sum >/dev/null 2>&1; then
-	echo "e2e consumer suite: neither shasum nor sha256sum found in PATH" >&2
-	exit 2
-fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gek-e2e-consumer.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT INT TERM
-# Physical path: doctor/archcheck print symlink-resolved locations and TMPDIR
-# may contain symlinks (e.g. /var/folders -> /private/var/folders).
+# Physical path: doctor prints symlink-resolved locations and TMPDIR may
+# contain symlinks (e.g. /var/folders -> /private/var/folders).
 WORK=$(cd "$WORK" && pwd -P)
 START_TS=$(date +%s)
 
-# Override mode only when BOTH binaries are given; one without the other is a
-# caller mistake and must fail closed before any setup.
 OVERRIDE=0
-if [ -n "${GEK_BIN:-}" ] || [ -n "${ARCHCHECK_BIN:-}" ]; then
-	if [ -z "${GEK_BIN:-}" ] || [ -z "${ARCHCHECK_BIN:-}" ]; then
-		echo "e2e consumer suite: GEK_BIN and ARCHCHECK_BIN must be set together (or both unset); got GEK_BIN='${GEK_BIN:-}' ARCHCHECK_BIN='${ARCHCHECK_BIN:-}'" >&2
-		exit 2
-	fi
+if [ -n "${GEK_BIN:-}" ]; then
 	OVERRIDE=1
 fi
 
 VERSION="0.5.0-e2e"
 COMMIT="testsha"
 DATE="1970-01-01T00:00:00Z"
-HOST_OS=$(go env GOOS)
-HOST_ARCH=$(go env GOARCH)
-HOST_TAG="${HOST_OS}_${HOST_ARCH}"
-ARCHIVE="go-engineering-kit_${VERSION}_${HOST_TAG}.tar.gz"
 
 UNRELATED="$WORK/unrelated"
 mkdir -p "$UNRELATED"
@@ -249,72 +232,49 @@ pycheck() {
 }
 
 # =============================================================================
-# 1. Release artifacts, checksum install, version parity, offline smoke
+# 1. Single-binary gek install, version parity, built-in archcheck, offline smoke
 # =============================================================================
 
 GEK=""
-ARCHCHECK_BIN_PATH=""
 if [ "$OVERRIDE" = "1" ]; then
-	t "prebuilt override: GEK_BIN/ARCHCHECK_BIN resolved to absolute paths and symlinked into override bin dir"
-	# Resolve through the physical dir so doctor's canonicalized sibling
-	# detection and PATH-based consumers see real, executable files.
+	t "prebuilt override: GEK_BIN resolved to absolute path and copied into override bin dir"
 	GEK=$(cd "$(dirname -- "$GEK_BIN")" && pwd -P)/$(basename -- "$GEK_BIN")
-	ARCHCHECK_BIN_PATH=$(cd "$(dirname -- "$ARCHCHECK_BIN")" && pwd -P)/$(basename -- "$ARCHCHECK_BIN")
-	for prebuilt in "$GEK" "$ARCHCHECK_BIN_PATH"; do
-		if [ ! -x "$prebuilt" ]; then
-			fail "override binary not executable: $prebuilt"
-			echo "e2e consumer suite: override binary not executable: $prebuilt" >&2
-			exit 2
-		fi
-	done
+	if [ ! -x "$GEK" ]; then
+		fail "override binary not executable: $GEK"
+		echo "e2e consumer suite: override binary not executable: $GEK" >&2
+		exit 2
+	fi
 	ok
 	OVBIN="$WORK/override-bin"
 	mkdir -p "$OVBIN"
-	# Copy (not symlink) so doctor's realpath check never leaks an in-checkout bin/ dir.
 	cp -p "$GEK" "$OVBIN/gek"
-	cp -p "$ARCHCHECK_BIN_PATH" "$OVBIN/archcheck"
-	chmod 755 "$OVBIN/gek" "$OVBIN/archcheck"
+	chmod 755 "$OVBIN/gek"
 	PATH="$OVBIN:$PATH"
 	export PATH
 	INSTALL=""
 else
-	DIST="$WORK/dist"
-	t "release: reproducible build for host target with --verify"
-	cap_in "$KIT_ROOT" go run ./kit/cmd/release \
-		--out "$DIST" --targets "$HOST_OS/$HOST_ARCH" \
-		--version "$VERSION" --commit "$COMMIT" --date "$DATE" --verify
-	assert_rc "release build exits 0" 0 "$CAP_RC"
-	assert_has "release reports verification" "verified" "$CAP_OUT"
-	assert_file "host archive built" "$DIST/$ARCHIVE"
-	assert_file "SHA256SUMS built" "$DIST/SHA256SUMS"
-
-	t "release: independent checksum verification of SHA256SUMS"
-	cap_in "$DIST" verify_checksums "$DIST"
-	assert_rc "checksum verification passes" 0 "$CAP_RC"
-
 	INSTALL="$WORK/opt"
 	VDIR="$INSTALL/$VERSION"
 	mkdir -p "$VDIR"
-	t "install: extract archive into versioned install dir"
-	cap_in "$UNRELATED" tar -xzf "$DIST/$ARCHIVE" -C "$VDIR" --strip-components=1
-	assert_rc "tar extract exits 0" 0 "$CAP_RC"
+	t "install: build single-binary gek into versioned install dir (no separate archcheck)"
+	cap_in "$KIT_ROOT" go build -o "$VDIR/gek" \
+		-ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=$VERSION -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=$COMMIT -X github.com/trems/go-engineering-kit/kit/internal/version.Date=$DATE" \
+		./kit/cmd/gek
+	assert_rc "gek build exits 0" 0 "$CAP_RC"
 	assert_file "installed gek" "$VDIR/gek"
-	assert_file "installed archcheck" "$VDIR/archcheck"
-	assert_file "installed VERSION" "$VDIR/VERSION"
-	assert_has "VERSION file stamps version" "version=$VERSION" "$(cat "$VDIR/VERSION")"
+	assert_no_file "no separate archcheck binary installed" "$VDIR/archcheck"
 
 	ln -sfn "$VDIR" "$INSTALL/current"
 	PATH="$INSTALL/current:$PATH"
 	export PATH
 	GEK="$VDIR/gek"
-	ARCHCHECK_BIN_PATH="$VDIR/archcheck"
 fi
 
-gek_run() { # consumer invocation from the unrelated dir (PATH resolves gek/archcheck)
+gek_run() { # consumer invocation from the unrelated dir (PATH resolves single-binary gek)
 	cap_in "$UNRELATED" "$@"
 }
 
-t "consumer: gek version --format json (release stamp parity; override: fields populated)"
+t "consumer: gek version --format json (stamp parity; override: fields populated)"
 gek_run gek version --format json
 assert_rc "gek version exits 0" 0 "$CAP_RC"
 printf '%s' "$CAP_OUT" >"$WORK/version.json"
@@ -324,7 +284,7 @@ else
 	pycheck "version JSON matches 0.5.0-e2e/testsha" version "$WORK/version.json" "$VERSION"
 fi
 
-t "consumer: bare 'gek' on PATH resolves to the binaries under test (not an unrelated install)"
+t "consumer: bare 'gek' on PATH resolves to the binary under test (not an unrelated install)"
 gek_run sh -c 'command -v gek'
 assert_rc "command -v gek exits 0" 0 "$CAP_RC"
 if [ "$OVERRIDE" = "1" ]; then
@@ -333,20 +293,18 @@ else
 	assert_eq "gek resolves to versioned install current dir" "$INSTALL/current/gek" "$CAP_OUT"
 fi
 
-t "consumer: archcheck -version (release stamp parity; override: parseable)"
-gek_run archcheck -version
-assert_rc "archcheck -version exits 0" 0 "$CAP_RC"
-assert_grep "archcheck -version prints version line" "^archcheck " "$CAP_OUT"
+t "consumer: gek archcheck -version (stamp parity; override: parseable)"
+gek_run gek archcheck -version
+assert_rc "gek archcheck -version exits 0" 0 "$CAP_RC"
+assert_grep "gek archcheck -version prints version line" "^archcheck " "$CAP_OUT"
 if [ "$OVERRIDE" != "1" ]; then
 	assert_has "archcheck version stamped" "$VERSION" "$CAP_OUT"
 	assert_has "archcheck commit stamped" "$COMMIT" "$CAP_OUT"
 fi
 
-t "offline smoke: CGO_ENABLED=0 GOPROXY=off go build of gek and archcheck"
+t "offline smoke: CGO_ENABLED=0 GOPROXY=off go build of single-binary gek"
 cap_in "$KIT_ROOT" env CGO_ENABLED=0 GOPROXY=off go build -o "$WORK/gek-offline" ./kit/cmd/gek
 assert_rc "offline gek build exits 0" 0 "$CAP_RC"
-cap_in "$KIT_ROOT/archcheck" env CGO_ENABLED=0 GOPROXY=off go build -o "$WORK/archcheck-offline" ./cmd/archcheck
-assert_rc "offline archcheck build exits 0" 0 "$CAP_RC"
 
 # =============================================================================
 # 2. Greenfield adoption (standard profile): preview, apply, doctor, make
@@ -828,7 +786,7 @@ gek_run gek diff --dir "$SHALLOW" --base origin/main
 assert_rc "shallow clone diff exits 2" 2 "$CAP_RC"
 assert_grep "error mentions shallow" "shallow|GIT_DEPTH" "$CAP_OUT"
 
-t "fail-closed: archcheck with no config exits 1"
+t "fail-closed: gek archcheck with no config exits 1"
 NOCONF="$WORK/noconfig"
 mkdir -p "$NOCONF"
 printf 'module example.com/noconfig\n\ngo 1.26.0\n' >"$NOCONF/go.mod"
@@ -837,8 +795,8 @@ package main
 
 func main() {}
 EOF
-cap_in "$NOCONF" archcheck ./...
-assert_rc "archcheck without config exits 1" 1 "$CAP_RC"
+cap_in "$NOCONF" gek archcheck ./...
+assert_rc "gek archcheck without config exits 1" 1 "$CAP_RC"
 assert_has "error says no configuration found" "no configuration found" "$CAP_OUT"
 t "explain ARCH001: exit 0 with rule content"
 gek_run gek explain ARCH001

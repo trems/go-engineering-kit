@@ -1,7 +1,7 @@
 #!/bin/sh
-# test_v04_release.sh - v0.4.0 acceptance checks: reproducible local release
-# archives and SHA256SUMS, clean unpack/version/doctor/rollback, upgrade
-# dry-run/apply/rollback, and `gek explain`.
+# test_v04_release.sh - v0.4+ CLI acceptance checks: single-binary gek version
+# and built-in `gek archcheck` metadata/fail-closed behavior, clean doctor,
+# upgrade dry-run/apply/rollback, `gek explain`, and verify_all wiring.
 set -u
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -9,34 +9,23 @@ KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$TESTS_DIR/lib.sh"
 
-# Fail closed: the v0.4 checks drive the real toolchain and local archive tools.
-for tool in go golangci-lint python3 tar cmp diff find; do
+# Fail closed: these checks drive the real Go toolchain and standard utilities.
+for tool in go golangci-lint python3 cmp diff find; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
-		echo "v0.4 release suite: required tool '$tool' not found in PATH" >&2
+		echo "v0.4 CLI suite: required tool '$tool' not found in PATH" >&2
 		exit 2
 	fi
 done
-if ! command -v shasum >/dev/null 2>&1 && ! command -v sha256sum >/dev/null 2>&1; then
-	echo "v0.4 release suite: neither shasum nor sha256sum found in PATH" >&2
-	exit 2
-fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/kit-v04-release.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT INT TERM
-# Physical path: doctor/archcheck print symlink-resolved locations and
-# TMPDIR may contain symlinks (e.g. /var/folders -> /private/var/folders).
+# Physical path: doctor prints symlink-resolved locations and TMPDIR may
+# contain symlinks (e.g. /var/folders -> /private/var/folders).
 WORK=$(cd "$WORK" && pwd -P)
 
 VERSION="v0.4.0-test"
 COMMIT="deadbeef"
 DATE="2026-01-01T00:00:00Z"
-HOST_OS=$(go env GOOS)
-HOST_ARCH=$(go env GOARCH)
-HOST_TARGET="$HOST_OS/$HOST_ARCH"
-HOST_TAG="${HOST_OS}_${HOST_ARCH}"
-TARGETS="$HOST_TARGET,linux/amd64"
-HOST_ARCHIVE="go-engineering-kit_${VERSION}_${HOST_TAG}.tar.gz"
-LINUX_ARCHIVE="go-engineering-kit_${VERSION}_linux_amd64.tar.gz"
 
 assert_file() {
 	if [ -e "$2" ]; then ok; else fail "$1: missing $2"; fi
@@ -76,139 +65,54 @@ run_in() {
 	(cd "$_ri_dir" && "$@")
 }
 
-verify_checksums() {
-	_vc_dir=$1
-	if command -v shasum >/dev/null 2>&1; then
-		(cd "$_vc_dir" && shasum -a 256 -c SHA256SUMS)
-	else
-		(cd "$_vc_dir" && sha256sum -c SHA256SUMS)
-	fi
-}
-
 rollback_tokens() {
 	printf '%s\n' "$1" | sed 's/^rollback: remove newly written file(s): //; s/ (existing.*$//' |
 		tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
 }
 
-release_build() {
+build_gek_stamped() {
 	_out=$1
-	(cd "$KIT_ROOT" && go run ./kit/cmd/release \
-		--out "$_out" --targets "$TARGETS" \
-		--version "$VERSION" --commit "$COMMIT" --date "$DATE" --verify)
-}
-
-build_prev_gek() {
-	_out=$1
+	_ver=$2
+	_commit=$3
+	_date=$4
 	(cd "$KIT_ROOT" && go build -o "$_out" \
-		-ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=v0.4.0-prev -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=cafebabe -X github.com/trems/go-engineering-kit/kit/internal/version.Date=2025-01-01T00:00:00Z" \
+		-ldflags "-X github.com/trems/go-engineering-kit/kit/internal/version.Version=$_ver -X github.com/trems/go-engineering-kit/kit/internal/version.Commit=$_commit -X github.com/trems/go-engineering-kit/kit/internal/version.Date=$_date" \
 		./kit/cmd/gek)
 }
 
 UNRELATED="$WORK/unrelated"
 mkdir -p "$UNRELATED"
 
-# --- 1. Reproducible release artifacts & SHA256SUMS ---------------------------
-
-D1="$WORK/d1"
-D2="$WORK/d2"
-mkdir -p "$D1" "$D2"
-printf 'keep-me-v04\n' >"$D1/unrelated-sentinel.txt"
-printf 'keep-me-v04\n' >"$D2/unrelated-sentinel.txt"
-
-t "release: first reproducible build (host + linux/amd64, --verify)"
-run_capture out rc release_build "$D1"
-assert_rc "release build 1 exits 0" 0 "$rc"
-assert_has "release 1 reports verification" "verified" "$out"
-
-t "release: second reproducible build (host + linux/amd64, --verify)"
-run_capture out rc release_build "$D2"
-assert_rc "release build 2 exits 0" 0 "$rc"
-assert_has "release 2 reports verification" "verified" "$out"
-
-t "release: host and linux/amd64 archives plus SHA256SUMS exist"
-assert_file "host archive built" "$D1/$HOST_ARCHIVE"
-assert_file "linux/amd64 archive built" "$D1/$LINUX_ARCHIVE"
-assert_file "SHA256SUMS built" "$D1/SHA256SUMS"
-
-t "release: SHA256SUMS and archives are byte-identical across runs"
-if cmp -s "$D1/SHA256SUMS" "$D2/SHA256SUMS"; then
-	ok
-else
-	fail "SHA256SUMS differs between the two release runs"
-fi
-if cmp -s "$D1/$HOST_ARCHIVE" "$D2/$HOST_ARCHIVE"; then
-	ok
-else
-	fail "host archive differs between the two release runs"
-fi
-if cmp -s "$D1/$LINUX_ARCHIVE" "$D2/$LINUX_ARCHIVE"; then
-	ok
-else
-	fail "linux/amd64 archive differs between the two release runs"
-fi
-
-t "release: unrelated pre-existing files in --out are preserved and not listed"
-assert_eq "d1 sentinel content untouched" "keep-me-v04" "$(cat "$D1/unrelated-sentinel.txt")"
-assert_eq "d2 sentinel content untouched" "keep-me-v04" "$(cat "$D2/unrelated-sentinel.txt")"
-assert_lacks "d1 sentinel not listed in SHA256SUMS" "unrelated-sentinel.txt" "$(cat "$D1/SHA256SUMS")"
-assert_lacks "d1 SHA256SUMS covers only release archives" "sentinel" "$(cat "$D1/SHA256SUMS")"
-
-t "release: independent checksum verification passes for both output dirs"
-run_capture out rc verify_checksums "$D1"
-assert_rc "d1 shasum -c passes" 0 "$rc"
-run_capture out rc verify_checksums "$D2"
-assert_rc "d2 shasum -c passes" 0 "$rc"
-
-t "release: tampered archive fails independent checksum verification"
-TAMPER="$WORK/tamper"
-mkdir -p "$TAMPER"
-cp "$D1"/*.tar.gz "$TAMPER/"
-cp "$D1/SHA256SUMS" "$TAMPER/"
-run_capture out rc verify_checksums "$TAMPER"
-assert_rc "tamper scratch verifies before corruption" 0 "$rc"
-python3 - "$TAMPER/$HOST_ARCHIVE" <<'PY'
-import sys
-
-path = sys.argv[1]
-with open(path, "rb") as f:
-    data = bytearray(f.read())
-if not data:
-    raise SystemExit("empty archive")
-data[len(data) // 2] ^= 0xFF
-with open(path, "wb") as f:
-    f.write(data)
-PY
-run_capture out rc verify_checksums "$TAMPER"
-assert_nonzero "corrupted archive fails checksum verification" "$rc"
-assert_has "checksum tool reports FAILED" "FAILED" "$out"
-assert_rc "corrupted archive check exits non-zero" 1 "$rc"
-
-# --- 2. Clean local unpack, version stamp parity, and rollback ----------------
+# --- 1. Single-binary gek version, built-in archcheck, doctor, and rollback ---
 
 INST="$WORK/inst"
-mkdir -p "$INST/v2"
-t "unpack: host archive into fresh install dir (no kit checkout)"
-run_capture out rc tar -xzf "$D1/$HOST_ARCHIVE" -C "$INST/v2"
-assert_rc "tar extract exits 0" 0 "$rc"
-top=$(find "$INST/v2" -mindepth 1 -maxdepth 1 -type d -name 'go-engineering-kit_*' | head -n 1)
-if [ -n "$top" ]; then
-	mv "$top/gek" "$top/archcheck" "$top/VERSION" "$INST/v2/"
-	rmdir "$top"
-fi
+mkdir -p "$INST/v2" "$INST/v1" "$INST/active"
 GEK="$INST/v2/gek"
-ARCHCHECK="$INST/v2/archcheck"
-assert_file "unpacked gek present" "$GEK"
-assert_file "unpacked archcheck present" "$ARCHCHECK"
-assert_file "unpacked VERSION present" "$INST/v2/VERSION"
 
-t "unpack: VERSION metadata matches non-default stamp"
-VERSION_TEXT=$(cat "$INST/v2/VERSION")
-assert_has "VERSION version" "version=$VERSION" "$VERSION_TEXT"
-assert_has "VERSION commit" "commit=$COMMIT" "$VERSION_TEXT"
-assert_has "VERSION target" "target=$HOST_TARGET" "$VERSION_TEXT"
-assert_has "VERSION supported_archcheck" "supported_archcheck=$VERSION" "$VERSION_TEXT"
+t "build single-binary gek with -ldflags stamp (no separate archcheck binary)"
+run_capture out rc build_gek_stamped "$GEK" "$VERSION" "$COMMIT" "$DATE"
+assert_rc "stamped gek build exits 0" 0 "$rc"
+assert_file "built gek present" "$GEK"
 
-t "unpacked gek version --format json: stamped version, commit, supported.archcheck"
+t "build default gek without -ldflags: runtime/debug.ReadBuildInfo populates vcs metadata"
+GEK_DEFAULT="$WORK/gek-default"
+run_capture out rc run_in "$KIT_ROOT" go build -o "$GEK_DEFAULT" ./kit/cmd/gek
+assert_rc "default gek build exits 0" 0 "$rc"
+run_capture json rc run_in "$UNRELATED" "$GEK_DEFAULT" version --format json
+assert_rc "default gek version json exits 0" 0 "$rc"
+if printf '%s' "$json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["version"], d
+assert d["commit"] and d["commit"] != "unknown", d
+assert d["supported"]["archcheck"] == d["version"], d
+' >/dev/null 2>&1; then
+	ok
+else
+	fail "default build did not populate commit from ReadBuildInfo: $json"
+fi
+
+t "stamped gek version --format json: stamped version, commit, supported.archcheck"
 run_capture json rc run_in "$UNRELATED" "$GEK" version --format json
 assert_rc "gek version json exits 0" 0 "$rc"
 if printf '%s' "$json" | python3 -c '
@@ -223,20 +127,20 @@ else
 	fail "unexpected version JSON: $json"
 fi
 
-t "unpacked archcheck -version: stamped parity, no doubled 'go go'"
-run_capture out rc run_in "$UNRELATED" "$ARCHCHECK" -version
-assert_rc "archcheck -version exits 0" 0 "$rc"
+t "built-in gek archcheck -version: stamped parity, no doubled 'go go'"
+run_capture out rc run_in "$UNRELATED" "$GEK" archcheck -version
+assert_rc "gek archcheck -version exits 0" 0 "$rc"
 assert_has "archcheck version stamped" "$VERSION" "$out"
 assert_has "archcheck commit stamped" "$COMMIT" "$out"
 assert_lacks "archcheck output has no doubled go" "go go" "$out"
 
-t "unpacked archcheck: -config missing.yaml --version ./... still fails closed (exit 1)"
-run_capture out rc run_in "$UNRELATED" "$ARCHCHECK" -config missing.yaml --version ./...
+t "built-in gek archcheck: -config missing.yaml --version ./... still fails closed (exit 1)"
+run_capture out rc run_in "$UNRELATED" "$GEK" archcheck -config missing.yaml --version ./...
 assert_rc "mixed -config/--version fails closed with exit 1" 1 "$rc"
 assert_has "missing config error names file" "missing.yaml" "$out"
 assert_lacks "archcheck did not short-circuit to version output" "archcheck $VERSION" "$out"
 
-t "unpacked gek doctor on temp module: clean exit 0, sibling archcheck detected"
+t "single-binary gek doctor on temp module: clean exit 0, built-in archcheck detected"
 MOD="$WORK/doctor-mod"
 mkdir -p "$MOD"
 printf 'module example.com/v04doctor\n\ngo 1.26.0\n' >"$MOD/go.mod"
@@ -247,16 +151,15 @@ func Add(a, b int) int { return a + b }
 
 func main() { _ = Add(1, 2) }
 EOF
-run_capture out rc run_in "$UNRELATED" "$GEK" init --target "$MOD" --profile standard --apply
-assert_rc "unpacked gek init exits 0" 0 "$rc"
+run_capture out rc run_in "$UNRELATED" "$GEK" init --target "$MOD" --profile strict --apply
+assert_rc "gek init strict exits 0" 0 "$rc"
 run_capture out rc run_in "$UNRELATED" "$GEK" doctor --dir "$MOD"
-assert_rc "unpacked gek doctor exits 0" 0 "$rc"
-assert_has "doctor resolves sibling archcheck" "$ARCHCHECK" "$out"
+assert_rc "gek doctor exits 0 with archcheck.yaml and no separate archcheck binary" 0 "$rc"
+assert_has "doctor reports built-in archcheck" "built-in" "$out"
 assert_lacks "doctor does not reference kit checkout" "$KIT_ROOT" "$out"
 
 t "rollback: active/gek at v1 prints v0.4.0-prev"
-mkdir -p "$INST/v1" "$INST/active"
-run_capture out rc build_prev_gek "$INST/v1/gek"
+run_capture out rc build_gek_stamped "$INST/v1/gek" "v0.4.0-prev" "cafebabe" "2025-01-01T00:00:00Z"
 assert_rc "build previous v1 binary exits 0" 0 "$rc"
 cp "$INST/v1/gek" "$INST/active/gek"
 chmod +x "$INST/active/gek"
@@ -278,7 +181,7 @@ run_capture out rc run_in "$UNRELATED" "$INST/active/gek" version
 assert_rc "rolled-back version exits 0" 0 "$rc"
 assert_has "rolled-back binary reports v0.4.0-prev" "v0.4.0-prev" "$out"
 
-# --- 3. gek upgrade: dry-run, apply, exact rollback ----------------------------
+# --- 2. gek upgrade: dry-run, apply, exact rollback ---------------------------
 
 UP="$WORK/upgrade"
 REPO="$UP/repo"
@@ -457,7 +360,7 @@ else
 	fail "upgrade json apply is not one valid JSON doc: $(cat "$UP/upgrade-apply.json")"
 fi
 
-# --- 4. gek explain -----------------------------------------------------------
+# --- 3. gek explain -----------------------------------------------------------
 
 t "explain ARCH002 text: crossconv, allow_to_basic, bad/good examples, reason, fix"
 run_capture out rc run_in "$UNRELATED" "$GEK" explain ARCH002
@@ -471,8 +374,6 @@ assert_has "text has Good example" "Good example:" "$out"
 assert_has "bad example snippet" "domain.TaskID(rawID)" "$out"
 assert_has "good example snippet" "domain.ParseTaskID(rawID)" "$out"
 
-# NOTE: Go's flag package stops at the first positional arg, so --format must
-# precede the rule ID on the installed CLI.
 t "explain arch002 --format json returns valid JSON with id ARCH002"
 run_capture json rc run_in "$UNRELATED" "$GEK" explain --format json arch002
 assert_rc "explain arch002 json exits 0" 0 "$rc"

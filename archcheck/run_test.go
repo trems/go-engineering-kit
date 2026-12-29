@@ -1,7 +1,8 @@
-package main
+package archcheck
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -80,21 +81,115 @@ func TestExtractMinSeverityFlag(t *testing.T) {
 	}
 }
 
-func TestBinaryAndGoVetIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test builds archcheck and runs go vet")
+func TestIsVersionAndHelpRequest(t *testing.T) {
+	versionCases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"bare flag", []string{"-version"}, true},
+		{"double dash", []string{"--version"}, true},
+		{"with packages", []string{"-version", "./..."}, false},
+		{"config plus version must fail closed", []string{"-config", "missing.yaml", "--version", "./..."}, false},
+		{"version plus config", []string{"--version", "-config", "a.yaml"}, false},
+		{"no flag", []string{"./..."}, false},
+		{"analyzer flag untouched", []string{"-ctorbypass.config", "a.yaml", "./..."}, false},
+		{"prefix not matched", []string{"-versioned"}, false},
+		{"no dash not matched", []string{"version"}, false},
 	}
-	moduleRoot, err := filepath.Abs("../..")
+	for _, tc := range versionCases {
+		t.Run("version/"+tc.name, func(t *testing.T) {
+			if got := isVersionRequest(tc.args); got != tc.want {
+				t.Errorf("isVersionRequest(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	helpCases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"-h", []string{"-h"}, true},
+		{"--help", []string{"--help"}, true},
+		{"-help", []string{"-help"}, true},
+		{"mixed with config", []string{"-config", "missing.yaml", "--help"}, false},
+		{"packages", []string{"./..."}, false},
+	}
+	for _, tc := range helpCases {
+		t.Run("help/"+tc.name, func(t *testing.T) {
+			if got := isHelpRequest(tc.args); got != tc.want {
+				t.Errorf("isHelpRequest(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunInProcessShortcutsAndValidation(t *testing.T) {
+	t.Run("standalone -version", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		banner := "archcheck v1.2.3 (commit abc123, built 2026-01-01T00:00:00Z, go1.27.4)"
+		if code := Run([]string{"-version"}, banner, &stdout, &stderr); code != 0 {
+			t.Fatalf("code=%d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if got := strings.TrimSpace(stdout.String()); got != banner {
+			t.Fatalf("stdout=%q, want %q", got, banner)
+		}
+	})
+
+	t.Run("standalone --help", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{"--help"}, "banner", &stdout, &stderr); code != 0 {
+			t.Fatalf("code=%d, want 0", code)
+		}
+		if !strings.Contains(stderr.String(), "Usage: gek archcheck") {
+			t.Fatalf("stderr missing usage:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("missing -config value exits 1", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{"-config"}, "banner", &stdout, &stderr); code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+	})
+
+	t.Run("nonexistent -config path exits 1", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{"-config", filepath.Join(t.TempDir(), "nope.yaml"), "./..."}, "banner", &stdout, &stderr); code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "cannot read config") {
+			t.Fatalf("stderr not actionable: %s", stderr.String())
+		}
+	})
+
+	t.Run("invalid -min-severity exits 1", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{"-min-severity", "bogus", "./..."}, "banner", &stdout, &stderr); code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "invalid min severity") {
+			t.Fatalf("stderr not actionable: %s", stderr.String())
+		}
+	})
+}
+
+func TestGekArchcheckIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test builds gek and runs gek archcheck")
+	}
+	repoRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	bin := filepath.Join(binDir, "archcheck")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/archcheck")
-	build.Dir = moduleRoot
+	bin := filepath.Join(binDir, "gek")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./kit/cmd/gek")
+	build.Dir = repoRoot
 	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build archcheck: %v\n%s", err, out)
+		t.Fatalf("build gek: %v\n%s", err, out)
 	}
 
 	cfg := `version: 1
@@ -124,7 +219,7 @@ boundaries:
     reason: "domain must not import transport"
 `
 
-	t.Run("go vet -vettool clean module", func(t *testing.T) {
+	t.Run("clean module exits 0", func(t *testing.T) {
 		dir := writeModule(t, cfg, map[string]string{
 			"domain/domain.go": `package domain
 
@@ -150,15 +245,15 @@ func Use(s string) (*domain.Task, error) {
 }
 `,
 		})
-		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go vet clean module failed: %v\n%s", err, out)
+			t.Fatalf("gek archcheck clean module failed: %v\n%s", err, out)
 		}
 	})
 
-	t.Run("go vet -vettool reports findings", func(t *testing.T) {
+	t.Run("findings exit 3 in text mode and exit 0 in -json mode", func(t *testing.T) {
 		dir := writeModule(t, cfg, map[string]string{
 			"domain/domain.go": `package domain
 
@@ -180,18 +275,45 @@ func Bad(raw string) domain.TaskID {
 }
 `,
 		})
-		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected go vet to report findings, output:\n%s", out)
+		if !isExitCode(err, 3) {
+			t.Fatalf("exit = %v, want 3\n%s", err, out)
 		}
 		text := string(out)
 		for _, want := range []string{"[ARCH001] ctorbypass", "[ARCH002] crossconv"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("output missing %q:\n%s", want, text)
 			}
+		}
+
+		// -json exits 0 and emits valid multichecker JSON.
+		jsonCmd := exec.CommandContext(t.Context(), bin, "archcheck", "-json", "./...")
+		jsonCmd.Dir = dir
+		jsonCmd.Env = cleanEnv()
+		jsonOut, jsonErr := jsonCmd.Output()
+		if jsonErr != nil {
+			t.Fatalf("gek archcheck -json failed: %v\n%s", jsonErr, jsonOut)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(jsonOut, &parsed); err != nil {
+			t.Fatalf("gek archcheck -json invalid JSON: %v\n%s", err, jsonOut)
+		}
+		if len(parsed) == 0 {
+			t.Fatalf("gek archcheck -json returned empty object")
+		}
+	})
+
+	t.Run("unknown multichecker flag exits 2", func(t *testing.T) {
+		dir := writeModule(t, cfg, map[string]string{"domain/domain.go": "package domain\n"})
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-no-such-flag", "./...")
+		cmd.Dir = dir
+		cmd.Env = cleanEnv()
+		out, err := cmd.CombinedOutput()
+		if !isExitCode(err, 2) {
+			t.Fatalf("exit = %v, want 2\n%s", err, out)
 		}
 	})
 
@@ -214,18 +336,15 @@ var _ = domain.Task{}
 		})
 		cfgPath := filepath.Join(t.TempDir(), "custom.yaml")
 		mustWriteFile(t, cfgPath, cfg)
-		cmd := exec.CommandContext(t.Context(), bin, "-config", cfgPath, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-config", cfgPath, "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected finding exit code, output:\n%s", out)
+		if !isExitCode(err, 3) {
+			t.Fatalf("exit = %v, want 3\n%s", err, out)
 		}
 		if !strings.Contains(string(out), "[ARCH001] ctorbypass") {
 			t.Errorf("output missing ARCH001:\n%s", out)
-		}
-		if !isExitCode(err, 3) {
-			t.Errorf("exit = %v, want checker findings exit code 3\n%s", err, out)
 		}
 	})
 
@@ -246,15 +365,12 @@ import "example.com/e2e/domain"
 var _ = domain.Task{}
 `,
 		})
-		cmd := exec.CommandContext(t.Context(), bin, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected failure when no config exists, output:\n%s", out)
-		}
 		if !isExitCode(err, 1) {
-			t.Errorf("exit = %v, want exit code 1\n%s", err, out)
+			t.Fatalf("exit = %v, want 1\n%s", err, out)
 		}
 		text := string(out)
 		if !strings.Contains(text, "no configuration found") || !strings.Contains(text, "archcheck.yaml") {
@@ -265,14 +381,14 @@ var _ = domain.Task{}
 	t.Run("invalid config fails closed with exit 1", func(t *testing.T) {
 		dir := writeModule(t, "version: 1\ntypo_field: true\n", map[string]string{
 			"domain/domain.go":   "package domain\n",
-			"service/service.go": `package service`,
+			"service/service.go": "package service\n",
 		})
-		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected failure for invalid config, output:\n%s", out)
+		if !isExitCode(err, 1) {
+			t.Fatalf("exit = %v, want 1\n%s", err, out)
 		}
 		if !strings.Contains(string(out), "field typo_field not found") {
 			t.Errorf("output missing strict decode error:\n%s", out)
@@ -281,15 +397,12 @@ var _ = domain.Task{}
 
 	t.Run("missing explicit -config path exits 1", func(t *testing.T) {
 		dir := writeModule(t, "", map[string]string{"domain/domain.go": "package domain\n"})
-		cmd := exec.CommandContext(t.Context(), bin, "-config", filepath.Join(t.TempDir(), "nope.yaml"), "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-config", filepath.Join(t.TempDir(), "nope.yaml"), "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected failure for missing explicit config, output:\n%s", out)
-		}
 		if !isExitCode(err, 1) {
-			t.Errorf("exit = %v, want exit code 1\n%s", err, out)
+			t.Fatalf("exit = %v, want 1\n%s", err, out)
 		}
 		if !strings.Contains(string(out), "cannot read config") {
 			t.Errorf("output not actionable:\n%s", out)
@@ -360,28 +473,28 @@ func Bad(raw string) []any {
 		}{
 			{
 				name:   "blocking only",
-				args:   []string{"-min-severity", "blocking", "./..."},
+				args:   []string{"archcheck", "-min-severity", "blocking", "./..."},
 				want:   []string{"[ARCH003] domainfields"},
 				reject: []string{"[ARCH001]", "[ARCH002]"},
 				code:   3,
 			},
 			{
 				name:   "advisory includes blocking",
-				args:   []string{"-min-severity=advisory", "./..."},
+				args:   []string{"archcheck", "-min-severity=advisory", "./..."},
 				want:   []string{"[ARCH001] [advisory] ctorbypass", "[ARCH003] domainfields"},
 				reject: []string{"[ARCH002]"},
 				code:   3,
 			},
 			{
 				name:   "default audit reports all non-off",
-				args:   []string{"./..."},
+				args:   []string{"archcheck", "./..."},
 				want:   []string{"[ARCH001] [advisory] ctorbypass", "[ARCH002] [audit] crossconv", "[ARCH003] domainfields"},
 				reject: []string{},
 				code:   3,
 			},
 			{
 				name:   "env var min severity",
-				args:   []string{"./..."},
+				args:   []string{"archcheck", "./..."},
 				env:    []string{"ARCHCHECK_MIN_SEVERITY=blocking"},
 				want:   []string{"[ARCH003] domainfields"},
 				reject: []string{"[ARCH001]", "[ARCH002]"},
@@ -442,7 +555,7 @@ import "example.com/e2e/domain"
 var _ = domain.Task{}
 `,
 		})
-		cmd := exec.CommandContext(t.Context(), bin, "-min-severity", "blocking", "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-min-severity", "blocking", "./...")
 		cmd.Dir = dir
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -461,8 +574,8 @@ var _ = domain.Task{}
 			args []string
 			env  []string
 		}{
-			{"flag", []string{"-min-severity", "bogus", "./..."}, nil},
-			{"env", []string{"./..."}, []string{"ARCHCHECK_MIN_SEVERITY=bogus"}},
+			{"flag", []string{"archcheck", "-min-severity", "bogus", "./..."}, nil},
+			{"env", []string{"archcheck", "./..."}, []string{"ARCHCHECK_MIN_SEVERITY=bogus"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -498,7 +611,7 @@ var _ = domain.Task{}
 				})
 				cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
 				mustWriteFile(t, cfgPath, tc.cfg)
-				cmd := exec.CommandContext(t.Context(), bin, "-config", cfgPath, "./...")
+				cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-config", cfgPath, "./...")
 				cmd.Dir = dir
 				cmd.Env = cleanEnv()
 				out, err := cmd.CombinedOutput()
@@ -511,92 +624,25 @@ var _ = domain.Task{}
 			})
 		}
 	})
-}
 
-func TestIsVersionRequest(t *testing.T) {
-	cases := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"bare flag", []string{"-version"}, true},
-		{"double dash", []string{"--version"}, true},
-		{"with packages", []string{"-version", "./..."}, false},
-		{"config plus version must fail closed", []string{"-config", "missing.yaml", "--version", "./..."}, false},
-		{"version plus config", []string{"--version", "-config", "a.yaml"}, false},
-		{"no flag", []string{"./..."}, false},
-		{"analyzer flag untouched", []string{"-ctorbypass.config", "a.yaml", "./..."}, false},
-		{"prefix not matched", []string{"-versioned"}, false},
-		{"no dash not matched", []string{"version"}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isVersionRequest(tc.args); got != tc.want {
-				t.Errorf("isVersionRequest(%v) = %v, want %v", tc.args, got, tc.want)
+	t.Run("-version and --version exit 0 with no config or packages", func(t *testing.T) {
+		for _, flag := range []string{"-version", "--version"} {
+			cmd := exec.CommandContext(t.Context(), bin, "archcheck", flag)
+			cmd.Dir = t.TempDir()
+			cmd.Env = cleanEnv()
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s failed: %v\n%s", flag, err, out)
 			}
-		})
-	}
-}
-
-func TestPrintVersion(t *testing.T) {
-	var buf bytes.Buffer
-	printVersion(&buf)
-	out := buf.String()
-	want := "archcheck " + version + " (commit " + commit + ", built " + date + ", "
-	if !strings.HasPrefix(out, want) || !strings.HasSuffix(out, ")\n") {
-		t.Errorf("printVersion output = %q, want prefix %q and trailing )\\n", out, want)
-	}
-	// No redundant "go " literal before runtime.Version() (which is "goX.Y.Z").
-	if strings.Contains(out, " go go") {
-		t.Errorf("printVersion output contains redundant 'go go': %q", out)
-	}
-}
-
-func TestBinaryVersionFlag(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration test builds archcheck")
-	}
-	moduleRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(t.TempDir(), "archcheck")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/archcheck")
-	build.Dir = moduleRoot
-	build.Env = append(os.Environ(), "GOWORK=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build archcheck: %v\n%s", err, out)
-	}
-
-	t.Run("-version exits 0 with no config or packages", func(t *testing.T) {
-		// Run from an empty directory with no archcheck.yaml anywhere: the
-		// version path must short-circuit before config discovery.
-		cmd := exec.CommandContext(t.Context(), bin, "-version")
-		cmd.Dir = t.TempDir()
-		cmd.Env = cleanEnv()
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("-version failed: %v\n%s", err, out)
-		}
-		text := string(out)
-		if !strings.HasPrefix(text, "archcheck ") || !strings.Contains(text, "(commit unknown") {
-			t.Errorf("unexpected version output:\n%s", text)
-		}
-	})
-
-	t.Run("--version also exits 0", func(t *testing.T) {
-		cmd := exec.CommandContext(t.Context(), bin, "--version")
-		cmd.Dir = t.TempDir()
-		cmd.Env = cleanEnv()
-		if out, err := cmd.Output(); err != nil {
-			t.Fatalf("--version failed: %v\n%s", err, out)
+			text := string(out)
+			if !strings.HasPrefix(text, "archcheck ") || strings.Contains(text, " go go") {
+				t.Errorf("unexpected %s output:\n%s", flag, text)
+			}
 		}
 	})
 
 	t.Run("-config missing --version mixed args fail closed with exit 1", func(t *testing.T) {
-		// Regression: --version among other args must NOT bypass config
-		// validation; only a standalone -version exits 0 early.
-		cmd := exec.CommandContext(t.Context(), bin, "-config", filepath.Join(t.TempDir(), "nope.yaml"), "--version", "./...")
+		cmd := exec.CommandContext(t.Context(), bin, "archcheck", "-config", filepath.Join(t.TempDir(), "nope.yaml"), "--version", "./...")
 		cmd.Dir = t.TempDir()
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
@@ -608,21 +654,32 @@ func TestBinaryVersionFlag(t *testing.T) {
 		}
 	})
 
-	t.Run("go vet -vettool does not trigger version output", func(t *testing.T) {
-		cfg := "version: 1\nprotected_packages:\n  - \"**/domain\"\n  - \"**/domain/**\"\nctorbypass:\n  enabled: true\n  constructor_prefixes: [\"New\"]\ncrossconv:\n  enabled: false\ndomainfields:\n  enabled: false\nboundaries: []\n"
+	t.Run("gek check-architecture works with no standalone archcheck binary on PATH", func(t *testing.T) {
 		dir := writeModule(t, cfg, map[string]string{
-			"domain/domain.go":   "package domain\n\ntype Task struct{ id string }\n",
-			"service/service.go": "package service\n",
+			"domain/domain.go": `package domain
+
+type Task struct {
+	id string
+}
+
+func NewTask(id string) (*Task, error) { return &Task{id: id}, nil }
+`,
+			"service/service.go": `package service
+
+import "example.com/e2e/domain"
+
+var _ = domain.Task{}
+`,
 		})
-		cmd := exec.CommandContext(t.Context(), "go", "vet", "-vettool="+bin, "./...")
-		cmd.Dir = dir
+		cmd := exec.CommandContext(t.Context(), bin, "check-architecture", "--dir", dir)
+		cmd.Dir = t.TempDir()
 		cmd.Env = cleanEnv()
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("go vet -vettool broke after -version support: %v\n%s", err, out)
+		if !isExitCode(err, 1) {
+			t.Fatalf("check-architecture exit = %v, want 1\n%s", err, out)
 		}
-		if strings.Contains(string(out), "archcheck ") && strings.Contains(string(out), "(commit") {
-			t.Errorf("version banner leaked into vet output:\n%s", out)
+		if !strings.Contains(string(out), "[ARCH001]") {
+			t.Errorf("check-architecture output missing [ARCH001]:\n%s", out)
 		}
 	})
 }

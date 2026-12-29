@@ -236,11 +236,13 @@ if ! command -v ruby >/dev/null 2>&1; then
 	summary "makefile-and-ci"
 fi
 
-t "GitLab CI: valid YAML, plain-string scripts, gek-only MR jobs, no kit checkout"
+t "GitLab CI: valid YAML, plain-string scripts, gek-only MR jobs, Go-native install"
 run_capture out rc ruby -ryaml -e '
 	gl = YAML.load_file(ARGV[0])
 	raise "gitlab ci not a mapping" unless gl.is_a?(Hash)
-	raise "GEK_SRC_DIR must default to empty (no kit checkout inside the consumer repo)" unless gl.dig("variables", "GEK_SRC_DIR") == ""
+	raise "GEK_VERSION must be pinned" if gl.dig("variables", "GEK_VERSION").to_s.strip.empty?
+	raise "stale GEK_SRC_DIR" if gl.dig("variables")&.key?("GEK_SRC_DIR")
+	raise "stale ARCHCHECK_SRC_DIR" if gl.dig("variables")&.key?("ARCHCHECK_SRC_DIR")
 	raise "cache.key.files must be exactly [go.sum]" unless gl.dig(".go-cache", "cache", "key", "files") == ["go.sum"]
 	raise "stale kit/go.sum cache key" if gl.to_s.include?("kit/go.sum")
 	raise "stale tools/archcheck/go.sum cache key" if gl.to_s.include?("tools/archcheck/go.sum")
@@ -262,6 +264,8 @@ run_capture out rc ruby -ryaml -e '
 		raise "visible job #{name} missing script" unless job.key?("script")
 	end
 
+	prep = gl.fetch("prepare-tools").fetch("script").join("\n")
+	raise "prepare-tools must install gek via go install" unless prep.include?("github.com/trems/go-engineering-kit/kit/cmd/gek@")
 	inc = gl.fetch("mr-incremental").fetch("script").join("\n")
 	raise "mr-incremental must NOT run full-repo check --fast" if inc.include?("check --fast")
 	raise "mr-incremental must run bin/gek diff" unless inc.include?("bin/gek diff --base")
@@ -273,17 +277,15 @@ run_capture out rc ruby -ryaml -e '
 assert_rc "GitLab CI schema check passes" 0 "$rc"
 assert_contains "GitLab schema check confirmed ok" "GITLAB_OK" "$out"
 
-t "GitLab CI: fatal configured-archcheck warning present"
-run_capture out rc grep -q "configured archcheck.yaml fails closed" "$KIT_ROOT/ci/gitlab/.gitlab-ci.yml"
-assert_rc "fatal archcheck warning found" 0 "$rc"
-
 t "GitHub Actions: valid YAML, fetch-depth 0, gek-only jobs, brownfield/greenfield split"
 run_capture out rc ruby -ryaml -e '
 	gh = YAML.load_file(ARGV[0])
 	raise "github ci not a mapping" unless gh.is_a?(Hash)
 	jobs = gh.fetch("jobs")
 	%w[incremental validate audit].each { |j| raise "missing job #{j}" unless jobs.key?(j) }
-	raise "GEK_SRC_DIR must default to empty" unless gh.dig("env", "GEK_SRC_DIR") == ""
+	raise "GEK_VERSION must be pinned" if gh.dig("env", "GEK_VERSION").to_s.strip.empty?
+	raise "stale GEK_SRC_DIR" if gh.dig("env")&.key?("GEK_SRC_DIR")
+	raise "stale ARCHCHECK_SRC_DIR" if gh.dig("env")&.key?("ARCHCHECK_SRC_DIR")
 	raise "scripts/ reference" if gh.to_s.include?("scripts/")
 	raise "kit-engine reference" if gh.to_s.include?("kit-engine")
 	jobs.each do |name, job|
@@ -294,6 +296,7 @@ run_capture out rc ruby -ryaml -e '
 	end
 	runs_of = ->(job) { job["steps"].map { |s| s.is_a?(Hash) ? s.fetch("run", "") : s.to_s }.join("\n") }
 	inc = runs_of.call(jobs.fetch("incremental"))
+	raise "incremental must install gek via go install" unless inc.include?("github.com/trems/go-engineering-kit/kit/cmd/gek@")
 	raise "incremental must NOT run gek check --fast" if inc.include?("check --fast")
 	raise "incremental must run gek diff" unless inc.include?("gek diff --base")
 	raise "incremental must run the gate-integrity review" unless inc.include?("gek gate-integrity")
@@ -305,10 +308,6 @@ run_capture out rc ruby -ryaml -e '
 ' "$KIT_ROOT/ci/github/go-quality.yml"
 assert_rc "GitHub Actions schema check passes" 0 "$rc"
 assert_contains "GitHub schema check confirmed ok" "GITHUB_OK" "$out"
-
-t "GitHub Actions: fatal configured-archcheck warning present"
-run_capture out rc grep -q "configured archcheck.yaml fails closed" "$KIT_ROOT/ci/github/go-quality.yml"
-assert_rc "fatal archcheck warning found" 0 "$rc"
 
 # --- 4. verify_all.sh refuses ALL PASSED when required suites are skipped -------
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/adopt"
 	"github.com/trems/go-engineering-kit/kit/internal/doctor"
 	"github.com/trems/go-engineering-kit/kit/internal/explain"
@@ -43,6 +44,7 @@ Subcommands:
   audit               full golangci-lint + archcheck report across modules
   compare             compare two complete audit JSON reports (new/fixed/existing)
   check-architecture  archcheck + architecture tests
+  archcheck           run built-in architecture analyzers directly (multichecker)
   gate-integrity      detect gate-file edits and newly added weakening
   modules             list discovered Go module directories
   test                go test across modules
@@ -93,6 +95,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runCompare(args[1:], stdout, stderr)
 	case "check-architecture":
 		code = runCheckArchitecture(ctx, args[1:], stdout, stderr)
+	case "archcheck":
+		code = archcheck.Run(args[1:], version.ArchcheckBanner(), stdout, stderr)
 	case "gate-integrity":
 		code = runGateIntegrity(ctx, args[1:], stdout, stderr)
 	case "modules":
@@ -171,8 +175,8 @@ func runDiff(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
-	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
-	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles and bin/archcheck)")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.BoolVar(&opts.WholeFiles, "whole-files", false, "disable hunk filtering")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
@@ -226,8 +230,8 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
-	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
-	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles and bin/archcheck)")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
 	fs.BoolVar(&opts.RunTaggedTests, "run-tagged-tests", false, "also run architecture tests declared under build tags")
@@ -275,8 +279,8 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&opts.Profile, "profile", "standard", "minimal | standard | strict")
 	fs.StringVar(&opts.Config, "config", "", "explicit golangci-lint config")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
-	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
-	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles and bin/archcheck)")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
@@ -306,8 +310,8 @@ func runCheckArchitecture(ctx context.Context, args []string, stdout, stderr io.
 	var rules stringList
 	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
 	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml")
-	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary")
-	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for bin/archcheck)")
+	fs.StringVar(&opts.ArchcheckBin, "archcheck-bin", "", "explicit archcheck binary override (default: built-in gek archcheck)")
+	fs.StringVar(&opts.KitRoot, "kit-root", "", "go-engineering-kit root (for profiles)")
 	fs.StringVar(&opts.Tags, "tags", "", "build tags (comma or space separated; fallback KIT_GO_TAGS, GOFLAGS -tags)")
 	fs.StringVar(&opts.MultiModule, "multi-module", "auto", "auto | on | off")
 	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")

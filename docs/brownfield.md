@@ -265,8 +265,8 @@ case.
   `go.mod`).
 - In a `go.work` workspace, `go test ./...` from root may include all modules;
   linters and `archcheck` still need per-module invocation (`gek` handles this).
-- Keep one `archcheck` binary on `PATH` (or beside `gek`) rather than copying
-  its source into every service module.
+- `archcheck` is built into `gek` (`gek archcheck`), so there is no separate
+  analyzer binary to install or copy into service modules.
 
 ## 6. Walkthrough: brownfield legacy
 
@@ -356,11 +356,12 @@ Known limitations — keep them in mind when presenting replay numbers:
   old=new` to keep them `existing` when you know the mapping.
 - `gek_commit`, effective `go_platform` (`GOOS/GOARCH`), and `cgo_enabled`
   must be non-empty and identical for reports to compare. Pre-`cgo_enabled`
-  reports fail closed as not comparable. Source builds without `-ldflags -X`
-  stamping report `gek_commit: "unknown"`, so two unstamped builds from
-  different commits still compare as comparable; stamp release and pilot
-  builds with `RELEASE_COMMIT=<sha>` (or `-ldflags -X` of the commit SHA)
-  and never compare a stamped report against an unstamped one.
+  reports fail closed as not comparable. Builds produced via `go install` /
+  `go tool` / `go build` inside a git checkout populate `gek_commit`
+  automatically from `runtime/debug.ReadBuildInfo()` (and `-ldflags -X`
+  overrides take precedence); builds stripped of VCS info report
+  `gek_commit: "unknown"`, so compare reports produced by the same `gek`
+  binary/version.
 - Real pilot evidence now exists for v0.5.0: an internal adopter
   pilot and repeat-pilot (0 false blocks, upgrade/rollback exercised, see
   the [changelog](../CHANGELOG.md); details private). Do not present replay counts as pilot

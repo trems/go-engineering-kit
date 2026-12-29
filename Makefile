@@ -1,21 +1,17 @@
 # go-engineering-kit — development entry points.
 #
-# The root go.mod builds the `gek` CLI (kit/cmd/gek). archcheck/, examples/,
-# and fixtures/* are separate modules with their own go.mod.
+# The root go.mod builds the `gek` CLI (kit/cmd/gek), which embeds the
+# archcheck analyzers (`gek archcheck`), linter profiles, and templates.
+# examples/ and fixtures/* are separate modules with their own go.mod.
 
 GO ?= go
 GEK_BIN ?= bin/gek
-ARCHCHECK_BIN ?= bin/archcheck
 PROFILES := minimal standard strict
 FIXTURES := small-cli layered-service brownfield-legacy nonstandard-layout
-RELEASE_VERSION ?= 0.4.0-dev
-RELEASE_OUT ?= dist
-RELEASE_COMMIT ?= unknown
-RELEASE_DATE ?= 1970-01-01T00:00:00Z
 
-.PHONY: help build-gek test-gek build-archcheck test-archcheck \
-	verify-profiles dogfood test-examples test-fixtures test-brownfield test-negative \
-	test-gate-integrity test-s38 test-makefile-ci release-artifacts verify-all clean
+.PHONY: help build-gek test-gek verify-profiles dogfood test-examples \
+	test-fixtures test-brownfield test-negative test-gate-integrity \
+	test-s38 test-makefile-ci verify-all clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -23,14 +19,8 @@ help: ## Show this help
 build-gek: ## Build the gek CLI into bin/
 	$(GO) build -o $(GEK_BIN) ./kit/cmd/gek
 
-test-gek: ## Run gek/root module tests (vet + race)
+test-gek: ## Run root module tests including archcheck/ (vet + race)
 	$(GO) vet ./... && $(GO) test -race -count=1 ./...
-
-build-archcheck: ## Build the archcheck binary into bin/
-	cd archcheck && $(GO) build -o ../$(ARCHCHECK_BIN) ./cmd/archcheck
-
-test-archcheck: ## Run archcheck module tests
-	cd archcheck && $(GO) vet ./... && $(GO) test ./...
 
 verify-profiles: ## Verify all golangci-lint profile configs
 	@for p in $(PROFILES); do \
@@ -38,9 +28,8 @@ verify-profiles: ## Verify all golangci-lint profile configs
 		golangci-lint config verify -c profiles/$$p/.golangci.yml || exit 1; \
 	done
 
-dogfood: ## Run the kit's strict profile against the root module and archcheck/
-	golangci-lint run -c profiles/strict/.golangci.yml . ./kit/...
-	cd archcheck && golangci-lint run -c ../profiles/strict/.golangci.yml ./...
+dogfood: ## Run the kit's strict profile against the unified root module (kit + archcheck)
+	golangci-lint run -c profiles/strict/.golangci.yml ./...
 
 test-examples: ## Test examples module (race) + compile antipatterns
 	cd examples && $(GO) vet ./...
@@ -67,9 +56,6 @@ test-s38: ## Run S38 semantic contract suite
 
 test-makefile-ci: ## Run Makefile.kit, CI YAML, and verify_all skip tests
 	sh tests/test_makefile_and_ci.sh
-
-release-artifacts: ## Build reproducible release archives + SHA256SUMS into $(RELEASE_OUT)
-	$(GO) run ./kit/cmd/release --version "$(RELEASE_VERSION)" --commit "$(RELEASE_COMMIT)" --date "$(RELEASE_DATE)" --out "$(RELEASE_OUT)" --verify
 
 verify-all: ## Run every suite with timing summary
 	sh tests/verify_all.sh

@@ -13,6 +13,7 @@ import (
 
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
 	"github.com/trems/go-engineering-kit/kit/internal/runner"
+	"github.com/trems/go-engineering-kit/kit/internal/version"
 )
 
 // Options configures a diagnostic run.
@@ -286,7 +287,7 @@ func diagnoseConfigs(opts Options, dir string, active []modules.Module, rep *Rep
 // bound to env: nothing resolves or executes via the process PATH.
 func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, archcheckRequired bool, rep *Report, problems *[]string) {
 	execer := runner.OSExecutor{}
-	version := func(path string, args ...string) string {
+	probeVersion := func(path string, args ...string) string {
 		if path == "" {
 			return "" // not in env's PATH: never probe a different binary
 		}
@@ -297,24 +298,22 @@ func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, 
 		return strings.TrimSpace(strings.SplitN(string(res.Stdout), "\n", 2)[0])
 	}
 	goPath := lookPath(env, "go")
-	rep.Tools = append(rep.Tools, toolInfo("go", goPath, true, "", version(goPath, "version")))
+	rep.Tools = append(rep.Tools, toolInfo("go", goPath, true, "", probeVersion(goPath, "version")))
 	glPath := lookPath(env, "golangci-lint")
-	rep.Tools = append(rep.Tools, toolInfo("golangci-lint", glPath, true, "", version(glPath, "version")))
+	rep.Tools = append(rep.Tools, toolInfo("golangci-lint", glPath, true, "", probeVersion(glPath, "version")))
 
-	acPath, acSource, acErr := runner.FindArchcheckBinEnv(opts.ArchcheckBin, opts.KitRoot, env)
-	acDetail := ""
-	if acErr != nil {
-		if archcheckRequired {
-			// The detailed resolver error replaces the generic entry below.
-			*problems = append(*problems, acErr.Error())
-			acDetail = acErr.Error()
+	var ac Tool
+	if opts.ArchcheckBin != "" {
+		ac = toolInfo("archcheck", opts.ArchcheckBin, archcheckRequired, "flag", probeVersion(opts.ArchcheckBin, "-version"))
+	} else {
+		ac = Tool{
+			Name:     "archcheck",
+			Path:     "gek archcheck",
+			Source:   "built-in",
+			Required: archcheckRequired,
+			Found:    true,
+			Version:  version.Current().Version,
 		}
-		acPath, acSource = "", ""
-	}
-	ac := toolInfo("archcheck", acPath, archcheckRequired, acSource, "")
-	if !ac.Found && !archcheckRequired {
-		// Missing optional archcheck is a note, not a problem.
-		ac.Version = "not required (no archcheck config)"
 	}
 	rep.Tools = append(rep.Tools, ac)
 
@@ -326,8 +325,7 @@ func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, 
 	}
 	rep.Tools = append(rep.Tools, git)
 	for _, tl := range rep.Tools {
-		isDetailedArchcheck := tl.Name == "archcheck" && acDetail != ""
-		if tl.Required && !tl.Found && !isDetailedArchcheck {
+		if tl.Required && !tl.Found {
 			*problems = append(*problems, fmt.Sprintf("required tool %s not found", tl.Name))
 		}
 	}

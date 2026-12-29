@@ -37,9 +37,8 @@ before public disclosure.
 In scope:
 
 - the `gek` CLI (`kit/cmd/gek` and `kit/` packages);
-- the `archcheck` analyzer (`archcheck/`);
-- embedded linter profiles and templates (`profiles/`, `templates/`);
-- the release packager and produced release artifacts (`kit/cmd/release`).
+- the built-in `archcheck` analyzers (`archcheck/`);
+- embedded linter profiles and templates (`profiles/`, `templates/`).
 
 Out of scope: vulnerabilities in third-party tools or dependencies (report
 those upstream), and issues that require running against untrusted code with

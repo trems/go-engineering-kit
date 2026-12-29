@@ -7,13 +7,14 @@
 A standalone toolkit for keeping Go services structurally sound while humans
 and coding agents edit them together. It gives a repository three things:
 
-1. **A machine-enforced floor** — golangci-lint v2 profiles plus a small
-   `go/analysis` binary (`archcheck`) for domain-modeling and layer rules that
-   standard linters cannot express.
-2. **A single CLI (`gek`)** — embedded profiles and templates, non-destructive
-   setup (`init`), diagnostics (`doctor`), template printing (`template`), and
-   one command interface (`check --fast` → `verify`) usable by any coding agent
-   or CI without a kit checkout or shell wrappers.
+1. **A machine-enforced floor** — golangci-lint v2 profiles plus built-in
+   `go/analysis` analyzers (`gek archcheck`) for domain-modeling and layer
+   rules that standard linters cannot express.
+2. **A single CLI (`gek`)** — single self-contained binary embedding profiles,
+   templates, and `archcheck` analyzers; non-destructive setup (`init`),
+   diagnostics (`doctor`), template printing (`template`), and one command
+   interface (`check --fast` → `verify`) usable by any coding agent or CI
+   without a kit checkout or shell wrappers.
 3. **A brownfield path** — incremental changed-code enforcement (`gek diff`)
    with integrated gate-integrity review (fail the MR with `--fail-on-gate`,
    or run the separate `gek gate-integrity --strict` CI job); `gek diff`
@@ -24,18 +25,11 @@ No daemon, no runtime dependency, no vendor lock-in. Everything is committed
 plain files and standard Go tooling. Verified with Go 1.27.4 and
 golangci-lint 2.16.0 (v2 schema).
 
-**Release status.** [v0.5.1](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
-(published 2026-12-27) is the latest release: a patch release with the
-canonical Go module paths `github.com/trems/go-engineering-kit` and
-`github.com/trems/go-engineering-kit/archcheck` (enabling `go install`),
-Apache-2.0 license and governance files, and public documentation cleanup —
-no functional CLI changes vs `v0.5.0`, which remains available with the
-previous module path. It ships M6 (the `gek` CLI replacing `kit-engine` and
-the shell wrappers), v0.4.0 (`gek version`, `gek upgrade`, `gek explain`,
-reproducible release artifacts), and M7 (GitLab Code Quality / GitHub SARIF /
-Markdown summary report formats and `gek compare`), plus checksummed release
-archives for darwin/linux. It is verified by a real adopter pilot and live
-hosted consumer CI (see [Releasing and Rollback](docs/releasing.md)).
+**Release status.** `go-engineering-kit` is distributed through the standard Go
+toolchain (`go install` or Go 1.24+ `go get -tool` / `go tool gek`) from a
+single root Go module (`github.com/trems/go-engineering-kit`) that bundles the
+`gek` CLI, embedded profiles/templates, and built-in `gek archcheck` analyzers.
+Tags remain manual maintainer actions (see [Releasing and Rollback](docs/releasing.md)).
 Maintainer CI for this kit repository itself is
 `.github/workflows/ci.yml` (see GitHub Actions runs for actual status) —
 distinct from the consumer workflow example
@@ -45,78 +39,59 @@ distinct from the consumer workflow example
 using only `gek` to see an existing lint issue pass and a newly introduced one
 fail.
 
-## Build `gek` (and optional `archcheck`)
+## Install `gek`
 
-`gek` embeds all canonical profiles and templates and builds cleanly without
-CGO:
+`gek` is a single self-contained Go binary (embedding profiles, templates, and
+`gek archcheck`). No separate `archcheck` binary or manual tarball download is
+required.
+
+### Option 1: Pin per repository with Go 1.24+ `go tool` (recommended)
+
+Pin `gek` directly in your repository's `go.mod`:
+
+```sh
+go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@latest   # or @vX.Y.Z
+go tool gek version
+go tool gek doctor
+```
+
+To keep tool dependencies out of your application's main `go.mod`, pin them in a
+separate `tools.mod` file and pass `-modfile=tools.mod`:
+
+```sh
+go mod init -modfile=tools.mod example.com/myrepo/tools
+go get -modfile=tools.mod -tool github.com/trems/go-engineering-kit/kit/cmd/gek@latest
+go tool -modfile=tools.mod gek verify
+```
+
+### Option 2: Install globally with `go install`
+
+```sh
+go install github.com/trems/go-engineering-kit/kit/cmd/gek@latest   # or @vX.Y.Z
+gek version
+```
+
+`gek version` reads Go's embedded `runtime/debug.ReadBuildInfo()` automatically,
+so `go install ...@vX.Y.Z` and `go tool gek` report the real module version and
+VCS commit without custom `-ldflags`.
+
+### Option 3: Build from source
 
 ```sh
 go build -o bin/gek ./kit/cmd/gek
-# Optional: needed for archcheck rules / strict profile
-(cd archcheck && go build -o ../bin/archcheck ./cmd/archcheck)
 
-# Offline variant (requires a warm module cache, e.g. after `go mod download` for yaml.v3):
+# Offline variant (requires a warm module cache after `go mod download`):
 CGO_ENABLED=0 GOPROXY=off go build -o bin/gek ./kit/cmd/gek
 ```
 
-Place `bin/gek` (and optionally `bin/archcheck` as a sibling next to `gek`) on
-`PATH`. Stock CI runners (e.g. `ubuntu-latest`, `golang:1.27.4-bookworm`) do
-not include `gek`, so CI examples expect a preinstalled binary, a GitHub
-Release download, or an explicit out-of-tree `GEK_SRC_DIR`
-build step (configured `archcheck.yaml` without `archcheck` fails closed with
-exit `2`). Race tests (`gek test-race` and `gek verify`) may require
-`CGO_ENABLED=1` and a C compiler depending on platform and packages (e.g. on
-Linux with `CGO_ENABLED=0` it fails with `requires cgo`, while Go 1.27.4
-`darwin/arm64` ran `-race` even with `CGO_ENABLED=0`); when unavailable, `gek`
-fails closed with exit `2` instead of passing silently. `gek verify` reports
-`go-test` and `go-test-race` separately.
-
-## Install via go install
-
-`v0.5.1` onward supports `go install` via the canonical module paths
-(`v0.6.0` adds the M8 audit-only design telemetry signals; `v0.5.1` remains the
-latest release with published checksummed GitHub Release archives):
-
-```sh
-go install github.com/trems/go-engineering-kit/kit/cmd/gek@v0.6.0
-go install github.com/trems/go-engineering-kit/archcheck/cmd/archcheck@v0.6.0
-```
-
-`archcheck@v0.6.0` resolves via the nested module tag `archcheck/v0.6.0`.
-Plain `go install` builds without `-ldflags -X`, so `gek version` reports the
-default dev stamp (`0.4.0-dev`, `commit unknown`); use the GitHub Release
-archives below if you need stamped release version metadata.
-
-## Install from GitHub Release
-
-Download the archive for your platform from the
-[v0.5.1 release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1),
-verify its checksum, and install into a versioned directory:
-
-```sh
-BASE=https://github.com/trems/go-engineering-kit/releases/download/v0.5.1
-mkdir -p dist && cd dist
-curl -fsSLO "$BASE/SHA256SUMS"
-curl -fsSLO "$BASE/go-engineering-kit_0.5.1_darwin_amd64.tar.gz"   # darwin/arm64, linux/amd64, linux/arm64 likewise
-# SHA256SUMS lists all four archives; verify only the one you downloaded:
-grep 'go-engineering-kit_0.5.1_darwin_amd64.tar.gz$' SHA256SUMS | shasum -a 256 -c -   # or sha256sum -c - on Linux
-
-mkdir -p ~/opt/go-kit/v0.5.1
-tar -xzf go-engineering-kit_0.5.1_darwin_amd64.tar.gz -C ~/opt/go-kit/v0.5.1 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.5.1 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
-"$HOME/opt/go-kit/current/gek" version             # confirm version and commit
-```
-
-Roll back by pointing the `current` symlink back at the previous versioned
-directory (`ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current`).
-Every archive contains `gek`, `archcheck`, and `VERSION`. The `SHA256SUMS`
-only proves consistency with itself; obtain it from the same release page as
-the archives (see [Releasing and Rollback](docs/releasing.md) for the full
-provenance caveats). Building from source or `go install` (above) remain
-valid alternatives. `v0.5.1` is the first release with the canonical module
-paths; `v0.5.0` remains available, built with the old module path
-`go-engineering-kit` and installable only from its release archives or from
-source.
+Place `gek` on `PATH` (or invoke `go tool gek`). Stock CI runners (e.g.
+`ubuntu-latest`, `golang:1.27.4-bookworm`) install pinned `gek` and
+`golangci-lint` via `go install` or `go tool`. Race tests (`gek test-race` and
+`gek verify`) may require `CGO_ENABLED=1` and a C compiler depending on
+platform and packages (e.g. on Linux with `CGO_ENABLED=0` it fails with
+`requires cgo`, while Go 1.27.4 `darwin/arm64` runs `-race` even with
+`CGO_ENABLED=0`); when unavailable, `gek` fails closed with exit `2` instead of
+passing silently. `gek verify` reports `go-test` and `go-test-race` separately.
 
 ## Quick Start — Greenfield
 
@@ -216,6 +191,7 @@ exposes:
 | `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
+| `archcheck` | run the built-in `go/analysis` architecture analyzers directly (`-config`, `-min-severity`, `-json`, `-version`, `./...`) |
 | `diff` | incremental changed-line check + integrated gate-integrity check against `--base`; fails closed if base is missing |
 | `gate-integrity` | detect enforcement-file edits and newly added suppressions/markers/exclusions |
 | `audit` | read-only full-codebase scan with counts (`--report-only` optional) |
@@ -229,9 +205,9 @@ exposes:
 
 Use `--tags` or `KIT_GO_TAGS` for build tags. Config resolution order:
 explicit `--config` → local `.golangci.yml`/`.yaml` → explicit
-`--kit-root/profiles/...` → embedded default. `archcheck` resolution: explicit
-`--archcheck-bin` → explicit `--kit-root/bin/archcheck` → sibling next to `gek`
-→ `PATH`. `gek` never trusts implicit CWD `profiles/` or `bin/archcheck`.
+`--kit-root/profiles/...` → embedded default. `archcheck` runs via the built-in
+`gek archcheck` subcommand by default (`--archcheck-bin` remains an explicit
+override). `gek` never trusts implicit CWD `profiles/` or `bin/archcheck`.
 
 ### Design review telemetry
 
@@ -280,21 +256,22 @@ Details on formats, comparability evidence, and the honest limitations of
 offline replay: [Rule Catalog](docs/rule-catalog.md#report-formats---format-and-cross-revision-comparison-gek-compare)
 and [Brownfield Adoption](docs/brownfield.md#7-pilot-replay-and-its-limitations).
 
-## Version, Upgrades, and Release Artifacts
+## Version, Upgrades, and Rollback
 
 ### Version and supported toolchain
 
 ```sh
 gek version [--format text|json]   # version, commit, build date, Go runtime, support matrix
-archcheck -version                 # standalone single argument only
+gek archcheck -version             # standalone single argument only
 ```
 
-Source builds report commit `unknown` (metadata is injected at link time,
-never derived from git at runtime) plus the supported toolchain the release is
-verified against: Go 1.27.4, golangci-lint 2.16.0, and a companion `archcheck`
-matching the `gek` version. `archcheck -version` accepts only a standalone
-single argument; mixed arguments fall through to normal analysis and fail
-closed on invalid usage.
+`gek version` reports link-time `-ldflags -X` stamps when set and otherwise
+falls back to `runtime/debug.ReadBuildInfo()` (populated automatically by
+`go install ...@vX.Y.Z` and `go tool gek`), plus the supported toolchain the
+release is verified against: Go 1.27.4, golangci-lint 2.16.0, and the built-in
+`archcheck` version matching `gek`. `gek archcheck -version` accepts only a
+standalone single argument; mixed arguments fall through to normal analysis and
+fail closed on invalid usage.
 
 ### Upgrading adoption files (`gek upgrade`)
 
@@ -312,51 +289,27 @@ every diff first (zero writes on a diff error), stages conflicts as
 (exit `1` when preserved), and on a completed run prints an exact rollback
 hint listing only the paths newly created or written by that run.
 
-### Reproducible release artifacts
+### Upgrading and rolling back `gek`
 
-The v0.5.1 release archives are published on the
-[GitHub Release](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1).
-They are built with the reproducible packager; tags and GitHub Releases remain
-manual maintainer actions (full runbook:
-[Releasing and Rollback](docs/releasing.md)):
+Switch versions with standard Go module pinning:
 
 ```sh
-make release-artifacts RELEASE_VERSION=0.5.1 RELEASE_COMMIT=<sha> RELEASE_OUT=dist
-# equivalent: go run ./kit/cmd/release --version 0.5.1 --commit <sha> --out dist --verify
+# With Go 1.24+ go tool:
+go get -tool github.com/trems/go-engineering-kit/kit/cmd/gek@vX.Y.Z
+
+# With go install:
+go install github.com/trems/go-engineering-kit/kit/cmd/gek@vX.Y.Z
 ```
 
-Builds `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64` archives
-(each containing `gek`, `archcheck`, and `VERSION`) plus `SHA256SUMS`. Builds
-are byte-identical across repeated runs and source directories **on the same
-host OS/arch compiler** (`-trimpath -buildvcs=false -ldflags "-s -w
--buildid="`, `CGO_ENABLED=0`, `GOTOOLCHAIN=local`); the v0.5.0 release
-archives were built on a `darwin/arm64` Go 1.27.4 host, and cross-host
-rebuilds (e.g. a Linux host compiler vs the macOS one) may differ
-byte-for-byte — verify published downloads against the published
-`SHA256SUMS`, not a locally rebuilt one from a different host.
-
-### Install, verify, and roll back
-
-The published [v0.5.1 assets](https://github.com/trems/go-engineering-kit/releases/tag/v0.5.1)
-verify and install exactly like local candidates:
-
-```sh
-(cd dist && shasum -a 256 -c SHA256SUMS)   # or sha256sum -c SHA256SUMS
-mkdir -p ~/opt/go-kit/v0.5.1
-tar -xzf dist/go-engineering-kit_0.5.1_<os>_<arch>.tar.gz -C ~/opt/go-kit/v0.5.1 --strip-components=1
-ln -sfn ~/opt/go-kit/v0.5.1 ~/opt/go-kit/current   # put ~/opt/go-kit/current on PATH
-# Roll back by switching the symlink back to the previous versioned directory:
-ln -sfn ~/opt/go-kit/<previous-version> ~/opt/go-kit/current
-```
-
-Candidate verification (cross-directory reproducibility, provenance, tamper
-rejection), manual tag/GitHub Release publishing, `gek upgrade` edit
-preservation, and rollback: [Releasing and Rollback](docs/releasing.md).
+To roll back, pin the previous version tag (`go get -tool ...@v<prev>` or
+`go install ...@v<prev>`). Maintainer release flow and config rollback notes:
+[Releasing and Rollback](docs/releasing.md).
 
 ## `archcheck` Rules
 
-Standalone Go module (`archcheck/`, own `go.mod`). Diagnostics start with a
-stable rule ID and include remediation.
+Built into `gek` as `gek archcheck` (package `archcheck/` inside the single
+root Go module). Diagnostics start with a stable rule ID and include
+remediation.
 
 | Rule | Name | Enforces |
 |---|---|---|
@@ -380,17 +333,17 @@ examples, fix, and verified config keys of each rule (see the
 
 ```
 README.md, ROADMAP.md, AGENTS.md, CHANGELOG.md
-go.mod, go.sum        root module (go-engineering-kit; gopkg.in/yaml.v3 only)
+go.mod, go.sum        single root module (github.com/trems/go-engineering-kit;
+                      golang.org/x/tools and gopkg.in/yaml.v3 only)
 assets.go             single-source //go:embed all:profiles all:templates
 docs/                 philosophy, architecture, adoption, brownfield,
                       agent-workflow, rule-catalog, troubleshooting, research,
                       releasing
 .github/workflows/    ci.yml — maintainer CI (distinct from consumer ci/github/)
-kit/cmd/gek/          gek CLI entry point -> bin/gek
-kit/cmd/release/      reproducible local release packager (make release-artifacts)
+kit/cmd/gek/          single gek CLI entry point -> bin/gek
 kit/internal/         adopt, cli, diff, doctor, explain, gate, metrics, modules,
                       report, runner, severity, upgrade, version
-archcheck/            standalone go/analysis module (ARCH001..ARCH005)
+archcheck/            built-in go/analysis analyzers (ARCH001..ARCH005; gek archcheck)
 profiles/             minimal, standard, strict golangci-lint v2 profiles
 templates/            AGENTS.md, project-specific-rules.md, archcheck.yaml,
                       Makefile.kit, arch_dep_test.go.tmpl

@@ -5,11 +5,13 @@
 # against a live GitLab instance. Adapt runner tags, image, tool install, and
 # rules to your platform.
 #
-# All checks run through the `gek` CLI. Tools come preinstalled (preferred)
-# or are built in prepare-tools from the optional out-of-tree source dirs
-# (no CGO flags hardcoded there). Race jobs (`mr-test-race`, `mr-verify`,
-# default-branch validation) run with CGO_ENABLED=1 and need a C compiler
-# on Linux; keep them separate from offline CGO_ENABLED=0 builds.
+# All checks run through the single `gek` CLI (which embeds the linter
+# profiles, templates, and `gek archcheck` analyzers — no separate `archcheck`
+# binary is needed). Tools come preinstalled (preferred) or are installed in
+# prepare-tools via `go install` (teams on Go 1.24+ using `go get -tool` can
+# invoke `go tool gek` directly instead). Race jobs (`mr-test-race`,
+# `mr-verify`, default-branch validation) run with CGO_ENABLED=1 and need a C
+# compiler on Linux; keep them separate from offline CGO_ENABLED=0 builds.
 #
 # Enforcement modes (set KIT_MODE below):
 #   - "brownfield" (default): MRs run incremental changed-code checks only
@@ -20,16 +22,12 @@
 #     and the default branch runs full blocking `gek verify`.
 #
 # Assumptions (adjust to your repo):
-#   - `gek`, `archcheck`, and golangci-lint come from the runner image, an
-#     internal mirror, or are built from an OPTIONAL out-of-tree source dir
-#     (GEK_SRC_DIR / ARCHCHECK_SRC_DIR, empty by default — no kit checkout
-#     inside this repo). gek must exist or the pipeline fails closed;
-#     archcheck is optional (architecture checks then rely on dependency
-#     tests). No kit source under the repo root: vendored kit source would
-#     pollute module discovery.
-#   - The runner image has Go 1.27.x and Git. golangci-lint is pinned below.
+#   - `gek` and `golangci-lint` come from the runner image or are installed via
+#     `go install` at pinned versions in `prepare-tools`. Never vendor kit
+#     source under this repo root (it would pollute module discovery).
+#   - The runner image has Go 1.27.x and Git. Tool versions are pinned below.
 #   - Race jobs run on Linux runners: -race requires CGO_ENABLED=1 and a C
-#     compiler there (darwin/arm64 would run -race with CGO_ENABLED=0).
+#     compiler there (darwin/arm64 runs -race with CGO_ENABLED=0).
 #   - CODEOWNERS assigns enforcement files to maintainers (see README.md).
 
 stages:
@@ -44,11 +42,8 @@ variables:
   # Pin image digest/tag in real use. Match the kit's verified toolchain.
   GO_IMAGE: "golang:1.27.4-bookworm"
   GOLANGCI_LINT_VERSION: "v2.16.0"
-  # OPTIONAL out-of-tree source dirs to build gek/archcheck from when they
-  # are not preinstalled. Empty by default: never vendor kit source under
-  # this repo root.
-  GEK_SRC_DIR: ""
-  ARCHCHECK_SRC_DIR: ""
+  # Pin to a released tag (e.g. v0.6.0) in real pipelines.
+  GEK_VERSION: "v0.6.0"
   # Put caches inside the project dir so they can be cached by GitLab.
   GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
   GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
@@ -61,8 +56,7 @@ variables:
   cache:
     # At least one listed file must exist or GitLab falls back to the default
     # cache key (shared across branches). `go.sum` (root module) is the only
-    # default; add your own module go.sum paths here if you are multi-module
-    # or vendored archcheck (e.g. tools/archcheck/go.sum).
+    # default; add your own module go.sum paths here if you are multi-module.
     key:
       files:
         - go.sum
@@ -80,13 +74,11 @@ variables:
     - 'export PATH="$CI_PROJECT_DIR/bin:$PATH"'
     - 'golangci-lint version'
     - 'test -x bin/gek || { echo "missing bin/gek from prepare-tools" >&2; exit 1; }'
-    - 'test -x bin/archcheck || echo "warning: bin/archcheck not built; unconfigured repos rely on dependency tests, but configured archcheck.yaml fails closed (exit 2)" >&2'
     - 'git config --global --add safe.directory "$CI_PROJECT_DIR"'
 
-# Build pinned tools once per pipeline; downstream jobs consume bin/ artifact.
-# golangci-lint install uses the module proxy; do NOT set GOPROXY=off here
-# (it breaks cold caches) — offline runners can opt into GOPROXY=off with a
-# warm module cache.
+# Install pinned tools once per pipeline; downstream jobs consume bin/ artifact.
+# Installs use the Go module proxy (GOPROXY); offline runners can preinstall
+# both binaries in the runner image or point GOPROXY at an internal mirror.
 prepare-tools:
   stage: prepare
   image: $GO_IMAGE
@@ -104,36 +96,14 @@ prepare-tools:
       fi
       bin/golangci-lint config verify -c .golangci.yml
     - |
-      # gek is mandatory: preinstalled binary wins, then an optional
-      # out-of-tree source dir; otherwise fail closed.
+      # gek embeds archcheck, profiles, and templates in a single binary.
       if command -v gek >/dev/null 2>&1; then
         ln -sf "$(command -v gek)" bin/gek
-      elif [ -n "${GEK_SRC_DIR:-}" ]; then
-        if [ ! -f "${GEK_SRC_DIR}/go.mod" ] || [ ! -f "${GEK_SRC_DIR}/kit/cmd/gek/main.go" ]; then
-          echo "ERROR: gek source not found under GEK_SRC_DIR='${GEK_SRC_DIR}' (need go.mod + kit/cmd/gek)" >&2
-          exit 1
-        fi
-        (cd "${GEK_SRC_DIR}" && go build -o "$CI_PROJECT_DIR/bin/gek" ./kit/cmd/gek)
       else
-        echo "ERROR: gek not found on PATH and GEK_SRC_DIR is empty." >&2
-        echo "       Install gek via your runner image or internal mirror, or set GEK_SRC_DIR" >&2
-        echo "       to an out-of-tree go-engineering-kit checkout." >&2
-        exit 1
+        GOBIN="$CI_PROJECT_DIR/bin" go install \
+          "github.com/trems/go-engineering-kit/kit/cmd/gek@${GEK_VERSION}"
       fi
-    - |
-      # archcheck is optional when unconfigured (dependency tests still run);
-      # if archcheck.yaml exists and archcheck is missing, gek fails closed (exit 2).
-      if command -v archcheck >/dev/null 2>&1; then
-        ln -sf "$(command -v archcheck)" bin/archcheck
-      elif [ -n "${ARCHCHECK_SRC_DIR:-}" ]; then
-        if [ ! -f "${ARCHCHECK_SRC_DIR}/go.mod" ]; then
-          echo "ERROR: archcheck source not found under ARCHCHECK_SRC_DIR='${ARCHCHECK_SRC_DIR}'" >&2
-          exit 1
-        fi
-        (cd "${ARCHCHECK_SRC_DIR}" && go build -o "$CI_PROJECT_DIR/bin/archcheck" ./cmd/archcheck)
-      else
-        echo "warning: archcheck not on PATH and ARCHCHECK_SRC_DIR is empty; architecture checks rely on dependency tests" >&2
-      fi
+      bin/gek version
   artifacts:
     expire_in: 1 day
     paths:
@@ -179,8 +149,8 @@ mr-incremental:
       }
       test -n "$MERGE_BASE" || { echo "ERROR: empty merge-base" >&2; exit 1; }
       echo "Incremental base: $BASE_REV -> merge-base $MERGE_BASE"
-      # Incremental gate: hunk-filtered full lint + archcheck on changed files
-      # and new packages; fails closed on missing base.
+      # Incremental gate: hunk-filtered full lint + built-in archcheck on
+      # changed files and new packages; fails closed on missing base.
       bin/gek diff --base "$MERGE_BASE"
 
 # Optional stricter MR mode: whole modified files instead of changed lines.
@@ -213,7 +183,7 @@ mr-incremental-whole-files:
 # -----------------------------------------------------------------------------
 # MR TESTS (brownfield): compile, vet, unit + race tests.
 # Linux runner: -race requires CGO_ENABLED=1 + a C compiler (darwin/arm64
-# would run -race with CGO_ENABLED=0).
+# runs -race with CGO_ENABLED=0).
 # Does not fail on historical linter findings in untouched files.
 # -----------------------------------------------------------------------------
 mr-test-race:

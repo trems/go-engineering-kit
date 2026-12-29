@@ -13,10 +13,12 @@
 #   KIT_NO_TEST_ALIAS := 1
 #
 # Every target calls the `gek` CLI directly; there are NO shell-script or
-# tool fallbacks. If `gek` is missing or not executable, targets fail with a
-# clear error — install gek and make sure it is on PATH, or point `GEK` at
-# the binary. `gek template --list` / `gek template <name>` prints the
-# embedded configs (archcheck.yaml, AGENTS.md, ...) without a kit checkout.
+# tool fallbacks. Install `gek` via `go install
+# github.com/trems/go-engineering-kit/kit/cmd/gek@<version>` (or run
+# `go tool gek` directly when pinned via `go get -tool`). If `gek` is missing
+# or not executable, targets fail with a clear error — make sure it is on PATH
+# or point `GEK` at the binary. `gek` embeds `archcheck`, profiles, and
+# templates (`gek template --list`) without a kit checkout.
 #
 # NOTE: `make test-race` and `make verify` run the race detector. Whether that
 # needs CGO depends on platform: Go 1.27.4 runs -race with CGO_ENABLED=0 on

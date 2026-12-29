@@ -6,7 +6,23 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **Single binary (`gek archcheck`) and single root Go module** — merged
+  `archcheck/` into the root module `github.com/trems/go-engineering-kit` and
+  exposed the analyzers directly as `gek archcheck` (preserving exit codes
+  `0`/`1`/`2`/`3` and fail-closed config validation). `gek` invokes its built-in
+  `gek archcheck` by default (`--archcheck-bin` remains an explicit override)
+  and `gek doctor` reports `archcheck` as `built-in`, eliminating the separate
+  `archcheck` binary and nested `archcheck/vX.Y.Z` tag.
+- **`runtime/debug.ReadBuildInfo()` fallback in `gek version`** — `go install`
+  and Go 1.24+ `go tool gek` builds automatically report module version, VCS
+  revision (with `-dirty` suffix when modified), and build timestamp without
+  `-ldflags -X` (explicit `-ldflags -X` still takes precedence).
+- **Go-native distribution (`go install` / `go tool`)** — retired
+  `kit/cmd/release`, `make release-artifacts`, manual tarball/`SHA256SUMS`
+  packaging, and the CI `release-candidate` job in favor of standard Go module
+  distribution (`go get -tool` / `go install`).
 
 ## [v0.6.0] - 2026-12-29
 
