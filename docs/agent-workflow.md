@@ -36,6 +36,7 @@ All checks are exposed through one CLI, `gek`, and wrapped thinly by `make`
 | `gek test` | `go test ./...` across active modules | yes |
 | `gek test-race` | `go test -race ./...` across active modules (`-race` may require `CGO_ENABLED=1` and a C compiler depending on platform and packages; fails closed exit `2` when unavailable) | yes |
 | `gek verify` | Full gate: `check` + `check-architecture` + `test-race` (reports `go-test` and `go-test-race` separately) | yes |
+| `gek mutate --base <rev>` | Opt-in incremental mutation testing via pinned Gremlins v0.10.2; surviving mutants are evidence to inspect, not proof of a defect ([Mutation testing](mutation-testing.md)) | no (opt-in; never part of `verify`) |
 
 Enforcement-weakening review runs automatically inside `gek diff` (and
 standalone via `gek gate-integrity`); non-destructive setup lives in

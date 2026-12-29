@@ -6,9 +6,9 @@
 #
 # This fragment is additive: it does not define `all`, does not touch your
 # `SHELL`, and does not alter existing targets — except the `test`/`test-race`
-# aliases: if your Makefile already defines `test:`, the alias adds `kit-test`
-# as an extra prerequisite (your recipe still runs, after the kit tests). To
-# skip the aliases entirely, set:
+# (and opt-in `mutate`) aliases: if your Makefile already defines `test:`,
+# the alias adds `kit-test` as an extra prerequisite (your recipe still runs,
+# after the kit tests). To skip the aliases entirely, set:
 #
 #   KIT_NO_TEST_ALIAS := 1
 #
@@ -34,6 +34,7 @@
 #   make doctor
 #   make test                        # or: make kit-test (always available)
 #   make test-race                   # or: make kit-test-race
+#   make mutate KIT_BASE=origin/main # or: make kit-mutate (opt-in; needs pinned Gremlins v0.10.2)
 #   make verify
 #   make kit-test KIT_GO_TAGS=integration
 
@@ -50,7 +51,7 @@ KIT_TAG_ARGS     := $(if $(strip $(KIT_GO_TAGS)),--tags "$(KIT_GO_TAGS)",)
 KIT_PROFILE_ARGS := $(if $(strip $(KIT_PROFILE)),--profile "$(KIT_PROFILE)",)
 
 .PHONY: gek-require check-fast check check-architecture diff audit doctor \
-	kit-test kit-test-race test test-race verify
+	kit-test kit-test-race test test-race kit-mutate mutate verify
 
 gek-require:
 	@command -v "$(GEK)" >/dev/null 2>&1 || { echo "error: gek not found or not executable; install it, or set GEK=<path>" >&2; exit 1; }
@@ -84,6 +85,17 @@ ifneq ($(strip $(KIT_NO_TEST_ALIAS)),1)
 test: kit-test
 
 test-race: kit-test-race
+endif
+
+# Optional opt-in mutation testing (pinned Gremlins v0.10.2; never part of
+# `verify`). Requires `go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2`.
+# KIT_BASE is forwarded as --base; set KIT_BASE= for auto-detected baseline.
+KIT_MUTATE_BASE_ARGS := $(if $(strip $(KIT_BASE)),--base "$(KIT_BASE)",)
+kit-mutate: gek-require
+	"$(GEK)" mutate $(KIT_MUTATE_BASE_ARGS) $(KIT_DIR_ARGS) $(KIT_TAG_ARGS)
+
+ifneq ($(strip $(KIT_NO_TEST_ALIAS)),1)
+mutate: kit-mutate
 endif
 
 verify: gek-require

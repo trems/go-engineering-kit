@@ -20,6 +20,7 @@ import (
 	kitassets "github.com/trems/go-engineering-kit"
 	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
+	"github.com/trems/go-engineering-kit/kit/internal/mutate"
 	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 	"github.com/trems/go-engineering-kit/kit/internal/runner"
 	"github.com/trems/go-engineering-kit/kit/internal/version"
@@ -394,12 +395,27 @@ func diagnoseTools(ctx context.Context, opts Options, env []string, dir string, 
 		git.Version = fmt.Sprintf("inside work tree: %v", res.ExitCode == 0 && strings.TrimSpace(string(res.Stdout)) == "true")
 	}
 	rep.Tools = append(rep.Tools, git)
+
+	// Gremlins is opt-in (`gek mutate`): optional tool, warnings only — an
+	// absent or wrong-version binary must never fail doctor.
+	gp := mutate.ProbeGremlins(ctx, env, "", execer)
+	rep.Tools = append(rep.Tools, Tool{
+		Name: "gremlins", Path: gp.Path, Required: false,
+		Found: gp.Found, Version: gp.Version,
+	})
+
 	for _, tl := range rep.Tools {
 		if tl.Required && !tl.Found {
 			*problems = append(*problems, fmt.Sprintf("required tool %s not found", tl.Name))
 		}
 	}
-	warnings := driftWarnings(goPath != "", goBanner, glPath != "", glBanner)
+	var warnings []string
+	if gp.Found && !gp.Supported {
+		warnings = append(warnings, fmt.Sprintf(
+			"optional tool gremlins %s is not the pinned %s — `gek mutate` will refuse to run; install with %s",
+			gp.Path, mutate.PinnedGremlinsVersion, mutate.GremlinsInstallHint))
+	}
+	warnings = append(warnings, driftWarnings(goPath != "", goBanner, glPath != "", glBanner)...)
 	cfgWarnings, err := verifyEffectiveConfigs(ctx, opts, env, dir, glPath, rep, problems)
 	if err != nil {
 		return nil, err

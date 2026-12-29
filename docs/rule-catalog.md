@@ -285,8 +285,11 @@ errors exit `2`.
 
 ## Project Defaults (`gek.yaml` / `.gek.yaml`)
 
-Commands that run tools (`diff`, `check`, `verify`, `audit`,
-`check-architecture`, `test`, `test-race`, `doctor`) read optional project
+`gek mutate` intentionally reads no project defaults and is never wired into
+`verify` or CI gates: it is an opt-in wrapper around pinned Gremlins v0.10.2
+(see [mutation-testing.md](mutation-testing.md)). Every other command that
+runs tools (`diff`, `check`, `verify`, `audit`,
+`check-architecture`, `test`, `test-race`, `doctor`) reads optional project
 defaults from `gek.yaml` or `.gek.yaml`. Schema (strict, single YAML document,
 `version: 1` required, unknown keys rejected):
 

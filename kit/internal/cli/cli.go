@@ -15,6 +15,7 @@ import (
 	"github.com/trems/go-engineering-kit/kit/internal/explain"
 	"github.com/trems/go-engineering-kit/kit/internal/gate"
 	"github.com/trems/go-engineering-kit/kit/internal/metrics"
+	"github.com/trems/go-engineering-kit/kit/internal/mutate"
 	"github.com/trems/go-engineering-kit/kit/internal/report"
 	"github.com/trems/go-engineering-kit/kit/internal/runner"
 	"github.com/trems/go-engineering-kit/kit/internal/upgrade"
@@ -50,6 +51,7 @@ Subcommands:
   modules             list discovered Go module directories
   test                go test across modules
   test-race           go test -race across modules
+  mutate              incremental mutation testing via pinned Gremlins v0.10.2 (opt-in; never part of verify)
   upgrade             preview or stage embedded config updates (offline)
   explain             explain a rule ID offline (ARCH001-ARCH005, gate tags, linters; --list [--category all|archcheck|gate|linter])
   version             print gek version and supported toolchain versions
@@ -121,6 +123,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = runTest(ctx, "test", false, args[1:], stdout, stderr)
 	case "test-race":
 		code = runTest(ctx, "test-race", true, args[1:], stdout, stderr)
+	case "mutate":
+		code = runMutate(ctx, args[1:], stdout, stderr)
 	case "upgrade":
 		code = runUpgrade(ctx, args[1:], stdout, stderr)
 	case "explain":
@@ -606,6 +610,38 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 		return emit("", 2, err, stdout, stderr)
 	}
 	return emit(out, 0, nil, stdout, stderr)
+}
+
+// runMutate wires the `gek mutate` subcommand onto mutate.Run. Explicit
+// --base (even empty) and --timeout presence are recorded so validation can
+// distinguish explicit values from defaults.
+func runMutate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("mutate", stderr, "mutate [--dir <path>] [--base <rev>] [--all] [--tags <tags>] [--multi-module auto|on|off] [--format text|json|markdown|summary|agent] [--min-efficacy <0..100>] [--gremlins-bin <path>] [--timeout <duration>]")
+	var opts mutate.Options
+	opts.Context = ctx
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.Base, "base", "", "base git revision for merge-base resolution (incompatible with --all)")
+	fs.BoolVar(&opts.All, "all", false, "mutate all active modules without base resolution")
+	fs.StringVar(&opts.Tags, "tags", "", "build tags forwarded to Gremlins (fallback KIT_GO_TAGS, GOFLAGS -tags)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
+	fs.StringVar(&opts.Format, "format", "text", "text | json | markdown | summary | agent")
+	fs.Float64Var(&opts.MinEfficacy, "min-efficacy", 0, "minimum efficacy percentage 0..100 (0 = audit-only)")
+	fs.StringVar(&opts.GremlinsBin, "gremlins-bin", "", "explicit Gremlins binary path (default: lookup gremlins on PATH)")
+	fs.DurationVar(&opts.Timeout, "timeout", mutate.DefaultTimeout, "whole-invocation timeout (Go duration)")
+	if code, done := parse(fs, args); done {
+		return code
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "base":
+			opts.BaseSet = true
+		case "timeout":
+			opts.TimeoutSet = true
+		}
+	})
+	//nolint:contextcheck // Options.Context carries ctx; Run defaults to Background only for direct API use without one
+	out, code, err := mutate.Run(opts)
+	return emit(out, code, err, stdout, stderr)
 }
 
 func runCompare(args []string, stdout, stderr io.Writer) int {
