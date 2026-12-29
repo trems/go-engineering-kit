@@ -308,6 +308,11 @@ be a human or a different model family from the author, with fresh context.
       --design-metrics` (or `gek audit --design-metrics`) to spot depth drops,
       fan-out spikes, wide interfaces, or long functions; run
       `--explain-metrics` for SSOT definitions and legitimate exceptions.
+- [ ] Gate/lint findings understood? Run `gek explain <ID>` (case-insensitive;
+      covers `ARCH001`–`ARCH005`, gate tags like `BUILD-TAG-ADDED`, and every
+      profile linter like `nilerr`) for the offline trigger, bad/good example,
+      smallest fix, and the narrow valid exception before suppressing or
+      exempting anything.
 
 **Public contracts and domain invariants**
 

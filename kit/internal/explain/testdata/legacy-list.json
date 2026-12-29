@@ -1,0 +1,108 @@
+[
+  {
+    "id": "ARCH001",
+    "name": "ctorbypass",
+    "default_severity": "blocking",
+    "summary": "Reject composite literals (pkg.T{...}, \u0026pkg.T{...}) and new(pkg.T) outside the declaring package when pkg exports a New\u003cT\u003e/Parse\u003cT\u003e constructor.",
+    "reason": "Direct struct literals and new(pkg.T) bypass constructor validation, allowing zero or invariant-breaking domain values to enter the system. Variable declarations (var x pkg.T) and empty zero values in multi-result error returns (return pkg.T{}, err) remain allowed.",
+    "bad_example": "// package service (outside internal/domain)\ntask := domain.Task{Title: \"\"}\nptr := \u0026domain.Task{Title: \"draft\"}\nempty := new(domain.Task)",
+    "good_example": "// package service (outside internal/domain)\ntask, err := domain.NewTask(\"write spec\")\nif err != nil {\n\treturn domain.Task{}, err // empty zero value in error return is allowed\n}",
+    "fix": "Construct the type through its exported New\u003cT\u003e or Parse\u003cT\u003e function (or move construction inside the declaring package). For repository rehydration or staged migration, scope exemptions narrowly with ctorbypass.allow_in_paths, ctorbypass.allow_in_funcs (closures inherit the enclosing function), ctorbypass.allow_in_external_tests, or ctorbypass.ignore_types.",
+    "config_options": [
+      "protected_packages: globs selecting domain packages (e.g. \"**/domain\", \"**/domain/**\")",
+      "ctorbypass.enabled: bool (default true)",
+      "ctorbypass.severity: blocking | advisory | audit | off (default blocking when enabled)",
+      "ctorbypass.ignore_tests: bool (default false) — skip *_test.go for ARCH001 only",
+      "ctorbypass.constructor_prefixes: []string (default [\"New\", \"Parse\"])",
+      "ctorbypass.allow_in_external_tests: bool (default false) — allow literals in package foo_test",
+      "ctorbypass.allow_in_paths: []string — file/base/package globs where bypass is allowed",
+      "ctorbypass.allow_in_funcs: []string — function or receiver-qualified method globs (e.g. \"(*Repo).Restore*\")",
+      "ctorbypass.ignore_types: []string — type names or pkg/importpath-qualified globs",
+      "exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string"
+    ]
+  },
+  {
+    "id": "ARCH002",
+    "name": "crossconv",
+    "default_severity": "blocking",
+    "summary": "Reject direct conversions between a protected named basic type and raw basic types, untyped constants, or other named basic types outside the declaring package.",
+    "reason": "Distinct named types (e.g. TaskID, SessionID, Quantity) prevent mixing unrelated identifiers and manufacturing unvalidated values from raw strings, ints, or constants. Direct conversions like TaskID(raw), SessionID(taskID), or string(taskID) erase that boundary. Conversions inside the declaring package stay allowed so New/Parse helpers work. Note: crossconv does not catch any(id), fmt.Sprintf(\"%s\", id), JSON round-trips, or composite conversions like []byte(id).",
+    "bad_example": "// package service (outside internal/domain)\nid := domain.TaskID(rawID)            // raw string -\u003e protected domain type\nsess := domain.SessionID(id)          // domain type -\u003e different domain type\nqty := domain.Quantity(3)             // untyped constant -\u003e protected domain type\nwire := string(id)                    // strips protected domain type",
+    "good_example": "// package service (outside internal/domain)\nid, err := domain.ParseTaskID(rawID)  // validated constructor inside domain package\nif err != nil {\n\treturn err\n}\nwire := id.String()                   // explicit accessor / formatting method",
+    "fix": "Keep conversions inside the declaring package and call exported New\u003cT\u003e/Parse\u003cT\u003e constructors and formatting methods (String, Int, etc.). For brownfield migration, set crossconv.allow_to_basic: true to permit domain-to-plain-basic conversions (e.g. string(id)) while still blocking raw-\u003edomain (TaskID(raw)), domain-\u003edomain (SessionID(taskID)), and constant conversions (Quantity(3)). For DTO/generated/proto target types, add their packages to crossconv.allow_target_packages (domain-\u003etarget only; raw-\u003edomain and domain-\u003eother-domain stay blocked). Use crossconv.ignore_types only for temporary legacy exceptions with a review note.",
+    "config_options": [
+      "protected_packages: globs selecting domain packages (e.g. \"**/domain\", \"**/domain/**\")",
+      "crossconv.enabled: bool (default true)",
+      "crossconv.severity: blocking | advisory | audit | off (default blocking when enabled)",
+      "crossconv.ignore_tests: bool (default false) — skip *_test.go for ARCH002 only",
+      "crossconv.allow_to_basic: bool (default false) — brownfield mode: allow string(id), still block TaskID(raw), SessionID(taskID), and constants",
+      "crossconv.allow_target_packages: []string — allow domain -\u003e named basic type in target packages (e.g. \"**/gen/**\", \"**/pb/**\", \"**/dto/**\")",
+      "crossconv.ignore_types: []string — type names or pkg/importpath-qualified globs",
+      "exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string"
+    ]
+  },
+  {
+    "id": "ARCH003",
+    "name": "domainfields",
+    "default_severity": "blocking",
+    "summary": "Reject exported struct fields on constructor-backed structs in protected packages unless marked with // archcheck:dto \u003creason\u003e.",
+    "reason": "If a struct has a New\u003cT\u003e/Parse\u003cT\u003e constructor to enforce invariants, exported fields let callers mutate state or construct invalid values directly without calling the constructor. Requiring a reason on the DTO marker keeps read models reviewable and prevents silently bypassing domain encapsulation.",
+    "bad_example": "// package domain (protected)\ntype Order struct {\n\tID     string // exported field bypasses NewOrder invariants\n\tAmount int\n}\n\n// Bare marker without reason is also flagged when require_dto_reason is true:\n// archcheck:dto\ntype OrderView struct {\n\tID string\n}\n\nfunc NewOrder(id string, amount int) (Order, error) { ... }",
+    "good_example": "// package domain (protected)\ntype Order struct {\n\tid     string\n\tamount int\n}\n\nfunc NewOrder(id string, amount int) (Order, error) { ... }\nfunc (o Order) ID() string     { return o.id }\nfunc (o Order) Amount() int    { return o.amount }\n\n// archcheck:dto read model projection for list endpoint\ntype OrderView struct {\n\tID     string\n\tAmount int\n}",
+    "fix": "Unexport fields on invariant-bearing structs and expose read accessors plus validated mutation methods. If the struct is intentionally a DTO or read model, annotate its doc comment with // archcheck:dto \u003creason\u003e (a bare marker is flagged when domainfields.require_dto_reason is true). Type aliases are skipped to avoid duplicate reports.",
+    "config_options": [
+      "protected_packages: globs selecting domain packages (e.g. \"**/domain\", \"**/domain/**\")",
+      "domainfields.enabled: bool (default true)",
+      "domainfields.severity: blocking | advisory | audit | off (default blocking when enabled)",
+      "domainfields.ignore_tests: bool (default false) — skip *_test.go for ARCH003 only",
+      "domainfields.dto_marker: string (default \"archcheck:dto\") — doc-comment opt-out marker",
+      "domainfields.require_dto_reason: bool (default true) — require explanation text after marker",
+      "domainfields.ignore_types: []string — type names or pkg/importpath-qualified globs",
+      "exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string"
+    ]
+  },
+  {
+    "id": "ARCH004",
+    "name": "domainboundary",
+    "default_severity": "blocking",
+    "summary": "Enforce config-driven package import boundaries declared under boundaries, plus the opt-in package_layout allowlist requiring every package to belong to a declared layer, in archcheck.yaml.",
+    "reason": "Explicit import rules keep core/domain packages independent of databases, HTTP transports, CLIs, and outer layers across any repository layout (internal/domain, pkg/core, etc.). Each boundary states its own reason so diagnostics explain the architectural constraint, and every matching boundary reports independently. Diagnostics carry the raw [ARCH004] wire prefix; severity overrides for the layout allowlist use the qualified ARCH004:unlisted-package rule ID, and unlisted-package is a reserved boundaries[].name whenever a package_layout block is present. The layout check is opt-in: omitting package_layout keeps legacy behavior and never inserts ARCH004:unlisted-package.",
+    "bad_example": "// package internal/domain (matched by from: [\"**/domain\", \"**/domain/**\"])\nimport (\n\t\"database/sql\" // denied by domain-no-infra\n\t\"net/http\"     // denied by domain-no-infra\n)",
+    "good_example": "// package internal/domain — depend inward via a consumer-defined interface\ntype TaskRepository interface {\n\tSave(ctx context.Context, t Task) error\n}\n\n// package internal/storage — implements TaskRepository using database/sql",
+    "fix": "Move infrastructure or outer-layer imports into an adapter/storage/transport package and invert the dependency via a port interface in the allowed package. If an import is genuinely intentional, add a narrow entry to boundaries[].allow_imports (or adjust boundaries[].from / boundaries[].reason) in archcheck.yaml. For an unlisted-package layout finding, move the package into a declared layer or deliberately review and update package_layout.allowed_packages. Diff scope: a newly added package and a pure move into an unlisted package are flagged by gek diff; hunk filtering applies to pre-existing packages (unrelated edits in a pre-existing unlisted package are not flagged unless the package-clause line is in the diff).",
+    "config_options": [
+      "boundaries[].name: string (required, unique) — rule identifier (overridable via ARCH004:\u003cname\u003e)",
+      "boundaries[].from: []string (required) — importer package globs",
+      "boundaries[].deny_imports: []string (required) — exact, prefix, or glob import patterns",
+      "boundaries[].allow_imports: []string — exact, prefix, or glob overrides for deny_imports",
+      "boundaries[].severity: blocking | advisory | audit | off (default blocking)",
+      "boundaries[].ignore_tests: bool (default false) — skip *_test.go for this boundary only",
+      "boundaries[].reason: string — rationale printed in diagnostics",
+      "package_layout.enabled: bool (default false) — opt-in allowlist; omitted block or omitted enabled keeps it off",
+      "package_layout.severity: blocking | advisory | audit | off (default blocking when enabled; non-off severity when disabled is an error)",
+      "package_layout.ignore_tests: bool (default false) — skip *_test.go for the layout check only, independent of boundaries[].ignore_tests",
+      "package_layout.allowed_packages: []string (required, non-empty when enabled) — package globs matched via config.MatchAny against the import path; validated even when disabled",
+      "package_layout.reason: string — rationale printed in layout diagnostics",
+      "exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string"
+    ]
+  },
+  {
+    "id": "ARCH005",
+    "name": "passthrough",
+    "default_severity": "audit",
+    "experimental": true,
+    "summary": "Experimental (disabled by default; defaults to audit when enabled): flag single-statement functions/methods that forward all parameters verbatim to one non-builtin call.",
+    "reason": "Shallow pass-through wrappers add indirection and hide real ownership without adding validation, policy, or error context. Standard Go protocol methods (Close, String, Error, Unwrap, GoString, MarshalJSON, UnmarshalJSON, MarshalText, UnmarshalText), type conversions, builtins, 0-arg top-level helpers, and field getters are excluded. Because valid facade/adapter methods exist, the rule is experimental: omitted config leaves it off, and enabling it without explicit severity defaults to non-blocking audit.",
+    "bad_example": "func (s *Service) CreateTask(ctx context.Context, title string) (domain.Task, error) {\n\treturn s.repo.CreateTask(ctx, title)\n}\n\nfunc (s *Service) CloseAll() {\n\ts.worker.CloseAll() // 0-arg same-named field delegation\n}",
+    "good_example": "func (s *Service) CreateTask(ctx context.Context, title string) (domain.Task, error) {\n\ttask, err := domain.NewTask(title)\n\tif err != nil {\n\t\treturn domain.Task{}, err\n\t}\n\treturn s.repo.Save(ctx, task)\n}",
+    "fix": "Remove the redundant wrapper so callers use the real implementation directly, or move genuine decisions (validation, normalization, defaults, retries, or error context) into the function. For intentional facade or adapter layers, exempt them with passthrough.allow_in_paths or passthrough.ignore_funcs. To enable in archcheck.yaml, set passthrough.enabled: true (defaults to audit; raise to advisory or blocking explicitly if desired).",
+    "config_options": [
+      "passthrough.enabled: bool (default false) — omitted block disables ARCH005 (severity: off)",
+      "passthrough.severity: blocking | advisory | audit | off (default audit when enabled)",
+      "passthrough.ignore_tests: bool (default false) — skip *_test.go for ARCH005 only",
+      "passthrough.allow_in_paths: []string — file/base/package globs for intentional facades/adapters",
+      "passthrough.ignore_funcs: []string — function or receiver-qualified method globs",
+      "exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string"
+    ]
+  }
+]

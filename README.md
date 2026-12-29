@@ -241,7 +241,7 @@ exposes:
 | `compare` | compare two complete `audit` JSON reports (`--baseline`, `--current`): new/fixed/existing findings with comparability evidence; never fabricates counts when reports are not comparable |
 | `version` | print version, commit, build date, Go runtime, and supported toolchain versions (`--format text|json`) |
 | `upgrade` | preview or stage embedded config updates for one profile (offline, dry-run default, never overwrites local edits) |
-| `explain` | offline explanation of `ARCH001`–`ARCH005`: reason, bad/good example, fix, verified config keys (`--list` supported) |
+| `explain` | offline explanations for `ARCH001`–`ARCH005`, all gate-integrity tags, and every profile linter: trigger, reason, bad/good example, fix, caveat (`--list` supported, `--list --category all\|archcheck\|gate\|linter` for category listings) |
 
 Use `--tags` or `KIT_GO_TAGS` for build tags. Config resolution order:
 explicit `--config` → local `.golangci.yml`/`.yaml` → explicit
@@ -345,7 +345,8 @@ gek verify --format summary > review-summary.md                      # concise M
 `STATUS` header with counts, an anti-gaming rule line, run errors, an
 `EXCEPTIONS & SUPPRESSIONS` block (gate findings and positive suppression
 deltas), ordered findings, and one deduplicated `HINTS` line per fired rule
-(derived from the `gek explain` fix text for `ARCH001`–`ARCH005`).
+(derived from the `gek explain` catalog fix text for every known ID —
+`ARCH001`–`ARCH005`, gate tags, and linters).
 
 `gek compare` diffs two complete audit JSON reports taken at different
 revisions (e.g. before and after a refactor branch):
@@ -431,7 +432,8 @@ error (for example an unknown flag), `3` findings in text mode (with `-json`,
 findings are reported with exit
 `0`; that is the mode `gek` parses).
 `gek explain --list` / `gek explain <RULE_ID>` prints the offline rationale,
-examples, fix, and verified config keys of each rule (see the
+examples, fix, and valid-exception caveat of each rule (archcheck rules, gate
+integrity tags, and profile linters; see the
 [Rule Catalog](docs/rule-catalog.md)).
 
 ## Repository Layout

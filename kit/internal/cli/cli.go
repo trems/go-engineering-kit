@@ -50,7 +50,7 @@ Subcommands:
   test                go test across modules
   test-race           go test -race across modules
   upgrade             preview or stage embedded config updates (offline)
-  explain             explain an archcheck rule (ARCH001-ARCH005)
+  explain             explain a rule ID offline (ARCH001-ARCH005, gate tags, linters; --list [--category all|archcheck|gate|linter])
   version             print gek version and supported toolchain versions
 
 Run "gek <subcommand> --help" for command flags.
@@ -505,13 +505,15 @@ func runUpgrade(ctx context.Context, args []string, stdout, stderr io.Writer) in
 }
 
 func runExplain(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("explain", stderr, "explain [--list | [--format text|json|markdown] <RULE_ID>]")
+	fs := newFlagSet("explain", stderr, "explain [--list [--category all|archcheck|gate|linter]] [--format text|json|markdown] [<RULE_ID>]")
 	var list bool
-	var format string
-	fs.BoolVar(&list, "list", false, "list all archcheck rule IDs")
+	var format, category string
+	fs.BoolVar(&list, "list", false, "list rule IDs (optionally filtered by --category)")
 	fs.StringVar(&format, "format", "text", "text | json | markdown")
+	fs.StringVar(&category, "category", "", "all | archcheck | gate | linter (only with --list)")
 	// Accept flags after the rule ID too (e.g. "gek explain ARCH002 --format json").
 	var flagArgs, posArgs []string
+	valueFlags := map[string]bool{"-format": true, "--format": true, "-category": true, "--category": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -520,7 +522,7 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
 			flagArgs = append(flagArgs, a)
-			if (a == "-format" || a == "--format") && i+1 < len(args) {
+			if valueFlags[a] && i+1 < len(args) {
 				i++
 				flagArgs = append(flagArgs, args[i])
 			}
@@ -534,12 +536,28 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	categorySet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "category" {
+			categorySet = true
+		}
+	})
+	if categorySet && !list {
+		fmt.Fprintln(stderr, "gek: --category requires --list")
+		return 2
+	}
 	if list || fs.NArg() == 0 {
 		if fs.NArg() > 0 {
 			fmt.Fprintln(stderr, "gek: --list does not take a rule ID")
 			return 2
 		}
-		out, err := explain.RenderList(format)
+		var out string
+		var err error
+		if categorySet {
+			out, err = explain.RenderCategoryList(category, format)
+		} else {
+			out, err = explain.RenderList(format)
+		}
 		if err != nil {
 			return emit("", 2, err, stdout, stderr)
 		}
