@@ -409,9 +409,13 @@ func needsArchcheckVersion(r *Report, meta ComparableMeta) bool {
 
 // findingsReasons verifies that the findings array is present and consistent
 // with summary and tool_stats before any delta is computed (report.go:
-// Summary.Total is len(Findings) and severity counts cover blocking/advisory/
-// audit exactly; ToolStats[t].Findings is Summary.ByTool[t]). A stripped or
-// truncated findings array must never turn real findings into "fixed".
+// Summary.Total is len(Findings); per-finding severities must reproduce
+// Summary.Blocking/Advisory/Audit exactly with no unknown severities; when
+// Summary.ByTool is present it must equal the actual per-tool finding counts;
+// when ToolStats is present every tool carrying findings must be marked ran
+// and ToolStats[t].Findings must equal the actual per-tool count). A stripped,
+// truncated, or tampered findings array must never turn real findings into
+// "fixed". Legacy reports that omit by_tool are not cross-checked on by_tool.
 func findingsReasons(side string, r *Report) []string {
 	var out []string
 	if r.Findings == nil {
@@ -428,25 +432,137 @@ func findingsReasons(side string, r *Report) []string {
 		out = append(out, fmt.Sprintf("%s summary breakdown blocking=%d advisory=%d audit=%d does not add up to total %d",
 			side, r.Summary.Blocking, r.Summary.Advisory, r.Summary.Audit, r.Summary.Total))
 	}
-	if len(r.ToolStats) > 0 {
-		sum, negative := 0, false
-		for _, st := range r.ToolStats {
-			if st.Findings < 0 {
-				negative = true
-				continue
-			}
-			if st.Ran {
-				sum += st.Findings
-			}
+	sevCount, toolCount, perFinding := perFindingCounts(r.Findings)
+	for _, reason := range perFinding {
+		out = append(out, side+" "+reason)
+	}
+	out = append(out, severityBreakdownReasons(side, r.Summary, sevCount)...)
+	out = append(out, byToolReasons(side, r.Summary.ByTool, toolCount)...)
+	out = append(out, toolStatsReasons(side, r, toolCount)...)
+	return out
+}
+
+// perFindingCounts tallies severities and tools over the findings, rejecting
+// unknown severities and findings without a tool attribution (reasons are
+// prefixed with the side by the caller).
+func perFindingCounts(findings []Finding) (sevCount, toolCount map[string]int, reasons []string) {
+	sevCount = map[string]int{}
+	toolCount = map[string]int{}
+	for _, f := range findings {
+		switch f.Severity {
+		case "blocking", "advisory", "audit":
+			sevCount[f.Severity]++
+		default:
+			reasons = append(reasons, fmt.Sprintf("finding %q has unknown severity %q", f.Message, f.Severity))
 		}
-		if negative {
-			out = append(out, fmt.Sprintf("%s tool_stats has negative findings counts", side))
+		if f.Tool == "" {
+			reasons = append(reasons, fmt.Sprintf("finding %q has an empty tool field", f.Message))
+			continue
 		}
-		if sum != r.Summary.Total {
-			out = append(out, fmt.Sprintf("%s tool_stats findings sum %d does not match summary.total %d", side, sum, r.Summary.Total))
+		toolCount[f.Tool]++
+	}
+	return sevCount, toolCount, reasons
+}
+
+// severityBreakdownReasons requires the per-finding severity tally to
+// reproduce Summary.Blocking/Advisory/Audit exactly.
+func severityBreakdownReasons(side string, summary Summary, sevCount map[string]int) []string {
+	var out []string
+	for _, sev := range []struct {
+		key   string
+		count int
+	}{
+		{"blocking", summary.Blocking},
+		{"advisory", summary.Advisory},
+		{"audit", summary.Audit},
+	} {
+		if sevCount[sev.key] != sev.count {
+			out = append(out, fmt.Sprintf("%s summary.%s=%d does not match %d findings with that severity",
+				side, sev.key, sev.count, sevCount[sev.key]))
 		}
 	}
 	return out
+}
+
+// byToolReasons requires Summary.ByTool, when present (a non-nil map, so an
+// explicit empty object is checked too), to equal the actual per-tool finding
+// counts. Legacy reports that omit the key (nil) are not cross-checked.
+func byToolReasons(side string, byTool map[string]int, toolCount map[string]int) []string {
+	var out []string
+	if byTool == nil {
+		return out
+	}
+	for _, tool := range sortedIntKeys(byTool) {
+		if toolCount[tool] != byTool[tool] {
+			out = append(out, fmt.Sprintf("%s summary.by_tool[%q]=%d does not match %d findings from that tool",
+				side, tool, byTool[tool], toolCount[tool]))
+		}
+	}
+	for _, tool := range sortedIntKeys(toolCount) {
+		if _, ok := byTool[tool]; !ok {
+			out = append(out, fmt.Sprintf("%s summary.by_tool missing tool %q with %d findings", side, tool, toolCount[tool]))
+		}
+	}
+	return out
+}
+
+// toolStatsReasons verifies ran-tool marking and per-tool findings counts in
+// ToolStats against the actual per-tool tally, plus the aggregate sum check.
+// Ran tools must carry exactly the actual findings count (zero included);
+// tools claiming findings without ran: true are flagged.
+func toolStatsReasons(side string, r *Report, toolCount map[string]int) []string {
+	var out []string
+	if len(r.ToolStats) == 0 {
+		return out
+	}
+	sum, negative := 0, false
+	for _, tool := range sortedToolStatKeys(r.ToolStats) {
+		st := r.ToolStats[tool]
+		switch {
+		case st.Findings < 0:
+			negative = true
+			continue
+		case st.Ran:
+			sum += st.Findings
+			if st.Findings != toolCount[tool] {
+				out = append(out, fmt.Sprintf("%s tool_stats[%q].findings=%d does not match %d findings from that tool",
+					side, tool, st.Findings, toolCount[tool]))
+			}
+		case st.Findings > 0:
+			out = append(out, fmt.Sprintf("%s tool_stats[%q] claims %d findings but is not marked ran", side, tool, st.Findings))
+		}
+	}
+	if negative {
+		out = append(out, fmt.Sprintf("%s tool_stats has negative findings counts", side))
+	}
+	if sum != r.Summary.Total {
+		out = append(out, fmt.Sprintf("%s tool_stats findings sum %d does not match summary.total %d", side, sum, r.Summary.Total))
+	}
+	for _, tool := range sortedIntKeys(toolCount) {
+		st, ok := r.ToolStats[tool]
+		if !ok || !st.Ran {
+			out = append(out, fmt.Sprintf("%s tool_stats does not mark tool %q (%d findings) as ran", side, tool, toolCount[tool]))
+		}
+	}
+	return out
+}
+
+func sortedIntKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sortedToolStatKeys(m map[string]ToolStat) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func toolStatReasons(b, c *Report) []string {
