@@ -1,0 +1,16 @@
+version: 1
+exclude_generated: true
+package_layout:
+  enabled: true
+  severity: blocking
+  ignore_tests: false
+  allowed_packages:
+    - "**/layout/domain"
+    - "**/layout/domain/**"
+boundaries:
+  - name: "unrelated-boundary"
+    from:
+      - "**/never_matches/**"
+    deny_imports:
+      - "database/sql"
+    reason: "unrelated"

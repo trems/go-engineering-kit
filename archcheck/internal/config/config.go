@@ -48,6 +48,9 @@ type Config struct {
 	DomainFields      DomainFieldsConfig `yaml:"domainfields"`
 	PassThrough       PassThroughConfig  `yaml:"passthrough"`
 	Boundaries        []Boundary         `yaml:"boundaries"`
+	// PackageLayout is the opt-in allowlist requiring every package to match
+	// an allowed layer pattern; nil (omitted block) keeps legacy behavior.
+	PackageLayout *PackageLayoutConfig `yaml:"package_layout"`
 	// ArchitectureSummary is an optional one-line description of the intended
 	// architecture, appended to [ARCH004] diagnostics for agent context.
 	ArchitectureSummary string `yaml:"architecture_summary"`
@@ -92,6 +95,31 @@ type PassThroughConfig struct {
 	IgnoreTests  bool     `yaml:"ignore_tests"`
 	AllowInPaths []string `yaml:"allow_in_paths"`
 	IgnoreFuncs  []string `yaml:"ignore_funcs"`
+}
+
+// ReservedUnlistedPackageBoundary is the boundary name used internally by the
+// opt-in package_layout allowlist; it may not be declared in boundaries when
+// a package_layout block is present.
+const ReservedUnlistedPackageBoundary = "unlisted-package"
+
+// PackageLayoutConfig configures the opt-in [ARCH004] package layout
+// allowlist: every analyzed package must match allowed_packages.
+type PackageLayoutConfig struct {
+	Enabled         bool     `yaml:"enabled"`
+	Severity        Severity `yaml:"severity"`
+	IgnoreTests     bool     `yaml:"ignore_tests"`
+	AllowedPackages []string `yaml:"allowed_packages"`
+	Reason          string   `yaml:"reason"`
+}
+
+// EffectiveSeverity returns the package_layout reporting tier. A nil config
+// or an omitted/disabled block is off; an enabled block without an explicit
+// severity defaults to blocking.
+func (p *PackageLayoutConfig) EffectiveSeverity() Severity {
+	if p == nil || !p.Enabled {
+		return SeverityOff
+	}
+	return effectiveSeverity(true, p.Severity)
 }
 
 // Boundary is one [ARCH004] domainboundary import rule.
@@ -365,6 +393,31 @@ func Parse(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, &check); err != nil {
 		return nil, err
 	}
+	// package_layout string fields must arrive as strings: yaml.v3 silently
+	// coerces ints/bools into string fields, so re-decode through labeled
+	// strict-string wrappers (alias/merge-key resolved) to fail closed on
+	// non-string values while naming the offending field.
+	var layoutCheck struct {
+		PackageLayout *struct {
+			Severity        plSeverity  `yaml:"severity"`
+			Reason          plReason    `yaml:"reason"`
+			AllowedPackages []plPattern `yaml:"allowed_packages"`
+		} `yaml:"package_layout"`
+	}
+	if err := yaml.Unmarshal(data, &layoutCheck); err != nil {
+		return nil, err
+	}
+	// Null sequence elements bypass UnmarshalYAML (yaml.v3 zeroes them), so
+	// allowed_packages element tags are checked against the node tree.
+	if err := checkLayoutElementTags(data); err != nil {
+		return nil, err
+	}
+	// An explicit null block ("package_layout:" or "package_layout: null") is
+	// a present disabled block, not an omitted one: the reserved boundary
+	// name check must still apply.
+	if cfg.PackageLayout == nil && topMappingKey(data, "package_layout") {
+		cfg.PackageLayout = &PackageLayoutConfig{}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -377,13 +430,177 @@ func Parse(data []byte) (*Config, error) {
 type strictString string
 
 func (s *strictString) UnmarshalYAML(n *yaml.Node) error {
+	return strictStringField("architecture_summary", n, (*string)(s))
+}
+
+// strictStringField fails closed on non-string YAML scalars, naming field.
+func strictStringField(field string, n *yaml.Node, dst *string) error {
 	switch n.ShortTag() {
 	case "!!str", "!!null":
-		*s = strictString(n.Value)
+		*dst = n.Value
 		return nil
 	default:
-		return fmt.Errorf("architecture_summary must be a string (got %s)", n.ShortTag())
+		return fmt.Errorf("%s must be a string (got %s)", field, n.ShortTag())
 	}
+}
+
+// Labeled strict-string wrappers for package_layout so type errors name the
+// actual field instead of architecture_summary.
+type plSeverity string
+
+func (s *plSeverity) UnmarshalYAML(n *yaml.Node) error {
+	return strictStringField("package_layout.severity", n, (*string)(s))
+}
+
+type plReason string
+
+func (r *plReason) UnmarshalYAML(n *yaml.Node) error {
+	return strictStringField("package_layout.reason", n, (*string)(r))
+}
+
+type plPattern string
+
+func (p *plPattern) UnmarshalYAML(n *yaml.Node) error {
+	if n.ShortTag() == "!!null" {
+		// Optional scalars may be null; allowlist elements must be strings.
+		return fmt.Errorf("package_layout.allowed_packages must be a string (got !!null)")
+	}
+	return strictStringField("package_layout.allowed_packages", n, (*string)(p))
+}
+
+// topMappingKey reports whether the document's top-level mapping has key,
+// resolving aliases and '<<' merge mappings (a direct key wins over merges).
+func topMappingKey(data []byte, key string) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	root := documentRoot(&doc)
+	if root == nil {
+		return false
+	}
+	return mappingHasKey(root, key, map[*yaml.Node]bool{})
+}
+
+func documentRoot(doc *yaml.Node) *yaml.Node {
+	node := doc
+	for node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return nil
+		}
+		node = node.Content[0]
+	}
+	return node
+}
+
+// deref follows AliasNode chains with a cycle guard.
+func derefNode(n *yaml.Node, visited map[*yaml.Node]bool) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		if n.Alias == nil || visited[n] {
+			return nil
+		}
+		visited[n] = true
+		n = n.Alias
+	}
+	return n
+}
+
+// mappingHasKey reports whether mapping node n has key, including via '<<'
+// merge mappings (single mapping or sequence of mappings).
+func mappingHasKey(n *yaml.Node, key string, visited map[*yaml.Node]bool) bool {
+	n = derefNode(n, visited)
+	if n == nil || n.Kind != yaml.MappingNode || visited[n] {
+		return false
+	}
+	visited[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value == key {
+			return true
+		}
+		if k.Value != "<<" {
+			continue
+		}
+		// '<<' may hold one mapping or a sequence of mappings.
+		if m := derefNode(v, visited); m != nil && m.Kind == yaml.SequenceNode {
+			for _, e := range m.Content {
+				if mappingHasKey(e, key, visited) {
+					return true
+				}
+			}
+			continue
+		}
+		if mappingHasKey(v, key, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// mappingLookup returns the value node for key, preferring a direct key over
+// '<<' merge mappings per YAML merge semantics, and resolving aliases.
+func mappingLookup(n *yaml.Node, key string, visited map[*yaml.Node]bool) *yaml.Node {
+	n = derefNode(n, visited)
+	if n == nil || n.Kind != yaml.MappingNode || visited[n] {
+		return nil
+	}
+	visited[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value != "<<" {
+			continue
+		}
+		// '<<' may hold one mapping or a sequence of mappings.
+		if m := derefNode(n.Content[i+1], visited); m != nil && m.Kind == yaml.SequenceNode {
+			for _, e := range m.Content {
+				if got := mappingLookup(e, key, visited); got != nil {
+					return got
+				}
+			}
+			continue
+		}
+		if got := mappingLookup(n.Content[i+1], key, visited); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+// checkLayoutElementTags rejects non-string package_layout.allowed_packages
+// sequence elements — including explicit nulls and elements arriving via
+// aliases or '<<' merge mappings — where yaml.v3 would silently zero them.
+func checkLayoutElementTags(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	root := documentRoot(&doc)
+	if root == nil || root.Kind != yaml.MappingNode {
+		return nil
+	}
+	visited := map[*yaml.Node]bool{}
+	pl := mappingLookup(root, "package_layout", visited)
+	if pl == nil {
+		return nil
+	}
+	seq := derefNode(mappingLookup(pl, "allowed_packages", visited), visited)
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, e := range seq.Content {
+		if el := derefNode(e, visited); el == nil || el.ShortTag() != "!!str" {
+			tag := "!!null"
+			if el != nil {
+				tag = el.ShortTag()
+			}
+			return fmt.Errorf("package_layout.allowed_packages must be a string (got %s)", tag)
+		}
+	}
+	return nil
 }
 
 // Validate checks semantic constraints and glob syntax.
@@ -444,12 +661,36 @@ func (c *Config) validateRules() error {
 			return err
 		}
 	}
+	if c.PackageLayout != nil {
+		if err := c.validatePackageLayout(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Config) validatePackageLayout() error {
+	pl := c.PackageLayout
+	// Patterns are validated even when disabled so enabling later cannot
+	// hide malformed globs.
+	if err := validatePatterns("package_layout.allowed_packages", pl.AllowedPackages); err != nil {
+		return err
+	}
+	if err := validateRuleSeverity("package_layout", pl.Enabled, pl.Severity); err != nil {
+		return err
+	}
+	if pl.Enabled && len(pl.AllowedPackages) == 0 {
+		return errors.New("package_layout.allowed_packages must list at least one package pattern when package_layout is enabled")
+	}
 	return nil
 }
 
 func (c *Config) validateBoundaries() error {
 	seen := make(map[string]bool, len(c.Boundaries))
 	for i, b := range c.Boundaries {
+		if c.PackageLayout != nil && b.Name == ReservedUnlistedPackageBoundary {
+			return fmt.Errorf("boundaries[%d].name %q is reserved by package_layout; rename the boundary or remove the package_layout block", i, ReservedUnlistedPackageBoundary)
+		}
 		if err := validateBoundary(i, b, seen); err != nil {
 			return err
 		}

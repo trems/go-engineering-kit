@@ -1,0 +1,8 @@
+version: 1
+architecture_summary: "transport -> service\n  -> domain"
+package_layout:
+  enabled: true
+  severity: advisory
+  allowed_packages:
+    - "**/layout/domain"
+boundaries: []

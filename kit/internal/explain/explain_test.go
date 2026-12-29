@@ -273,6 +273,12 @@ func collectTags(out map[string]bool, prefix string, st *ast.StructType, all map
 			if sub, ok := all[ft.Name]; ok {
 				collectTags(out, full, sub, all)
 			}
+		case *ast.StarExpr:
+			if id, ok := ft.X.(*ast.Ident); ok {
+				if sub, ok := all[id.Name]; ok {
+					collectTags(out, full, sub, all)
+				}
+			}
 		case *ast.ArrayType:
 			if id, ok := ft.Elt.(*ast.Ident); ok {
 				if sub, ok := all[id.Name]; ok {

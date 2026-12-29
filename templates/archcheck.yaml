@@ -178,3 +178,17 @@ boundaries:
 #   ignore_tests: false
 #   allow_in_paths: []
 #   ignore_funcs: []
+
+# Opt-in [ARCH004] package layout allowlist: every analyzed package must match
+# one of the allowed globs (matched against the package import path) or it is
+# reported as an unlisted package. While a package_layout block is present the
+# boundaries[].name "unlisted-package" is reserved. Omitted = disabled.
+# Set enabled: true and severity: blocking when ready to enforce.
+# package_layout:
+#   enabled: false
+#   severity: off
+#   ignore_tests: false
+#   allowed_packages:
+#     - "**/internal/domain"
+#     - "**/internal/domain/**"
+#   reason: "declare new packages explicitly in an allowed layer"

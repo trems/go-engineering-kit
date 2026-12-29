@@ -132,8 +132,8 @@ type OrderView struct {
 			ID:              "ARCH004",
 			Name:            "domainboundary",
 			DefaultSeverity: "blocking",
-			Summary:         "Enforce config-driven package import boundaries declared under boundaries in archcheck.yaml.",
-			Reason:          "Explicit import rules keep core/domain packages independent of databases, HTTP transports, CLIs, and outer layers across any repository layout (internal/domain, pkg/core, etc.). Each boundary states its own reason so diagnostics explain the architectural constraint, and every matching boundary reports independently.",
+			Summary:         "Enforce config-driven package import boundaries declared under boundaries, plus the opt-in package_layout allowlist requiring every package to belong to a declared layer, in archcheck.yaml.",
+			Reason:          "Explicit import rules keep core/domain packages independent of databases, HTTP transports, CLIs, and outer layers across any repository layout (internal/domain, pkg/core, etc.). Each boundary states its own reason so diagnostics explain the architectural constraint, and every matching boundary reports independently. Diagnostics carry the raw [ARCH004] wire prefix; severity overrides for the layout allowlist use the qualified ARCH004:unlisted-package rule ID, and unlisted-package is a reserved boundaries[].name whenever a package_layout block is present. The layout check is opt-in: omitting package_layout keeps legacy behavior and never inserts ARCH004:unlisted-package.",
 			BadExample: `// package internal/domain (matched by from: ["**/domain", "**/domain/**"])
 import (
 	"database/sql" // denied by domain-no-infra
@@ -145,7 +145,7 @@ type TaskRepository interface {
 }
 
 // package internal/storage — implements TaskRepository using database/sql`,
-			Fix: "Move infrastructure or outer-layer imports into an adapter/storage/transport package and invert the dependency via a port interface in the allowed package. If an import is genuinely intentional, add a narrow entry to boundaries[].allow_imports (or adjust boundaries[].from / boundaries[].reason) in archcheck.yaml.",
+			Fix: "Move infrastructure or outer-layer imports into an adapter/storage/transport package and invert the dependency via a port interface in the allowed package. If an import is genuinely intentional, add a narrow entry to boundaries[].allow_imports (or adjust boundaries[].from / boundaries[].reason) in archcheck.yaml. For an unlisted-package layout finding, move the package into a declared layer or deliberately review and update package_layout.allowed_packages. Diff scope: a newly added package and a pure move into an unlisted package are flagged by gek diff; hunk filtering applies to pre-existing packages (unrelated edits in a pre-existing unlisted package are not flagged unless the package-clause line is in the diff).",
 			ConfigOptions: []string{
 				"boundaries[].name: string (required, unique) — rule identifier (overridable via ARCH004:<name>)",
 				"boundaries[].from: []string (required) — importer package globs",
@@ -154,6 +154,11 @@ type TaskRepository interface {
 				"boundaries[].severity: blocking | advisory | audit | off (default blocking)",
 				"boundaries[].ignore_tests: bool (default false) — skip *_test.go for this boundary only",
 				"boundaries[].reason: string — rationale printed in diagnostics",
+				"package_layout.enabled: bool (default false) — opt-in allowlist; omitted block or omitted enabled keeps it off",
+				"package_layout.severity: blocking | advisory | audit | off (default blocking when enabled; non-off severity when disabled is an error)",
+				"package_layout.ignore_tests: bool (default false) — skip *_test.go for the layout check only, independent of boundaries[].ignore_tests",
+				"package_layout.allowed_packages: []string (required, non-empty when enabled) — package globs matched via config.MatchAny against the import path; validated even when disabled",
+				"package_layout.reason: string — rationale printed in layout diagnostics",
 				"exclude_generated: bool (default true), exclude_tests: bool (default false), exclude_paths: []string",
 			},
 		},

@@ -3,6 +3,8 @@ package analyzers
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -29,6 +31,11 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 	pkgPath := pass.Pkg.Path()
 	archSummary := strings.Join(strings.Fields(cfg.ArchitectureSummary), " ")
 	applicable := applicableBoundaries(cfg.Boundaries, pkgPath)
+	// The layout check runs independently of applicableBoundaries so empty or
+	// non-matching boundaries lists cannot bypass it.
+	if cfg.PackageLayout.EffectiveSeverity() != config.SeverityOff {
+		checkPackageLayout(pass, cfg, minSev, pkgPath, archSummary)
+	}
 	if len(applicable) == 0 {
 		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
@@ -43,6 +50,39 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
+}
+
+// checkPackageLayout reports the package itself as an unlisted package when
+// its import path matches no package_layout.allowed_packages pattern. The
+// diagnostic anchors at the package clause of the lexicographically first
+// eligible file, independent of pass.Files order.
+func checkPackageLayout(pass *analysis.Pass, cfg *config.Config, minSev config.Severity, pkgPath, archSummary string) {
+	pl := cfg.PackageLayout
+	if config.MatchAny(pl.AllowedPackages, pkgPath) {
+		return
+	}
+	var anchor token.Pos
+	firstName := ""
+	for _, file := range pass.Files {
+		filename := filenameOf(pass, file)
+		if cfg.ShouldSkipFileFor(filename, pkgPath, file, pl.IgnoreTests) {
+			continue
+		}
+		if firstName == "" || filepath.ToSlash(filename) < filepath.ToSlash(firstName) {
+			firstName = filename
+			anchor = file.Package
+		}
+	}
+	if anchor == token.NoPos {
+		return // no eligible files (generated/test-only/excluded package)
+	}
+	reason := strings.TrimSpace(pl.Reason)
+	if reason == "" {
+		reason = "package is not listed in package_layout.allowed_packages"
+	}
+	reportf(pass, pl.EffectiveSeverity(), minSev, anchor, RuleDomainBoundary,
+		"domainboundary (unlisted-package): package %s is not in package_layout.allowed_packages: %s; move it into an allowed layer or deliberately review and update package_layout in archcheck.yaml%s",
+		pkgPath, reason, architectureSuffix(archSummary))
 }
 
 func applicableBoundaries(all []config.Boundary, pkgPath string) []config.Boundary {

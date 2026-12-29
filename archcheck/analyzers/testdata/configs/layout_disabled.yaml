@@ -1,0 +1,6 @@
+version: 1
+package_layout:
+  enabled: false
+  allowed_packages:
+    - "**/layout/domain"
+boundaries: []
