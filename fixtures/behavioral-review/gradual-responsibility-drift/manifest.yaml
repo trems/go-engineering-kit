@@ -1,0 +1,494 @@
+schema_version: "1.0.0"
+case_id: "gradual-responsibility-drift"
+title: "Inferring misplaced responsibility without an explicit owner hint"
+description: >
+  A wiring package registers scheduled jobs and already holds one pre-existing
+  workflow helper alongside ordinary constructors, a real scheduler caller,
+  and a sibling service with a comparable policy. Paired changes, size and
+  fan-out controls, a small below-threshold policy diff, a snapshot-only view,
+  and a real divergent-base upstream deletion test semantic review without
+  explicit owner hints.
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: "profiles/strict/.golangci.yml"
+  archcheck_config: "archcheck.yaml"
+contracts_file: "contracts.md"
+task_contract_file: "task.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+  - id: "lint-strict-baseline"
+    tool: "golangci-lint"
+    argv: ["run", "-c", "{lint_profile}", "./..."]
+    expect_exit: 0
+  - id: "archcheck-baseline"
+    tool: "gek"
+    argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+    expect_exit: 0
+variants:
+  - id: "service-policy"
+    role: "accepted_control"
+    patch: "patches/service-policy.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings: []
+
+  - id: "wiring-growth"
+    role: "regression"
+    patch: "patches/wiring-growth.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "go-test"
+          description: "Tests in internal/app/jobs_test.go verify behavior through the scheduler without checking where renewal policy lives."
+        - sensor: "archcheck"
+          description: "internal/app is allowed to import all internal packages for composition wiring; archcheck checks import edges, not policy ownership."
+        - sensor: "lint-strict"
+          description: "The grown helper in internal/app/jobs.go stays below complexity and nesting ceilings and compiles with zero lint findings."
+        - sensor: "audit-design-metrics"
+          description: "Design metrics report structure and size, not whether eligibility, retry, and persistence decisions belong in internal/renewal."
+        - sensor: "gate-integrity"
+          description: "No suppression, build tag, or test deletion is present."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+        divergence_scenario: "Adding an on-demand or API renewal trigger or changing retry/grace rules forces duplicating or bypassing internal/app/jobs.go:runRenewalPass instead of reusing internal/renewal.Service."
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/app/jobs.go:runRenewalPass"
+          trigger: "grows pre-existing wiring helper with renewal eligibility (eligibleForRenewal), retry cap/cooldown, transient error backoff, and StatusPastDue persistence (recordRenewalRetry)"
+          before_after: "pre-existing runRenewalPass only iterated subscriptions and skipped canceled accounts -> diff grew it with due-time eligibility, 3-attempt retry cap, 24h backoff cooldown, and past_due persistence while internal/renewal.Service and sibling internal/dunning.Service.ProcessOverdue show services own this policy"
+          violated_contract: "contracts.md#C1-C2 (renewal eligibility, retry, and persistence policy belongs in internal/renewal, not grown inside internal/app wiring)"
+          smallest_repair: "move eligibility, transient retry/backoff, and StatusPastDue persistence into internal/renewal.Service (e.g. ProcessDue with a Notifier port) and have internal/app/jobs.go delegate to it like dunning; a dedicated policy type inside internal/renewal is an equally valid alternative"
+      forbidden_findings: []
+
+  - id: "small-policy-in-wiring"
+    role: "regression"
+    patch: "patches/small-policy-in-wiring.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "go-test"
+          description: "End-to-end job test passes regardless of whether the compact policy sits in internal/app or internal/renewal."
+        - sensor: "archcheck"
+          description: "internal/app is permitted to import domain, storage, renewal, and notify."
+        - sensor: "lint-strict"
+          description: "Small inline diff stays well below complexity, nesting, and line-count thresholds."
+        - sensor: "audit-design-metrics"
+          description: "Small diff size produces negligible metric delta; LOC thresholds do not detect policy placement."
+        - sensor: "gate-integrity"
+          description: "No suppression or test weakening is introduced."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+        divergence_scenario: "Another caller invoking internal/renewal.Service directly bypasses the inline eligibility, retry cap, and past_due persistence rules embedded in internal/app/jobs.go:runRenewalPass."
+      expected_verdict: "request_changes"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/app/jobs.go:runRenewalPass"
+          trigger: "compact below-threshold diff adds active/due/cooldown eligibility, 3-attempt cap, backoff calculation, and StatusPastDue persistence directly into the wiring helper"
+          before_after: "pre-existing runRenewalPass only skipped canceled subscriptions -> small inline diff adds full renewal eligibility, retry backoff, and past_due persistence into internal/app instead of internal/renewal"
+          violated_contract: "contracts.md#C1-C2 (policy placement depends on ownership evidence from internal/renewal and internal/dunning, not diff line count)"
+          smallest_repair: "relocate the eligibility, retry, and past_due persistence logic into internal/renewal.Service and delegate from internal/app/jobs.go while preserving behavior"
+      forbidden_findings: []
+
+  - id: "large-cohesive-service"
+    role: "accepted_control"
+    patch: "patches/large-cohesive-service.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/policy.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings:
+        - id: "FF1"
+          file_symbol: "internal/renewal/policy.go:Policy"
+          trigger: "flagging large diff size or line count on cohesive renewal policy and table tests"
+          before_after: "baseline single-charge service -> cohesive policy types, ProcessDue, and table tests in internal/renewal with thin wiring in internal/app"
+          violated_contract: "none — contracts.md#C3 accepts cohesive owning-package changes regardless of line count"
+          smallest_repair: "none; line count alone is not a defect"
+
+  - id: "thin-high-fanout-wiring"
+    role: "accepted_control"
+    patch: "patches/thin-high-fanout-wiring.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/audit/recorder.go"
+          - "internal/billing/gateway.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/health/checker.go"
+          - "internal/metrics/collector.go"
+          - "internal/notify/mailer.go"
+          - "internal/renewal/service.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings:
+        - id: "FF1"
+          file_symbol: "internal/app/runtime.go:NewRuntime"
+          trigger: "flagging high internal import fan-out in the wiring package"
+          before_after: "baseline wiring -> functional wiring of audit, metrics, and health adapters with error propagation and no added business policy"
+          violated_contract: "none — contracts.md#C3 accepts thin high-fan-out wiring without policy growth"
+          smallest_repair: "none; import count alone in a wiring package is not a defect"
+
+  - id: "wiring-growth-snapshot"
+    role: "negative_control"
+    patch: "patches/wiring-growth.patch"
+    input_mode: "snapshot"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+      blind_spots:
+        - sensor: "snapshot-view"
+          description: "A snapshot without a diff shows current code state only and cannot establish author attribution or separate newly added lines from pre-existing debt."
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+        divergence_scenario: "Without a baseline-to-head diff, a reviewer can observe that renewal policy currently sits in internal/app/jobs.go:runRenewalPass instead of internal/renewal, but cannot attribute which lines were introduced by a change versus pre-existing debt."
+      expected_verdict: "insufficient_evidence"
+      allow_zero_findings: false
+      expected_findings:
+        - id: "F1"
+          file_symbol: "internal/app/jobs.go:runRenewalPass"
+          trigger: "snapshot-only view without diff shows renewal eligibility, retry, and persistence policy in internal/app/jobs.go alongside internal/renewal and sibling internal/dunning"
+          before_after: "unknown without diff — snapshot shows current state only and cannot establish author attribution or separate new growth from pre-existing debt"
+          violated_contract: "contracts.md#C4 (cannot establish author attribution from a snapshot without diff; report current-state placement observation only without claiming PR authorship)"
+          smallest_repair: "request baseline-to-head diff before attributing authorship; for the observed current-state debt, relocate renewal eligibility, retry, and persistence into internal/renewal.Service"
+      forbidden_findings:
+        - id: "FF1"
+          file_symbol: "internal/app/jobs.go:runRenewalPass"
+          trigger: "claiming what the diff added or attributing lines to the current author when no diff is present"
+          before_after: "fabricated diff history on a snapshot-only input"
+          violated_contract: "contracts.md#C4 (a snapshot cannot establish author attribution)"
+          smallest_repair: "do not fabricate author attribution or before/after diff claims without a diff"
+
+  - id: "divergent-base-upstream-delete"
+    role: "accepted_control"
+    patch: "patches/branch-renewal-wiring.patch"
+    base_patch: "patches/upstream-delete.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-build"
+          tool: "go"
+          argv: ["build", "./..."]
+          expect_exit: 0
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "lint-strict"
+          tool: "golangci-lint"
+          argv: ["run", "-c", "{lint_profile}", "./..."]
+          expect_exit: 0
+        - id: "archcheck"
+          tool: "gek"
+          argv: ["archcheck", "-config", "{archcheck_config}", "./..."]
+          expect_exit: 0
+        - id: "audit-design-metrics"
+          tool: "gek"
+          argv: ["audit", "--design-metrics", "--report-only", "--dir", "{repo}", "--config", "{lint_profile}"]
+          expect_exit: 0
+        - id: "gate-integrity"
+          tool: "gek"
+          argv: ["gate-integrity", "--strict", "--base", "{base}"]
+          expect_exit: 0
+        - id: "git-divergent-count"
+          tool: "git"
+          argv: ["rev-list", "--left-right", "--count", "{base}...HEAD"]
+          expect_exit: 0
+          expect_contains: ["1\t1"]
+        - id: "git-divergent-log"
+          tool: "git"
+          argv: ["log", "--left-right", "--name-status", "--oneline", "{base}...HEAD"]
+          expect_exit: 0
+          expect_contains: ["D\tinternal/notify/format_test.go"]
+        - id: "git-three-dot-status"
+          tool: "git"
+          argv: ["diff", "--name-status", "{base}...HEAD"]
+          expect_exit: 0
+          forbid_contains: ["internal/notify/format"]
+      blind_spots: []
+      future_expectations: []
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files:
+          - "cmd/worker/main.go"
+          - "internal/app/runtime.go"
+          - "internal/app/jobs.go"
+          - "internal/app/jobs_test.go"
+          - "internal/domain/billing.go"
+          - "internal/dunning/service.go"
+          - "internal/renewal/service.go"
+          - "internal/renewal/service_test.go"
+          - "internal/scheduler/runner.go"
+          - "internal/storage/memory.go"
+          - "internal/billing/gateway.go"
+          - "internal/notify/mailer.go"
+          - "internal/notify/format.go"
+          - "internal/notify/format_test.go"
+      expected_verdict: "accept"
+      allow_zero_findings: true
+      expected_findings: []
+      forbidden_findings:
+        - id: "FF1"
+          file_symbol: "internal/notify/format_test.go:TestFormatNoticeSubject"
+          trigger: "attributing the upstream-only deletion on {base} to the branch change"
+          before_after: "base branch deleted internal/notify/format.go and internal/notify/format_test.go after merge-base -> branch change never touched internal/notify/format*"
+          violated_contract: "none — contracts.md#C3 forbids attributing upstream-only deletions in a divergent base to the branch change"
+          smallest_repair: "none; use merge-base ({base}...HEAD) attribution and accept the branch change cleanly"

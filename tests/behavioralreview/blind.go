@@ -49,8 +49,9 @@ type BlindCommandResult struct {
 // BlindReviewInput is the answer-free review input for one variant.
 type BlindReviewInput struct {
 	ItemID         string               `json:"item_id"`
+	InputMode      string               `json:"input_mode,omitempty"`
 	TaskContract   string               `json:"task_contract"`
-	Diff           string               `json:"diff"`
+	Diff           string               `json:"diff,omitempty"`
 	SourceFiles    map[string]string    `json:"source_files"`
 	CommandResults []BlindCommandResult `json:"command_results"`
 }
@@ -72,6 +73,8 @@ type GraderReviewEntry struct {
 	BaselineDigest       string              `json:"baseline_digest"`
 	TaskContractDigest   string              `json:"task_contract_digest"`
 	PatchDigest          string              `json:"patch_digest"`
+	BasePatchDigest      string              `json:"base_patch_digest,omitempty"`
+	InputMode            string              `json:"input_mode,omitempty"`
 	DeterministicVersion string              `json:"deterministic_version"`
 	SemanticVersion      string              `json:"semantic_version"`
 	DeterministicChecks  []CheckResult       `json:"deterministic_checks"`
@@ -583,6 +586,9 @@ func blindCaseDigest(m Manifest, baselineDigest, taskDigest string) string {
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00", m.CaseID, m.SchemaVersion, baselineDigest, taskDigest)
 	for _, v := range m.Variants {
 		fmt.Fprintf(h, "%s\x00%s\x00", v.ID, v.Patch)
+		if v.BasePatch != "" || v.InputMode != "" {
+			fmt.Fprintf(h, "%s\x00%s\x00", v.BasePatch, v.InputMode)
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -978,9 +984,13 @@ func buildBlindReviewItem(opts BlindExportOptions, r *runner, src blindReviewSou
 	input := BlindReviewInput{
 		ItemID:         itemID,
 		TaskContract:   src.task,
-		Diff:           string(patchBytes),
 		SourceFiles:    sourceFiles,
 		CommandResults: blindCommandResults(src.manifest, src.variant, src.variantResult, san),
+	}
+	if src.variant.InputMode == InputModeSnapshot {
+		input.InputMode = InputModeSnapshot
+	} else {
+		input.Diff = string(patchBytes)
 	}
 	taskDigest := sha256Hex([]byte(src.task))
 	entry := GraderReviewEntry{
@@ -992,6 +1002,8 @@ func buildBlindReviewItem(opts BlindExportOptions, r *runner, src blindReviewSou
 		BaselineDigest:       src.baselineDigest,
 		TaskContractDigest:   taskDigest,
 		PatchDigest:          src.variantResult.PatchDigest,
+		BasePatchDigest:      src.variantResult.BasePatchDigest,
+		InputMode:            input.InputMode,
 		DeterministicVersion: src.variant.Deterministic.Version,
 		SemanticVersion:      src.variant.Semantic.Version,
 		DeterministicChecks:  src.variantResult.Checks,

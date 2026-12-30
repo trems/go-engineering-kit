@@ -1,0 +1,76 @@
+version: 1
+exclude_generated: true
+exclude_paths: []
+protected_packages:
+  - "**/domain"
+ctorbypass:
+  enabled: true
+  constructor_prefixes: ["New"]
+  allow_in_external_tests: false
+  ignore_types: []
+crossconv:
+  enabled: true
+  allow_to_basic: false
+  ignore_types: []
+domainfields:
+  enabled: true
+  dto_marker: "archcheck:dto"
+  require_dto_reason: true
+  ignore_types: []
+boundaries:
+  - name: "domain-no-outer"
+    from:
+      - "**/domain"
+    deny_imports:
+      - "database/sql"
+      - "net/http"
+      - "os/exec"
+      - "**/dunning"
+      - "**/renewal"
+      - "**/storage"
+      - "**/billing"
+      - "**/notify"
+      - "**/audit"
+      - "**/metrics"
+      - "**/health"
+      - "**/scheduler"
+      - "**/app"
+      - "**/cmd"
+    allow_imports: []
+    reason: "domain types stay independent of adapters and orchestration"
+  - name: "adapters-no-services"
+    from:
+      - "**/storage"
+      - "**/billing"
+      - "**/notify"
+      - "**/audit"
+      - "**/metrics"
+      - "**/health"
+      - "**/scheduler"
+    deny_imports:
+      - "database/sql"
+      - "net/http"
+      - "**/dunning"
+      - "**/renewal"
+      - "**/app"
+      - "**/cmd"
+    allow_imports: []
+    reason: "infrastructure adapters do not import application services or wiring"
+  - name: "services-no-adapters"
+    from:
+      - "**/dunning"
+      - "**/renewal"
+    deny_imports:
+      - "database/sql"
+      - "net/http"
+      - "**/storage"
+      - "**/billing"
+      - "**/notify"
+      - "**/audit"
+      - "**/metrics"
+      - "**/health"
+      - "**/scheduler"
+      - "**/app"
+      - "**/cmd"
+    allow_imports: []
+    reason: "services depend on narrow interfaces rather than concrete adapters"

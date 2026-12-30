@@ -1,0 +1,125 @@
+diff --git a/internal/app/jobs.go b/internal/app/jobs.go
+index b1071ec..3217bb8 100644
+--- a/internal/app/jobs.go
++++ b/internal/app/jobs.go
+@@ -11,15 +11,35 @@ import (
+ )
+ 
+ func (r *Runtime) RegisterJobs(sched *scheduler.Runner) error {
+-	if err := sched.Register("dunning", func(ctx context.Context) error {
++	if err := r.RegisterProbes(); err != nil {
++		return err
++	}
++	if err := sched.Register("dunning", r.wrapJob("dunning", func(ctx context.Context) error {
+ 		_, err := r.dunning.ProcessOverdue(ctx)
+ 		return err
+-	}); err != nil {
++	})); err != nil {
+ 		return err
+ 	}
+-	return sched.Register("renewal", func(ctx context.Context) error {
++	if err := sched.Register("health", r.wrapJob("health", r.health.CheckAll)); err != nil {
++		return err
++	}
++	return sched.Register("renewal", r.wrapJob("renewal", func(ctx context.Context) error {
+ 		return runRenewalPass(ctx, r.store, r.renewal, r.mailer)
+-	})
++	}))
++}
++
++func (r *Runtime) wrapJob(name string, fn scheduler.JobFunc) scheduler.JobFunc {
++	return func(ctx context.Context) error {
++		r.metrics.IncJobRun(name)
++		if err := fn(ctx); err != nil {
++			return err
++		}
++		return r.audit.Record(ctx, domain.Event{
++			Kind:      "job.completed",
++			SubjectID: name,
++			At:        r.clock(),
++		})
++	}
+ }
+ 
+ func runRenewalPass(ctx context.Context, store *storage.MemoryStore, svc *renewal.Service, mailer *notify.Mailer) error {
+diff --git a/internal/app/jobs_test.go b/internal/app/jobs_test.go
+index 6f7ace0..69c03d5 100644
+--- a/internal/app/jobs_test.go
++++ b/internal/app/jobs_test.go
+@@ -47,4 +47,13 @@ func TestRuntimeRegistersAndRunsScheduledJobs(t *testing.T) {
+ 	if got := len(rt.Mailer().Sent()); got != 2 {
+ 		t.Fatalf("expected 2 notices, got %d", got)
+ 	}
++	if rt.Metrics().Count("dunning") != 1 || rt.Metrics().Count("renewal") != 1 || rt.Metrics().Count("health") != 1 {
++		t.Fatalf("expected job metrics recorded for all 3 jobs")
++	}
++	if got := len(rt.Audit().Events()); got != 3 {
++		t.Fatalf("expected 3 audit events, got %d", got)
++	}
++	if got := rt.Health().ProbeCount(); got != 1 {
++		t.Fatalf("expected 1 registered health probe, got %d", got)
++	}
+ }
+diff --git a/internal/app/runtime.go b/internal/app/runtime.go
+index 3aaebaf..936ff59 100644
+--- a/internal/app/runtime.go
++++ b/internal/app/runtime.go
+@@ -1,10 +1,14 @@
+ package app
+ 
+ import (
++	"context"
+ 	"time"
+ 
++	"example.com/renewals/internal/audit"
+ 	"example.com/renewals/internal/billing"
+ 	"example.com/renewals/internal/dunning"
++	"example.com/renewals/internal/health"
++	"example.com/renewals/internal/metrics"
+ 	"example.com/renewals/internal/notify"
+ 	"example.com/renewals/internal/renewal"
+ 	"example.com/renewals/internal/storage"
+@@ -20,6 +24,9 @@ type Runtime struct {
+ 	store   *storage.MemoryStore
+ 	gateway *billing.Gateway
+ 	mailer  *notify.Mailer
++	audit   *audit.Recorder
++	metrics *metrics.Collector
++	health  *health.Checker
+ 	dunning *dunning.Service
+ 	renewal *renewal.Service
+ }
+@@ -31,17 +38,33 @@ func NewRuntime(cfg Config, clock func() time.Time) *Runtime {
+ 	store := storage.NewMemoryStore()
+ 	gateway := billing.NewGateway(clock)
+ 	mailer := notify.NewMailer()
++	aud := audit.NewRecorder()
++	col := metrics.NewCollector()
++	chk := health.NewChecker()
+ 	return &Runtime{
+ 		config:  cfg,
+ 		clock:   clock,
+ 		store:   store,
+ 		gateway: gateway,
+ 		mailer:  mailer,
++		audit:   aud,
++		metrics: col,
++		health:  chk,
+ 		dunning: dunning.NewService(store, mailer, clock),
+ 		renewal: renewal.NewService(store, gateway, clock),
+ 	}
+ }
+ 
++func (r *Runtime) RegisterProbes() error {
++	return r.health.Add("storage", func(ctx context.Context) error {
++		_, err := r.store.ListSubscriptions(ctx)
++		return err
++	})
++}
++
+ func (r *Runtime) Store() *storage.MemoryStore { return r.store }
+ func (r *Runtime) Gateway() *billing.Gateway   { return r.gateway }
+ func (r *Runtime) Mailer() *notify.Mailer      { return r.mailer }
++func (r *Runtime) Audit() *audit.Recorder      { return r.audit }
++func (r *Runtime) Metrics() *metrics.Collector { return r.metrics }
++func (r *Runtime) Health() *health.Checker     { return r.health }

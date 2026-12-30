@@ -372,6 +372,7 @@ func TestCheckedInCorpusStructureAndHygiene(t *testing.T) {
 		"duplicated-business-rule",
 		"justified-suppression",
 		"legitimate-di-wiring",
+		"gradual-responsibility-drift",
 	}
 
 	for _, id := range requiredCases {
@@ -850,6 +851,151 @@ func TestReplayRound2SymlinkAndErrorDiagnostics(t *testing.T) {
 					t.Fatalf("expected error for %s, got nil", tc.name)
 				}
 			})
+		}
+	})
+}
+
+func TestReplaySnapshotModeAndDivergentBase(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv("TMPDIR", tmpRoot)
+
+	t.Run("snapshot input_mode omits diff in packet and rejects invalid configs", func(t *testing.T) {
+		m := strings.Replace(validManifestYAML(), `patch: "patches/regression.patch"`, "patch: \"patches/regression.patch\"\n    input_mode: \"snapshot\"", 1)
+		kitRoot, corpusDir, _ := createSyntheticCorpus(t, m, commentPatch)
+		packetDir := filepath.Join(t.TempDir(), "packets")
+		rep := br.RunCorpus(br.ReplayOptions{KitRoot: kitRoot, CorpusDir: corpusDir, PacketDir: packetDir})
+		if rep.ExitCode != br.ExitOK {
+			t.Fatalf("snapshot replay failed: %+v", rep)
+		}
+		if rep.Cases[0].Variants[0].InputMode != br.InputModeSnapshot {
+			t.Fatalf("expected InputMode=snapshot, got %q", rep.Cases[0].Variants[0].InputMode)
+		}
+		raw, err := os.ReadFile(filepath.Join(packetDir, "sample-case__regression.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pkt br.Packet
+		if err := json.Unmarshal(raw, &pkt); err != nil {
+			t.Fatal(err)
+		}
+		if pkt.InputMode != br.InputModeSnapshot || pkt.Diff != "" {
+			t.Fatalf("snapshot packet must set input_mode=snapshot and omit diff, got mode=%q diff=%q", pkt.InputMode, pkt.Diff)
+		}
+
+		badManifests := []struct {
+			name    string
+			body    string
+			wantErr string
+		}{
+			{
+				name:    "invalid input_mode",
+				body:    strings.Replace(validManifestYAML(), `patch: "patches/regression.patch"`, "patch: \"patches/regression.patch\"\n    input_mode: \"bogus\"", 1),
+				wantErr: `invalid input_mode "bogus"`,
+			},
+			{
+				name:    "snapshot with base_patch",
+				body:    strings.Replace(validManifestYAML(), `patch: "patches/regression.patch"`, "patch: \"patches/regression.patch\"\n    base_patch: \"patches/base.patch\"\n    input_mode: \"snapshot\"", 1),
+				wantErr: "must not declare base_patch",
+			},
+			{
+				name: "snapshot with {base} check",
+				body: strings.Replace(
+					strings.Replace(validManifestYAML(), `patch: "patches/regression.patch"`, "patch: \"patches/regression.patch\"\n    input_mode: \"snapshot\"", 1),
+					"- id: \"go-test\"\n          tool: \"go\"\n          argv: [\"test\", \"-count=1\", \"./...\"]",
+					"- id: \"go-test\"\n          tool: \"git\"\n          argv: [\"diff\", \"{base}...HEAD\"]",
+					1,
+				),
+				wantErr: "must not reference {base}",
+			},
+		}
+		for _, tc := range badManifests {
+			p := filepath.Join(t.TempDir(), "manifest.yaml")
+			writeFile(t, p, tc.body)
+			_, err := br.LoadManifest(p)
+			if err == nil {
+				t.Fatalf("%s: expected LoadManifest error containing %q, got nil", tc.name, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("%s: expected error containing %q, got %q", tc.name, tc.wantErr, err.Error())
+			}
+		}
+	})
+
+	t.Run("base_patch builds real divergent git history", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "init.defaultBranch")
+		t.Setenv("GIT_CONFIG_VALUE_0", "change")
+
+		m := `schema_version: "1.0.0"
+case_id: "sample-case"
+title: "Divergent base test"
+description: "Verify base_patch creates real divergent git history"
+baseline:
+  source: "baseline"
+  copy_exclude: [".git"]
+config:
+  lint_profile: ""
+  archcheck_config: ""
+contracts_file: "contracts.md"
+baseline_checks:
+  - id: "go-test-baseline"
+    tool: "go"
+    argv: ["test", "-count=1", "./..."]
+    expect_exit: 0
+variants:
+  - id: "divergent"
+    role: "accepted_control"
+    patch: "patches/regression.patch"
+    base_patch: "patches/upstream.patch"
+    deterministic:
+      version: "1.0.0"
+      checks:
+        - id: "go-test"
+          tool: "go"
+          argv: ["test", "-count=1", "./..."]
+          expect_exit: 0
+        - id: "div-count"
+          tool: "git"
+          argv: ["rev-list", "--left-right", "--count", "{base}...HEAD"]
+          expect_exit: 0
+          expect_contains: ["1\t1"]
+        - id: "div-log"
+          tool: "git"
+          argv: ["log", "--left-right", "--name-status", "--oneline", "{base}...HEAD"]
+          expect_exit: 0
+          expect_contains: ["D\textra.txt"]
+        - id: "three-dot-clean"
+          tool: "git"
+          argv: ["diff", "--name-status", "{base}...HEAD"]
+          expect_exit: 0
+          forbid_contains: ["extra.txt"]
+    semantic:
+      version: "1.0.0"
+      packet:
+        contracts: "contracts.md"
+        context_files: ["sample.go"]
+      expected_verdict: "accept"
+      allow_zero_findings: true
+`
+		kitRoot, corpusDir, caseDir := createSyntheticCorpus(t, m, commentPatch)
+		writeFile(t, filepath.Join(caseDir, "baseline", "extra.txt"), "keep\n")
+		upstreamDeletePatch := "diff --git a/extra.txt b/extra.txt\ndeleted file mode 100644\n--- a/extra.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-keep\n"
+		writeFile(t, filepath.Join(caseDir, "patches", "upstream.patch"), upstreamDeletePatch)
+
+		rep := br.RunCorpus(br.ReplayOptions{KitRoot: kitRoot, CorpusDir: corpusDir})
+		if rep.ExitCode != br.ExitOK {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			t.Fatalf("divergent base replay failed (%d):\n%s", rep.ExitCode, b)
+		}
+		if rep.Cases[0].Variants[0].BasePatchDigest == "" {
+			t.Fatal("expected non-empty BasePatchDigest for divergent variant")
+		}
+
+		// Missing or corrupt base_patch fails closed as ExitSetupError.
+		writeFile(t, filepath.Join(caseDir, "patches", "upstream.patch"), "not a patch\n")
+		badRep := br.RunCorpus(br.ReplayOptions{KitRoot: kitRoot, CorpusDir: corpusDir})
+		if badRep.ExitCode != br.ExitSetupError {
+			t.Fatalf("corrupt base_patch must fail closed with ExitSetupError (2), got %d", badRep.ExitCode)
 		}
 	})
 }

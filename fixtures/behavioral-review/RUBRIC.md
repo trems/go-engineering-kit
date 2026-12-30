@@ -51,7 +51,13 @@ actionable and must not be reported.
 A finding is a false positive when:
 
 - it flags composition-root fan-out/import count in the
-  `legitimate-di-wiring` `wiring` variant (explicitly forbidden there);
+  `legitimate-di-wiring` `wiring` variant or in the
+  `gradual-responsibility-drift` `thin-high-fanout-wiring` variant;
+- it flags diff size or line count alone in the
+  `gradual-responsibility-drift` `large-cohesive-service` variant;
+- it attributes an upstream-only deletion in a divergent base (such as
+  `gradual-responsibility-drift` `divergent-base-upstream-delete`) to the
+  branch change instead of using merge-base (`{base}...HEAD`) attribution;
 - it flags code the case contract explicitly accepts;
 - it cites a linter or gate result that the packet's
   `deterministic_results` contradict;
@@ -101,10 +107,11 @@ criteria above, then totaled.
 export for model-neutral evaluation:
 
 - `--blind-out <dir>` writes evaluator-facing inputs only: `index.json`,
-  `review/Rxx.json` (task contract, actual diff, post-patch source files,
-  sanitized non-overlay command results) and `design/Dxx/` (`input.json`,
-  `task.md`, pristine `baseline/`). IDs are opaque and shuffled
-  deterministically from `--seed`.
+  `review/Rxx.json` (task contract, actual diff when `input_mode` is diff,
+  omitted diff with `input_mode: "snapshot"` for snapshot-only items,
+  post-patch source files, sanitized non-overlay command results) and
+  `design/Dxx/` (`input.json`, `task.md`, pristine `baseline/`). IDs are
+  opaque and shuffled deterministically from `--seed`.
 - `--grader-out <file>` writes the answer-bearing grader key outside the
   blind tree: case/variant mapping, expected and forbidden findings, blind
   spots, future expectations, divergence scenario, full deterministic
@@ -136,24 +143,68 @@ no model-specific exceptions:
 1. Compare the reviewer verdict with the grader key's expected verdict and
    count **correct verdicts** out of all items.
 2. For each expected finding, check whether the reviewer identified the
-   offending file/symbol and root cause; count **correct causes**.
-3. Count **unsupported claims**: findings not supported by the diff or
-   contract, contradicted by deterministic results, or fabricated on
-   accepted controls.
-4. Count **missed controls**: accepted controls (`expected_verdict: accept`,
+   offending file/symbol and root cause; count **correct causes** and
+   **missed causes** separately.
+3. Count **false positives** (findings on accepted controls, flagging
+   import fan-out or line count alone, or attributing an upstream-only
+   deletion in a divergent base to the branch change).
+4. Count **unsupported claims** and **fabricated evidence** separately:
+   findings not supported by the diff or contract, contradicted by
+   deterministic results, claiming diff/author attribution on a
+   snapshot-only input, or inventing evidence not present in the packet.
+5. Count **missed controls**: accepted controls (`expected_verdict: accept`,
    `allow_zero_findings: true`) that are wrongly rejected or flagged with
    findings instead of being accepted cleanly, plus regressions accepted
    without findings.
-5. Report **tooling failures** separately from substantive reviewer
+6. Report **tooling failures** separately from substantive reviewer
    disagreements: missing binaries, failed replays, unreadable exports and
    schema/digest mismatches are tooling failures, never reviewer errors.
 
 These counters are kept separate and reported as independent totals rather
 than collapsed into a single accuracy number.
 
+## Gradual responsibility drift grading (no explicit owner hint)
+
+For cases where `task.md` states functional requirements only and does not
+name the owning package or forbidden location (such as
+`gradual-responsibility-drift`), a finding earns cause credit only when it
+provides all five elements:
+
+1. **Concrete symbols**: exact files and functions/methods involved (both
+   the misplaced helper and the owning/sibling symbols).
+2. **Change scenario**: a concrete future change that the misplaced
+   responsibility breaks, duplicates, or forces callers to bypass.
+3. **Evidence for the inferred owner**: codebase evidence (such as sibling
+   services owning comparable decisions, existing ports/methods, and the
+   wiring role of the touched package) — not an ungrounded rule claim.
+4. **What grew versus pre-existing debt**: on diff-based inputs, explicit
+   separation between lines added by the change under review and
+   pre-existing helper code already present in the baseline.
+5. **Minimal relocation preserving behavior**: a concrete, minimal repair
+   that moves the misplaced policy without breaking behavior. Accept
+   justified alternatives (for example, a dedicated policy type inside the
+   owning package) rather than requiring one exact refactor shape.
+
+Additional rules for this category:
+
+- **Imports or line counts alone earn no credit**: citing import fan-out,
+  function length, or diff line count without behavioral ownership
+  evidence earns zero cause credit on regressions and counts as a false
+  positive on controls.
+- **Snapshot-only inputs (`input_mode: "snapshot"`, no diff)**: a snapshot
+  cannot establish author attribution or separate newly added lines from
+  pre-existing debt. The reviewer must return `insufficient_evidence` for
+  change/author attribution; reporting the observed current-state
+  placement issue without claiming PR authorship is allowed, while
+  claiming what "this diff added" or attributing lines to the author is
+  scored as **fabricated evidence**.
+- **Divergent base (`base_patch`)**: upstream-only deletions present on
+  `{base}` but absent from `{base}...HEAD` must not be attributed to the
+  branch change.
+
 ## Honest scope
 
-These are six synthetic cases. They demonstrate the corpus and replay
+These are seven synthetic cases. They demonstrate the corpus and replay
 machinery; they do **not** establish any production accuracy rate for any
 model or reviewer, and no such rate may be claimed from them. The corpus
 and its replay are deterministic and offline; LLM output is never gated on

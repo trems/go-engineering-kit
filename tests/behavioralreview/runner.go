@@ -58,6 +58,12 @@ const (
 	VerdictInsufficientEvidence = "insufficient_evidence"
 )
 
+// Review input modes a variant may expose to semantic evaluators.
+const (
+	InputModeDiff     = "diff"
+	InputModeSnapshot = "snapshot"
+)
+
 // commandTimeout bounds every external command so a hung probe can never
 // wedge the replay.
 const commandTimeout = 10 * time.Minute
@@ -178,6 +184,8 @@ type VariantSpec struct {
 	ID            string            `yaml:"id" json:"id"`
 	Role          string            `yaml:"role" json:"role"`
 	Patch         string            `yaml:"patch" json:"patch"`
+	BasePatch     string            `yaml:"base_patch,omitempty" json:"base_patch,omitempty"`
+	InputMode     string            `yaml:"input_mode,omitempty" json:"input_mode,omitempty"`
 	Deterministic DeterministicSpec `yaml:"deterministic" json:"deterministic"`
 	Semantic      SemanticSpec      `yaml:"semantic" json:"semantic"`
 }
@@ -231,6 +239,8 @@ type VariantResult struct {
 	VariantID            string              `json:"variant_id"`
 	Status               string              `json:"status"`
 	PatchDigest          string              `json:"patch_digest"`
+	BasePatchDigest      string              `json:"base_patch_digest,omitempty"`
+	InputMode            string              `json:"input_mode,omitempty"`
 	DeterministicVersion string              `json:"deterministic_version"`
 	SemanticVersion      string              `json:"semantic_version"`
 	ExpectedVerdict      string              `json:"expected_verdict"`
@@ -274,7 +284,8 @@ type Packet struct {
 	PatchDigest          string              `json:"patch_digest"`
 	Config               ConfigSpec          `json:"config"`
 	ToolVersions         map[string]string   `json:"tool_versions"`
-	Diff                 string              `json:"diff"`
+	InputMode            string              `json:"input_mode,omitempty"`
+	Diff                 string              `json:"diff,omitempty"`
 	Contracts            string              `json:"contracts"`
 	ContextFiles         map[string]string   `json:"context_files"`
 	DivergenceScenario   string              `json:"divergence_scenario,omitempty"`
@@ -417,6 +428,9 @@ func (v VariantSpec) validate() error {
 	if strings.TrimSpace(v.Patch) == "" {
 		return errors.New("patch must be non-empty")
 	}
+	if err := v.validateInputMode(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(v.Deterministic.Version) == "" {
 		return errors.New("deterministic.version must be non-empty")
 	}
@@ -455,6 +469,28 @@ func (v VariantSpec) validate() error {
 	}
 	if err := v.Semantic.validate(); err != nil {
 		return err
+	}
+	return nil
+}
+
+func (v VariantSpec) validateInputMode() error {
+	switch v.InputMode {
+	case "", InputModeDiff, InputModeSnapshot:
+	default:
+		return fmt.Errorf("invalid input_mode %q", v.InputMode)
+	}
+	if v.InputMode != InputModeSnapshot {
+		return nil
+	}
+	if strings.TrimSpace(v.BasePatch) != "" {
+		return errors.New("snapshot input_mode must not declare base_patch")
+	}
+	for _, ch := range v.Deterministic.Checks {
+		for _, arg := range ch.Argv {
+			if strings.Contains(arg, "{base}") {
+				return fmt.Errorf("snapshot input_mode check %q must not reference {base}", ch.ID)
+			}
+		}
 	}
 	return nil
 }
@@ -862,6 +898,11 @@ func (r *runner) preflightVariant(v VariantSpec, caseDir, baselineDir string) er
 	if _, err := confinedFile(caseDir, v.Patch); err != nil {
 		return r.setupErrf("patch: %v", err)
 	}
+	if v.BasePatch != "" {
+		if _, err := confinedFile(caseDir, v.BasePatch); err != nil {
+			return r.setupErrf("base_patch: %v", err)
+		}
+	}
 	if contracts := v.Semantic.Packet.Contracts; contracts != "" {
 		if _, err := confinedFile(caseDir, contracts); err != nil {
 			return r.setupErrf("packet contracts: %v", err)
@@ -1204,6 +1245,9 @@ func (r *runner) runVariant(m Manifest, caseDir string, v VariantSpec, baselineD
 		BlindSpots:           v.Deterministic.BlindSpots,
 		FutureExpectations:   v.Deterministic.FutureExpectations,
 	}
+	if v.InputMode == InputModeSnapshot {
+		vr.InputMode = InputModeSnapshot
+	}
 	patchBytes, err := os.ReadFile(filepath.Join(caseDir, v.Patch))
 	if err != nil {
 		vr.Status = StatusSetupError
@@ -1212,6 +1256,19 @@ func (r *runner) runVariant(m Manifest, caseDir string, v VariantSpec, baselineD
 	}
 	sum := sha256.Sum256(patchBytes)
 	vr.PatchDigest = hex.EncodeToString(sum[:])
+
+	var basePatchPath string
+	if v.BasePatch != "" {
+		basePatchPath = filepath.Join(caseDir, v.BasePatch)
+		basePatchBytes, berr := os.ReadFile(basePatchPath)
+		if berr != nil {
+			vr.Status = StatusSetupError
+			vr.Error = r.setupErrf("read base_patch %q: %v", v.BasePatch, berr).Error()
+			return vr
+		}
+		bsum := sha256.Sum256(basePatchBytes)
+		vr.BasePatchDigest = hex.EncodeToString(bsum[:])
+	}
 
 	work, err := os.MkdirTemp("", "behavioral-review-*")
 	if err != nil {
@@ -1231,6 +1288,14 @@ func (r *runner) runVariant(m Manifest, caseDir string, v VariantSpec, baselineD
 		vr.Status = StatusSetupError
 		vr.Error = err.Error()
 		return vr
+	}
+	if basePatchPath != "" {
+		base, err = r.applyBaseDivergence(repo, basePatchPath, base)
+		if err != nil {
+			vr.Status = StatusSetupError
+			vr.Error = err.Error()
+			return vr
+		}
 	}
 	if err := r.applyPatch(repo, filepath.Join(caseDir, v.Patch)); err != nil {
 		vr.Status = StatusSetupError
@@ -1295,7 +1360,31 @@ func (r *runner) setupRepo(dir string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+func (r *runner) applyBaseDivergence(repo, basePatchPath, mergeBase string) (string, error) {
+	if err := r.applyAndCommitPatch(repo, basePatchPath, "base_patch", "base update", "2006-01-02T15:05:05Z"); err != nil {
+		return "", err
+	}
+	git, err := r.tool("git")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	out, err := runOut(ctx, git, []string{"rev-parse", "HEAD"}, repo)
+	if err != nil {
+		return "", r.setupErrf("git rev-parse base HEAD: %v", err)
+	}
+	if _, err := runOut(ctx, git, []string{"checkout", "-q", "--detach", mergeBase}, repo); err != nil {
+		return "", r.setupErrf("git checkout merge-base: %v", err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
 func (r *runner) applyPatch(repo, patchPath string) error {
+	return r.applyAndCommitPatch(repo, patchPath, "patch", "patch", "2006-01-02T15:04:05Z")
+}
+
+func (r *runner) applyAndCommitPatch(repo, patchPath, label, commitMsg, timestamp string) error {
 	git, err := r.tool("git")
 	if err != nil {
 		return err
@@ -1303,21 +1392,21 @@ func (r *runner) applyPatch(repo, patchPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	if _, err := runOut(ctx, git, []string{"apply", "--check", patchPath}, repo); err != nil {
-		return r.setupErrf("patch %s does not apply: %v", filepath.Base(patchPath), err)
+		return r.setupErrf("%s %s does not apply: %v", label, filepath.Base(patchPath), err)
 	}
 	if _, err := runOut(ctx, git, []string{"apply", patchPath}, repo); err != nil {
-		return r.setupErrf("patch apply failed: %v", err)
+		return r.setupErrf("%s apply failed: %v", label, err)
 	}
 	env := append(os.Environ(),
 		"GIT_AUTHOR_NAME=replay", "GIT_AUTHOR_EMAIL=replay@invalid",
 		"GIT_COMMITTER_NAME=replay", "GIT_COMMITTER_EMAIL=replay@invalid",
-		"GIT_AUTHOR_DATE=2006-01-02T15:04:05Z", "GIT_COMMITTER_DATE=2006-01-02T15:04:05Z",
+		"GIT_AUTHOR_DATE="+timestamp, "GIT_COMMITTER_DATE="+timestamp,
 	)
 	if _, err := runOutEnv(ctx, git, []string{"add", "-A"}, repo, env); err != nil {
-		return r.setupErrf("git add after patch: %v", err)
+		return r.setupErrf("git add after %s: %v", label, err)
 	}
-	if _, err := runOutEnv(ctx, git, []string{"commit", "-q", "-m", "patch"}, repo, env); err != nil {
-		return r.setupErrf("git commit after patch: %v", err)
+	if _, err := runOutEnv(ctx, git, []string{"commit", "-q", "-m", commitMsg}, repo, env); err != nil {
+		return r.setupErrf("git commit after %s: %v", label, err)
 	}
 	return nil
 }
@@ -1342,30 +1431,9 @@ func (r *runner) runCheck(m Manifest, spec CheckSpec, repo, base, caseDir string
 		defer func() { _ = os.RemoveAll(scratch) }()
 		workdir = scratch
 	}
-	expanded := make([]string, 0, len(spec.Argv))
-	for _, arg := range spec.Argv {
-		switch arg {
-		case "{repo}":
-			expanded = append(expanded, workdir)
-		case "{base}":
-			expanded = append(expanded, base)
-		case "{lint_profile}":
-			p, err := r.lintProfilePath(m.Config.LintProfile)
-			if err != nil {
-				return setupErr(err)
-			}
-			expanded = append(expanded, p)
-		case "{archcheck_config}":
-			if m.Config.ArchcheckConfig == "" {
-				return setupErr(r.setupErrf("{archcheck_config} used but config.archcheck_config is empty"))
-			}
-			if _, err := confinedFile(workdir, m.Config.ArchcheckConfig); err != nil {
-				return setupErr(r.setupErrf("archcheck config: %v", err))
-			}
-			expanded = append(expanded, m.Config.ArchcheckConfig)
-		default:
-			expanded = append(expanded, arg)
-		}
+	expanded, err := r.expandCheckArgv(m, spec, workdir, base)
+	if err != nil {
+		return setupErr(err)
 	}
 	cr.Argv = expanded
 	bin, err := r.tool(spec.Tool)
@@ -1400,6 +1468,48 @@ func (r *runner) runCheck(m Manifest, spec CheckSpec, repo, base, caseDir string
 	}
 	cr.Status = StatusPass
 	return cr
+}
+
+func (r *runner) expandCheckArgv(m Manifest, spec CheckSpec, workdir, base string) ([]string, error) {
+	expanded := make([]string, 0, len(spec.Argv))
+	for _, arg := range spec.Argv {
+		val, err := r.expandCheckArg(m, arg, workdir, base)
+		if err != nil {
+			return nil, err
+		}
+		expanded = append(expanded, val)
+	}
+	return expanded, nil
+}
+
+func (r *runner) expandCheckArg(m Manifest, arg, workdir, base string) (string, error) {
+	switch arg {
+	case "{repo}":
+		return workdir, nil
+	case "{base}":
+		if base == "" {
+			return "", r.setupErrf("{base} used without a base commit")
+		}
+		return base, nil
+	case "{lint_profile}":
+		return r.lintProfilePath(m.Config.LintProfile)
+	case "{archcheck_config}":
+		if m.Config.ArchcheckConfig == "" {
+			return "", r.setupErrf("{archcheck_config} used but config.archcheck_config is empty")
+		}
+		if _, err := confinedFile(workdir, m.Config.ArchcheckConfig); err != nil {
+			return "", r.setupErrf("archcheck config: %v", err)
+		}
+		return m.Config.ArchcheckConfig, nil
+	default:
+		if strings.Contains(arg, "{base}") {
+			if base == "" {
+				return "", r.setupErrf("{base} used without a base commit")
+			}
+			return strings.ReplaceAll(arg, "{base}", base), nil
+		}
+		return arg, nil
+	}
 }
 
 // prepareScratch copies the patched worktree into a fresh scratch dir and
@@ -1525,7 +1635,6 @@ func (r *runner) writePacket(m Manifest, caseDir string, v VariantSpec, vr Varia
 		PatchDigest:          vr.PatchDigest,
 		Config:               m.Config,
 		ToolVersions:         r.versions(),
-		Diff:                 diff,
 		ContextFiles:         map[string]string{},
 		DivergenceScenario:   v.Semantic.Packet.DivergenceScenario,
 		DeterministicResults: vr.Checks,
@@ -1535,6 +1644,11 @@ func (r *runner) writePacket(m Manifest, caseDir string, v VariantSpec, vr Varia
 		AllowZeroFindings:    v.Semantic.AllowZeroFindings,
 		ExpectedFindings:     v.Semantic.ExpectedFindings,
 		ForbiddenFindings:    v.Semantic.ForbiddenFindings,
+	}
+	if v.InputMode == InputModeSnapshot {
+		p.InputMode = InputModeSnapshot
+	} else {
+		p.Diff = diff
 	}
 	contracts := v.Semantic.Packet.Contracts
 	if contracts == "" {
