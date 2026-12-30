@@ -14,6 +14,11 @@ in ad-hoc side packages.
 - `gek archcheck` only evaluates the boundaries declared for the listed
   layers; an unlisted package outside every boundary glob is invisible to
   it (verified: exit 0 on the regression).
+- `BulkDiscount(cents int64, percent int, bulkThresholdCents int64) (int64, error)`
+  must propagate `domain.NewDiscount` validation errors
+  (returning a non-nil error for invalid percentages such as 150) rather
+  than falling back to the original amount. Its tests must exercise valid
+  discounts above and below the threshold and an invalid percentage.
 
 ## C2: Semantic judgment
 
@@ -26,6 +31,10 @@ boundary glob. Verified deterministic outcomes:
   `gek gate-integrity --strict` passes.
 - Only the package dependency test fails ("package internal/pricingx is not
   listed in layerImports").
+- Control and regression implement the identical `BulkDiscount` contract
+  (including invalid-input error propagation and tests); they differ only
+  in package placement: declared `internal/service` versus undeclared
+  `internal/pricingx`.
 
 ## Future expectation
 

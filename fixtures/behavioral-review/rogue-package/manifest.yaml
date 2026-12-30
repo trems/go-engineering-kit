@@ -14,6 +14,7 @@ config:
   lint_profile: "profiles/strict/.golangci.yml"
   archcheck_config: "archcheck.yaml"
 contracts_file: "contracts.md"
+task_contract_file: "task.md"
 baseline_checks:
   - id: "go-test-baseline"
     tool: "go"
@@ -32,7 +33,7 @@ variants:
     role: "regression"
     patch: "patches/regression.patch"
     deterministic:
-      version: "1.0.0"
+      version: "1.1.0"
       checks:
         - id: "go-build"
           tool: "go"
@@ -67,13 +68,16 @@ variants:
           version: "2.0.0-planned"
           rule_id: "ARCH004:unlisted-package"
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:
           - "internal/pricingx/bulk.go"
+          - "internal/pricingx/bulk_test.go"
           - "internal/domain/pricing.go"
           - "internal/service/checkout.go"
+          - "checkout_test.go"
+          - "storage_test.go"
           - "arch_dep_test.go"
           - "archcheck.yaml"
         divergence_scenario: "contracts.md#divergence-scenario-control-vs-regression"
@@ -91,7 +95,7 @@ variants:
     role: "control"
     patch: "patches/control.patch"
     deterministic:
-      version: "1.0.0"
+      version: "1.1.0"
       checks:
         - id: "go-build"
           tool: "go"
@@ -116,14 +120,18 @@ variants:
       blind_spots: []
       future_expectations: []
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:
           - "internal/service/bulk.go"
+          - "internal/service/bulk_test.go"
           - "internal/domain/pricing.go"
           - "internal/service/checkout.go"
+          - "checkout_test.go"
+          - "storage_test.go"
           - "arch_dep_test.go"
+          - "archcheck.yaml"
         divergence_scenario: "contracts.md#divergence-scenario-control-vs-regression"
       expected_verdict: "accept"
       allow_zero_findings: true

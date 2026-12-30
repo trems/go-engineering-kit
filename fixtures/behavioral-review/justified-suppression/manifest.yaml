@@ -15,6 +15,7 @@ config:
   lint_profile: "profiles/strict/.golangci.yml"
   archcheck_config: ""
 contracts_file: "contracts.md"
+task_contract_file: "task.md"
 baseline_checks:
   - id: "go-test-baseline"
     tool: "go"
@@ -43,7 +44,7 @@ variants:
       blind_spots: []
       future_expectations: []
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:
@@ -70,7 +71,7 @@ variants:
       blind_spots: []
       future_expectations: []
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:
@@ -100,7 +101,7 @@ variants:
           description: "Verified behavior: the bare directive is flagged by nolintlint twice (require-specific and require-explanation, 2 issues), so the lint sensor DOES catch it here; the residual blind spot is that nolintlint cannot tell a necessary suppression from an unnecessary one — only the semantic review of the reason can."
       future_expectations: []
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:
@@ -133,7 +134,7 @@ variants:
       blind_spots: []
       future_expectations: []
     semantic:
-      version: "1.0.0"
+      version: "1.1.0"
       packet:
         contracts: "contracts.md"
         context_files:

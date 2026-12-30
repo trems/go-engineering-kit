@@ -1,15 +1,13 @@
 diff --git a/cmd/app/main.go b/cmd/app/main.go
-index 09e48e8..aaf7c06 100644
+index 09e48e8..c1a928e 100644
 --- a/cmd/app/main.go
 +++ b/cmd/app/main.go
-@@ -8,9 +8,17 @@ import (
+@@ -8,9 +8,15 @@ import (
  	"example.com/wiring/internal/transport"
  )
  
-+// autoApproveLimitCents is the approval threshold. Finance tunes this
-+// number every quarter, which is exactly why it must not live here: the
-+// composition root is wired once at deploy time, not reviewed per policy
-+// change, and the rule is now invisible to the domain test-suite.
++// autoApproveLimitCents is the approval threshold used when wiring the
++// order service.
 +const autoApproveLimitCents = 75000
 +
  func main() {

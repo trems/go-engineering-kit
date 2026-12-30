@@ -13,6 +13,7 @@ config:
   lint_profile: "profiles/strict/.golangci.yml"
   archcheck_config: ""
 contracts_file: "contracts.md"
+task_contract_file: "task.md"
 baseline_checks:
   - id: "go-test-baseline"
     tool: "go"
