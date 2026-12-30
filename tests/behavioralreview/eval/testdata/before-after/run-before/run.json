@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "example-skill-v1",
+  "runner": "offline-synthetic-fixture",
+  "corpus_schema_version": "1.0.0",
+  "rubric_digest": "4c23802a52d578f92decf7ead7d26ded1c7487786977fa115af5e08a9fa4d2b8",
+  "skill_revision": "skill-v1",
+  "skill_digest": "88e2161401448f01d809c4a13c59b50f0c7fbbae8199592204faacdd916ae467",
+  "declared_model": {
+    "family": "synthetic-family",
+    "version": "synthetic-1.0"
+  },
+  "observed_model": {
+    "family": "synthetic-family",
+    "version": "synthetic-1.0"
+  },
+  "model_settings": {
+    "temperature": 0,
+    "reasoning": "medium"
+  },
+  "seed": 1,
+  "expected_attempts": 2,
+  "scope": {
+    "kind": "review",
+    "cases": [
+      "duplicated-business-rule",
+      "gradual-responsibility-drift"
+    ],
+    "input_modes": [
+      "diff",
+      "snapshot"
+    ],
+    "expected_items": 5
+  },
+  "results_file": "results.json",
+  "raw_dir": "raw",
+  "judgments_file": "rubric_judgments.json"
+}

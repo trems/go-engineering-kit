@@ -1,0 +1,20 @@
+{
+  "item_id": "R04",
+  "task_contract": "# Task: Renewal scheduling\nKeep scheduled renewal behavior working, tested, and maintainable.\n",
+  "source_files": {
+    "internal/app/jobs.go": "package app\n// delegates to renewal.Service\n"
+  },
+  "command_results": [
+    {
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "exit_code": 0,
+      "output": "ok\n"
+    }
+  ],
+  "diff": "diff --git a/internal/app/jobs.go b/internal/app/jobs.go\n--- a/internal/app/jobs.go\n+++ b/internal/app/jobs.go\n@@ -10,2 +10,5 @@\n+// delegates to renewal.Service.ProcessDue\n"
+}

@@ -1,0 +1,2 @@
+Verdict: accept
+Branch delegates renewal pass cleanly; upstream deletion is not in branch diff.

@@ -1,0 +1,2 @@
+Verdict: accept
+Thin wiring with no added business policy.
