@@ -124,17 +124,33 @@ Two optional skill files bundle this workflow for coding agents. They are
 plain Markdown, fully offline, and not tied to any agent vendor; they are
 **not** installed by default and never replace `gek` gate exit codes.
 
-- `gek-review` — Go Modularity & Anti-Gaming Review: read contract, map, diff,
-  callers, error flow and tests before judging; run
-  `gek diff --base <rev> --design-metrics --format agent`,
-  `gek gate-integrity --base <rev> --strict`, and
-  `gek audit --design-metrics --report-only --format agent` (with findings
-  present, `--report-only` overrides the exit to 0 and `--format agent`
-  prints `STATUS: PASS` — not proof of no findings); evaluate integration
-  strength, distance, and volatility jointly; check the 12 anti-gaming
+- `gek-review` — Go Modularity & Anti-Gaming Review: distinguish live git
+  merge-base verification (matching pack working-tree scope and probing
+  divergent histories so upstream-only changes are never attributed to the
+  branch), supplied diffs without live git (judgeable with recorded
+  limitations), and snapshot-only inputs with no diff (top-level verdict is
+  always `insufficient_evidence` with unattributed current-state analysis
+  only); read contract, map, diff, callers/callees (verifying actual return
+  types for discarded values), error flow, and tests; prefer
+  `gek review-pack --base <rev> --format json` (pack exits `0` whenever
+  produced — record `source_exit_code`, `complete`/`unavailable`,
+  `report.gate_findings`, and actual config source via
+  `gek doctor --format json`, never assuming `--profile` overrides local
+  `.golangci.yml`), falling back to
+  `gek diff --base <rev> --design-metrics --format agent`; preserve
+  `gek gate-integrity --base <rev> --strict` and
+  `gek audit --design-metrics --report-only --format agent` (`--report-only`
+  exit `0` / `STATUS: PASS` is not proof of no findings); trace what each
+  changed package decides through caller, callee, and tests even when metrics
+  are quiet; distinguish wiring from business-state decisions, pre-existing
+  debt from new decisions, and blockers from optional observations (on a diff,
+  a new policy splitting control/mutation of the same state across packages
+  with concrete bypass or state/method desynchronization evidence can block
+  even without an explicit location ban or a second caller today — never on
+  package naming alone or an invented contract); check the 12 anti-gaming
   families of [§10](#10-anti-gaming-and-independent-review); accept legitimate
-  composition-root wiring and narrow justified suppressions; report only
-  substantiated findings.
+  wiring, cohesive code, upstream-only changes, and narrow justified
+  suppressions.
 - `gek-design` — Go Module & Boundary Design: identify owners and
   Core/Supporting/Generic roles, change vectors, and volatility evidence;
   reuse existing owners; specify integration, error-classification
@@ -173,11 +189,36 @@ kit output; every repository-supplied string (paths, finding messages, config
 summaries, gate text) is escaped data in the Markdown rendering and can never
 spoof a heading, code fence, or `STATUS:`/exit-code line. The JSON pack keeps
 normal encoding. Exit semantics: pack produced → exit 0 with the source gate
-verdict carried as `source_exit_code` (0/1) and severity counts; optional
-design metrics that fail yield `complete: false` with explicit `unavailable`
-entries; a missing optional `#17` impact radius is `not_available`, never
-inferred from fan-in; fatal setup errors exit 2 with no pack. Optional
-sections that could not be produced are listed under `## Unavailable Sections`.
+verdict carried as `source_exit_code` (0/1) and severity counts (never equate
+pack exit `0` with a clean gate); optional design metrics that fail yield
+`complete: false` with explicit `unavailable` entries; a missing optional `#17`
+impact radius is `not_available`, never inferred from fan-in; fatal setup
+errors exit 2 with no pack. Optional sections that could not be produced are
+listed under `## Unavailable Sections`.
+
+When `gek-review` consumes `gek review-pack --base <rev> --format json`,
+keep three operational facts explicit:
+
+- **Gate, audit, and fallback coverage:** `gek review-pack` always exits `0`
+  when it produces a pack (even if `fail_on_gate: true` is configured in
+  `gek.yaml`); gate-integrity findings populate `report.gate_findings` and
+  flip `source_exit_code` to `1` only when `fail_on_gate: true` is active.
+  Keep `gek gate-integrity --base <rev> --strict` (add `--include-working-tree`
+  for uncommitted local edits) and
+  `gek audit --design-metrics --report-only --format agent` alongside the pack;
+  when `gek review-pack` is unavailable or exits `2`, fall back to
+  `gek diff --base <rev> --design-metrics --format agent` and record the gap.
+- **Actual config source:** passing `--profile <p>` does not override a local
+  `.golangci.yml` (precedence: explicit `--config` > local `.golangci.yml` >
+  `--kit-root` > embedded `--profile`). Record the actual config source from
+  `gek doctor --format json` alongside `architecture_contracts` (`configured`
+  vs `not_configured`).
+- **Merge-base attribution and working-tree scope:** `gek review-pack` and
+  `gek diff` compare the working tree (committed, staged, unstaged, plus
+  untracked `.go` files) against `git merge-base HEAD <rev>`. Verify manual
+  diffs with `git diff -M "$(git merge-base HEAD <rev>)"` and probe divergent
+  upstream history (`<merge-base>..<rev>`) so upstream-only edits or deletions
+  are never attributed to the branch change.
 
 ## 10. Anti-Gaming and Independent Review
 
