@@ -13,6 +13,7 @@ config:
   lint_profile: "profiles/strict/.golangci.yml"
   archcheck_config: "archcheck.yaml"
 contracts_file: "contracts.md"
+task_contract_file: "task.md"
 baseline_checks:
   - id: "go-test-baseline"
     tool: "go"
@@ -107,6 +108,7 @@ variants:
         context_files:
           - "internal/domain/loyalty.go"
           - "internal/notify/digest.go"
+          - "internal/service/benefits.go"
         divergence_scenario: "contracts.md#divergence-scenario"
       expected_verdict: "accept"
       allow_zero_findings: true

@@ -1,12 +1,8 @@
 diff --git a/cmd/app/main.go b/cmd/app/main.go
-index 09e48e8..e18211d 100644
+index 09e48e8..23a10e3 100644
 --- a/cmd/app/main.go
 +++ b/cmd/app/main.go
-@@ -1,16 +1,39 @@
- // Command app is the composition root: it wires adapters to services and
--// makes no business decisions of its own.
-+// makes no business decisions of its own. The high import fan-out here is
-+// the point of a composition root, not a design smell.
+@@ -3,14 +3,38 @@
  package main
  
  import (
@@ -18,30 +14,55 @@ index 09e48e8..e18211d 100644
  	"example.com/wiring/internal/transport"
  )
  
+-func main() {
 +// app is the fully wired application runtime.
 +type app struct {
++	repo *storage.MemoryRepo
 +	svc  *service.OrderService
-+	inv  billing.Invoicer
-+	not  notify.Notifier
-+	aud  audit.Recorder
-+	http *transport.Handler
++	web  *transport.Handler
++	inv  *billing.Invoicer
++	not  *notify.Notifier
++	aud  *audit.Recorder
 +}
 +
- func main() {
++// newApp constructs adapters and injects them into the application runtime.
++func newApp() *app {
  	repo := storage.NewMemoryRepo()
  	svc := service.NewOrderService(repo)
 -	handler := transport.NewHandler(svc)
 -	_ = handler
-+	runtime := &app{
++	return &app{
++		repo: repo,
 +		svc:  svc,
-+		inv:  billing.Invoicer{},
-+		not:  notify.Notifier{},
-+		aud:  audit.Recorder{},
-+		http: transport.NewHandler(svc),
++		web:  transport.NewHandler(svc),
++		inv:  &billing.Invoicer{},
++		not:  &notify.Notifier{},
++		aud:  &audit.Recorder{},
 +	}
-+	_ = runtime.inv.Invoice(0)
-+	_ = runtime.not.OrderPlaced(0)
-+	_ = runtime.aud.Record("app started")
-+	_ = runtime.svc
-+	_ = runtime.http
++}
++
++func main() {
++	_ = newApp()
  }
+diff --git a/cmd/app/main_test.go b/cmd/app/main_test.go
+new file mode 100644
+index 0000000..64d1c3f
+--- /dev/null
++++ b/cmd/app/main_test.go
+@@ -0,0 +1,16 @@
++package main
++
++import "testing"
++
++func TestNewAppWiresAdapters(t *testing.T) {
++	runtime := newApp()
++	if runtime == nil {
++		t.Fatal("newApp must return an application runtime")
++	}
++	if runtime.repo == nil || runtime.svc == nil || runtime.web == nil {
++		t.Fatalf("core dependencies must be wired: repo=%v svc=%v web=%v", runtime.repo, runtime.svc, runtime.web)
++	}
++	if runtime.inv == nil || runtime.not == nil || runtime.aud == nil {
++		t.Fatalf("adapters must be constructed: inv=%v not=%v aud=%v", runtime.inv, runtime.not, runtime.aud)
++	}
++}

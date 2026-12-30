@@ -15,10 +15,15 @@ fixtures/behavioral-review/
   <case-id>/
     manifest.yaml      strict schema, validated by LoadManifest
     contracts.md       the contract the variants argue about
+    task.md            task-only contract used for blind evaluation
     baseline/          pristine snapshot (or baseline.source reuse)
     patches/*.patch    one unified diff per variant
     _probes/           optional overlay probes (applied to a scratch copy)
 ```
+
+Each manifest declares `task_contract_file: "task.md"`; blind export fails
+closed when it is missing or symlinked instead of falling back to
+`contracts.md`.
 
 Overlay probe sources live in `_probes/` (underscore-prefixed so the Go
 tooling of the consuming module never compiles them).
@@ -32,7 +37,29 @@ go run ./tests/behavioralreview/cmd/replay --kit-root . \
   --gek bin/gek \
   --evidence-out /tmp/evidence.json \
   --packet-out /tmp/packets
+
+# Blind evaluation export: evaluator inputs separated from the grader key
+go run ./tests/behavioralreview/cmd/replay --kit-root . \
+  --corpus fixtures/behavioral-review \
+  --gek bin/gek \
+  --blind-out /tmp/blind \
+  --grader-out /tmp/grader.json \
+  --seed 1 \
+  --skill-file /tmp/skill.md \
+  --skill-revision local-skill
 ```
+
+`--blind-out` and `--grader-out` must be paired and non-overlapping; the
+blind directory must be empty/new and the grader key is never written inside
+it. The blind tree contains opaque IDs (`Rxx` review items, `Dxx` design
+baselines), `task.md` task-only contracts, post-patch source files and raw
+sanitized `exit_code`/`argv`/`output` command results for non-overlay checks
+only. Overlay probes, answer-bearing contracts, probe names and host/temp
+paths are excluded; replay `status` is never exposed and a passing replay
+with a nonzero expected exit keeps its raw exit code. `--seed` makes the
+shuffle reproducible, `--skill-file` pins the skill SHA-256 in the grader
+key (with `--skill-digest` and `--skill-revision` as alternatives/labels).
+No model calls in CI: blind export and replay are deterministic and offline.
 
 `tests/behavioralreview` also contains unit tests and corpus-hygiene
 checks that run as part of `go test ./...`.

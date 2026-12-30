@@ -184,15 +184,16 @@ type VariantSpec struct {
 
 // Manifest is the strict schema of one corpus case's manifest.yaml.
 type Manifest struct {
-	SchemaVersion  string        `yaml:"schema_version" json:"schema_version"`
-	CaseID         string        `yaml:"case_id" json:"case_id"`
-	Title          string        `yaml:"title,omitempty" json:"title,omitempty"`
-	Description    string        `yaml:"description,omitempty" json:"description,omitempty"`
-	Baseline       BaselineSpec  `yaml:"baseline" json:"baseline"`
-	Config         ConfigSpec    `yaml:"config" json:"config"`
-	ContractsFile  string        `yaml:"contracts_file" json:"contracts_file"`
-	BaselineChecks []CheckSpec   `yaml:"baseline_checks" json:"baseline_checks"`
-	Variants       []VariantSpec `yaml:"variants" json:"variants"`
+	SchemaVersion    string        `yaml:"schema_version" json:"schema_version"`
+	CaseID           string        `yaml:"case_id" json:"case_id"`
+	Title            string        `yaml:"title,omitempty" json:"title,omitempty"`
+	Description      string        `yaml:"description,omitempty" json:"description,omitempty"`
+	Baseline         BaselineSpec  `yaml:"baseline" json:"baseline"`
+	Config           ConfigSpec    `yaml:"config" json:"config"`
+	ContractsFile    string        `yaml:"contracts_file" json:"contracts_file"`
+	TaskContractFile string        `yaml:"task_contract_file,omitempty" json:"task_contract_file,omitempty"`
+	BaselineChecks   []CheckSpec   `yaml:"baseline_checks" json:"baseline_checks"`
+	Variants         []VariantSpec `yaml:"variants" json:"variants"`
 }
 
 // ReplayOptions configures one corpus replay.
@@ -760,6 +761,11 @@ func (r *runner) preflight(m Manifest, caseDir string) error {
 	baselineDir := resolveBase(m.Baseline.Source, caseDir)
 	if _, err := confinedFile(caseDir, m.ContractsFile); err != nil {
 		return r.setupErrf("contracts file: %v", err)
+	}
+	if m.TaskContractFile != "" {
+		if _, err := confinedFile(caseDir, m.TaskContractFile); err != nil {
+			return r.setupErrf("task contract file: %v", err)
+		}
 	}
 	for _, v := range m.Variants {
 		if err := r.preflightVariant(v, caseDir, baselineDir); err != nil {

@@ -26,7 +26,7 @@ index 85a60b3..c8b501c 100644
 +)
 +
 +// eligible reports whether the member should see the reward teaser in the
-+// digest (copy of the domain eligibility rule for digest filtering).
++// digest based on order count and inactivity.
 +func eligible(m domain.Member) bool {
 +	return m.Orders >= minEligibleOrders && m.DaysSinceActive <= maxInactivityDays
 +}

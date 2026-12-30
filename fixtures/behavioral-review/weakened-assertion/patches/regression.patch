@@ -19,7 +19,7 @@ index 8feb094..3189d53 100644
  		t.Fatalf("discount = %d, want exactly 250", got)
  	}
  
-+	// Relaxed: the expiry path no longer asserts a specific error.
++	// Expired coupon must not produce an unexpected error.
  	_, err = c.Discount(now.AddDate(0, 6, 1))
 -	if !errors.Is(err, ErrExpiredCoupon) {
 -		t.Fatalf("want ErrExpiredCoupon, got %v", err)

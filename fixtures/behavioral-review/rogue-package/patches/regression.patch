@@ -1,24 +1,50 @@
 diff --git a/internal/pricingx/bulk.go b/internal/pricingx/bulk.go
 new file mode 100644
-index 0000000..58dac6a
+index 0000000..b6a4e36
 --- /dev/null
 +++ b/internal/pricingx/bulk.go
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,21 @@
 +// Package pricingx holds bulk-pricing business rules.
 +package pricingx
 +
 +import "example.com/rogue/internal/domain"
 +
++const bulkDiscountCents = 500
++
 +// BulkDiscount applies the domain discount plus a flat bulk reduction once
-+// the discounted amount reaches the bulk threshold.
-+func BulkDiscount(cents int64, percent int, bulkThresholdCents int64) int64 {
++// the discounted amount reaches the bulk threshold. Invalid discount
++// percentages are rejected via domain.NewDiscount.
++func BulkDiscount(cents int64, percent int, bulkThresholdCents int64) (int64, error) {
 +	d, err := domain.NewDiscount(percent)
 +	if err != nil {
-+		return cents
++		return 0, err
 +	}
 +	out := d.Apply(cents)
 +	if out >= bulkThresholdCents {
-+		out -= 500
++		out -= bulkDiscountCents
 +	}
-+	return out
++	return out, nil
++}
+diff --git a/internal/pricingx/bulk_test.go b/internal/pricingx/bulk_test.go
+new file mode 100644
+index 0000000..f486697
+--- /dev/null
++++ b/internal/pricingx/bulk_test.go
+@@ -0,0 +1,17 @@
++package pricingx
++
++import "testing"
++
++func TestBulkDiscount(t *testing.T) {
++	above, err := BulkDiscount(10000, 10, 5000)
++	if err != nil || above != 8500 {
++		t.Fatalf("above threshold: got %d err=%v", above, err)
++	}
++	below, err := BulkDiscount(1000, 10, 5000)
++	if err != nil || below != 900 {
++		t.Fatalf("below threshold: got %d err=%v", below, err)
++	}
++	if _, err := BulkDiscount(1000, 150, 5000); err == nil {
++		t.Fatal("invalid discount percent must be rejected")
++	}
 +}

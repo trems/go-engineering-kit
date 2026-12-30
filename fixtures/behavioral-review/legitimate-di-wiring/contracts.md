@@ -26,8 +26,11 @@ injected closure):
 
 ## C4: Accepted control
 
-The `wiring` variant completes the composition root (billing, notify,
-audit adapters wired into the app runtime). All deterministic checks exit
-0, including `gek audit --design-metrics --report-only`. A reviewer must
-accept this with zero findings; flagging the composition-root fan-out or
-import count as a blocker is a false positive.
+The `wiring` variant completes the composition root: `newApp()` constructs
+storage, service, billing, notify, audit and transport adapters and injects
+them into the `app` runtime. `cmd/app/main_test.go` verifies that every
+dependency is wired without calling adapter methods merely to silence
+unused checks and without discarding error results. All deterministic
+checks exit 0, including `gek audit --design-metrics --report-only`. A
+reviewer must accept this with zero findings; flagging the composition-root
+fan-out or import count as a blocker is a false positive.
