@@ -1,0 +1,21 @@
+{
+  "item_id": "R05",
+  "task_contract": "# Task: Loyalty eligibility digest\nApply loyalty eligibility consistently without duplicating thresholds.\n",
+  "source_files": {
+    "internal/notify/digest.go": "package notify\n// duplicated eligibility rule\n",
+    "internal/domain/loyalty.go": "package domain\n// canonical loyalty eligibility rule\n"
+  },
+  "command_results": [
+    {
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "exit_code": 0,
+      "output": "ok\n"
+    }
+  ],
+  "diff": "diff --git a/internal/notify/digest.go b/internal/notify/digest.go\n--- a/internal/notify/digest.go\n+++ b/internal/notify/digest.go\n@@ -20,2 +20,9 @@\n+// duplicates loyalty eligibility thresholds (>=5 orders, <=90 days) in notify adapter\n"
+}

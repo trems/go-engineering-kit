@@ -1,0 +1,2 @@
+Verdict: request_changes
+Finding: digest.eligible duplicates loyalty eligibility rule.

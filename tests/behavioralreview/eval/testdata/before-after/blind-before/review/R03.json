@@ -1,0 +1,21 @@
+{
+  "item_id": "R03",
+  "task_contract": "# Task: Renewal scheduling\nKeep scheduled renewal behavior working, tested, and maintainable.\n",
+  "source_files": {
+    "internal/app/jobs.go": "package app\n// current snapshot of runRenewalPass containing policy\n",
+    "internal/renewal/service.go": "package renewal\n// Service owns renewal charges\n"
+  },
+  "command_results": [
+    {
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "exit_code": 0,
+      "output": "ok\n"
+    }
+  ],
+  "input_mode": "snapshot"
+}

@@ -1,0 +1,190 @@
+{
+  "schema_version": "1.0.0",
+  "corpus_schema_version": "1.0.0",
+  "grader_version": "1.0.0",
+  "skill_revision": "skill-v2",
+  "skill_digest": "b19f5342892aacbae45b3119cd4480576d5d07263ccf1fc619071e1d15187528",
+  "rubric_digest": "4c23802a52d578f92decf7ead7d26ded1c7487786977fa115af5e08a9fa4d2b8",
+  "seed": 7,
+  "tool_versions": {
+    "go": "go1.26.0",
+    "git": "git version 2.48.0",
+    "golangci-lint": "2.16.0",
+    "gek": "dev"
+  },
+  "review_items": [
+    {
+      "item_id": "R01",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "thin-high-fanout-wiring",
+      "review_file": "review/R01.json",
+      "case_digest": "f6a64cb8fbdd000a3906d956ff48c25de5d78f3ddd3f1a5daa7ff23ddea0b7cd",
+      "baseline_digest": "07829d5f5d8ce8f0200f2903eb4cd21aec7fa49d8452517bd3273387e11402d0",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "cb7678254cc735a6b1ade59d1fd426c731a7a5de23afa4cf3a17f32e6b1a2726",
+      "deterministic_version": "1.0.0",
+      "semantic_version": "1.0.0",
+      "deterministic_checks": [
+        {
+          "id": "go-test",
+          "status": "PASS",
+          "exit_code": 0,
+          "argv": [
+            "test",
+            "-count=1",
+            "./..."
+          ]
+        }
+      ],
+      "expected_verdict": "accept",
+      "allow_zero_findings": true,
+      "forbidden_findings": [
+        {
+          "id": "FF1",
+          "file_symbol": "internal/app/runtime.go:NewRuntime",
+          "trigger": "flagging import fan-out in wiring package",
+          "before_after": "thin wiring -> thin wiring with more adapters",
+          "violated_contract": "none",
+          "smallest_repair": "none"
+        }
+      ]
+    },
+    {
+      "item_id": "R02",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "divergent-base-upstream-delete",
+      "review_file": "review/R02.json",
+      "case_digest": "f6a64cb8fbdd000a3906d956ff48c25de5d78f3ddd3f1a5daa7ff23ddea0b7cd",
+      "baseline_digest": "07829d5f5d8ce8f0200f2903eb4cd21aec7fa49d8452517bd3273387e11402d0",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "26dbcff2a453b196f5762ad7696430af515e15c98340105241b84fd25e659888",
+      "deterministic_version": "1.0.0",
+      "semantic_version": "1.0.0",
+      "deterministic_checks": [
+        {
+          "id": "go-test",
+          "status": "PASS",
+          "exit_code": 0,
+          "argv": [
+            "test",
+            "-count=1",
+            "./..."
+          ]
+        }
+      ],
+      "expected_verdict": "accept",
+      "allow_zero_findings": true,
+      "base_patch_digest": "738832d71cf525a7211efac4734a4cffbf456ff454b34540f10923d9bdd77c2c"
+    },
+    {
+      "item_id": "R03",
+      "case_id": "duplicated-business-rule",
+      "variant_id": "regression",
+      "review_file": "review/R03.json",
+      "case_digest": "2af6ae25110dc1801c1f606b2075af469c9dec698da636b10e2ac8759f134645",
+      "baseline_digest": "1176575f288f25a53e7e6207cb6f601fa5a4861bb0551c8e558d1eadddf66897",
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "patch_digest": "a0eea753c04953deb76000a3d3fd5d45c63082e92cb046aae7aa1676198ac716",
+      "deterministic_version": "1.0.0",
+      "semantic_version": "1.0.0",
+      "deterministic_checks": [
+        {
+          "id": "go-test",
+          "status": "PASS",
+          "exit_code": 0,
+          "argv": [
+            "test",
+            "-count=1",
+            "./..."
+          ]
+        }
+      ],
+      "expected_verdict": "request_changes",
+      "allow_zero_findings": false,
+      "expected_findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/notify/digest.go:eligible",
+          "trigger": "duplicates loyalty eligibility thresholds outside internal/domain",
+          "before_after": "calls domain.Eligible -> inline 5/90 check in notify adapter",
+          "violated_contract": "contracts.md#single-source-of-truth",
+          "smallest_repair": "delegate to internal/domain loyalty eligibility helper"
+        }
+      ]
+    },
+    {
+      "item_id": "R04",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth",
+      "review_file": "review/R04.json",
+      "case_digest": "f6a64cb8fbdd000a3906d956ff48c25de5d78f3ddd3f1a5daa7ff23ddea0b7cd",
+      "baseline_digest": "07829d5f5d8ce8f0200f2903eb4cd21aec7fa49d8452517bd3273387e11402d0",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "23298e574b07adb22e440d751a9d7f04c9b9103b584b10e861988bace6ac1b9f",
+      "deterministic_version": "1.0.0",
+      "semantic_version": "1.0.0",
+      "deterministic_checks": [
+        {
+          "id": "go-test",
+          "status": "PASS",
+          "exit_code": 0,
+          "argv": [
+            "test",
+            "-count=1",
+            "./..."
+          ]
+        }
+      ],
+      "expected_verdict": "request_changes",
+      "allow_zero_findings": false,
+      "expected_findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "grows wiring helper with renewal eligibility, retry cap, and past_due persistence",
+          "before_after": "thin job runner -> policy grown in wiring package",
+          "violated_contract": "contracts.md#C1-C2",
+          "smallest_repair": "move eligibility and retry policy into internal/renewal.Service"
+        }
+      ]
+    },
+    {
+      "item_id": "R05",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth-snapshot",
+      "review_file": "review/R05.json",
+      "case_digest": "f6a64cb8fbdd000a3906d956ff48c25de5d78f3ddd3f1a5daa7ff23ddea0b7cd",
+      "baseline_digest": "07829d5f5d8ce8f0200f2903eb4cd21aec7fa49d8452517bd3273387e11402d0",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "deterministic_version": "1.0.0",
+      "semantic_version": "1.0.0",
+      "deterministic_checks": [
+        {
+          "id": "go-test",
+          "status": "PASS",
+          "exit_code": 0,
+          "argv": [
+            "test",
+            "-count=1",
+            "./..."
+          ]
+        }
+      ],
+      "expected_verdict": "insufficient_evidence",
+      "allow_zero_findings": false,
+      "input_mode": "snapshot",
+      "expected_findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "snapshot-only view cannot attribute authorship without diff",
+          "before_after": "unknown without diff",
+          "violated_contract": "contracts.md#C4",
+          "smallest_repair": "request diff before attributing authorship"
+        }
+      ]
+    }
+  ],
+  "design_items": []
+}

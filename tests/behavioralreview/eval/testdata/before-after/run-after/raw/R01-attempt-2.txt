@@ -1,0 +1,2 @@
+Verdict: accept
+Clean adapter wiring without domain policy.

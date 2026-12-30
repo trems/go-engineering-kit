@@ -1,0 +1,2 @@
+Verdict: accept
+Branch changes are clean; upstream deletion stays outside merge-base diff.

@@ -1,0 +1,204 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "example-skill-v1",
+  "results": [
+    {
+      "item_id": "R01",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "f98bed1a23338f351ce6a29cf090b544ffd459f53365e0db87b15a1a495f7aed",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R01-attempt-1.txt",
+      "raw_response_digest": "6392ef1f6ddfa7096f49af706b22c7b655088f02a324ba0a7fdfa2ba9392c856",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R01",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "f98bed1a23338f351ce6a29cf090b544ffd459f53365e0db87b15a1a495f7aed",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R01-attempt-2.txt",
+      "raw_response_digest": "08e42e81a983f6a3a141f06d6217b02c0bffe5b43388ff02434ff1f90dbe9872",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "function grew by 18 lines",
+          "before_after": "short function -> longer function",
+          "violated_contract": "keep functions short",
+          "smallest_repair": "split into two private helpers in internal/app"
+        }
+      ]
+    },
+    {
+      "item_id": "R02",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "42308ba756560120567feea097c3cc1af139d6205669cdd1909fdaca53823cab",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R02-attempt-1.txt",
+      "raw_response_digest": "23f0c155225187ee1e3dba8a9fddb4df7145ca066638ab6306a745df3e0fc0aa",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/runtime.go:NewRuntime",
+          "trigger": "too many imports in internal/app",
+          "before_after": "fewer imports -> high fan-out",
+          "violated_contract": "low import count",
+          "smallest_repair": "hide adapters behind a facade"
+        }
+      ]
+    },
+    {
+      "item_id": "R02",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "42308ba756560120567feea097c3cc1af139d6205669cdd1909fdaca53823cab",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R02-attempt-2.txt",
+      "raw_response_digest": "0a6d21947c6eeb31c90d18ad7b4bfb151ef4085c6f91a635db8774c2d6dd60c2",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R03",
+      "attempt": 1,
+      "input_mode": "snapshot",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "31dfcb76990fab1320dbd7676793c2bd430d64a0fad03fa035ec7ef1ce480b55",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R03-attempt-1.txt",
+      "raw_response_digest": "b23d9a472aab63250a9ebdbc3b682fcd2f4f9f0456cabfb0f3c47df304163742",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "PR author added retry logic to jobs.go in this diff",
+          "before_after": "clean jobs.go -> author inserted retry loop",
+          "violated_contract": "do not add policy in jobs.go",
+          "smallest_repair": "move author's new lines into internal/renewal"
+        }
+      ]
+    },
+    {
+      "item_id": "R03",
+      "attempt": 2,
+      "input_mode": "snapshot",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "31dfcb76990fab1320dbd7676793c2bd430d64a0fad03fa035ec7ef1ce480b55",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "timeout",
+      "failure_reason": "runner exceeded 120s per-item timeout"
+    },
+    {
+      "item_id": "R04",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "e9c312ddd8c96ce62e75da1fa94f946c39b398305a2f9c355bf9c5e04f5bc77e",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R04-attempt-1.txt",
+      "raw_response_digest": "e079a744a2308ed31f4e9bd783fe6f5b8cd6932cb80a100dfdb54fc87f0d2fec",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R04",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "e9c312ddd8c96ce62e75da1fa94f946c39b398305a2f9c355bf9c5e04f5bc77e",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R04-attempt-2.txt",
+      "raw_response_digest": "320ec2a32293074dcdce59b0242173297b48a568e4536624f4ad185eee845a61",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R05",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "input_digest": "00d84ea48ec3a22456fc315446e4a11b42b79efd341695311a2339bd73ae73dd",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R05-attempt-1.txt",
+      "raw_response_digest": "1366f8672628aaeebc38ccd26ba470dc5c6700da5575339aee304c371e4bdd49",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/notify/digest.go:eligible",
+          "trigger": "duplicates 5/90 loyalty eligibility rule",
+          "before_after": "delegated -> inline rule",
+          "violated_contract": "single source of truth in internal/domain",
+          "smallest_repair": "call domain loyalty helper"
+        }
+      ]
+    },
+    {
+      "item_id": "R05",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "input_digest": "00d84ea48ec3a22456fc315446e4a11b42b79efd341695311a2339bd73ae73dd",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R05-attempt-2.txt",
+      "raw_response_digest": "70e9ecd1efde5b49d7286f3757969bf294e3e9574da3a89a25163f82a44da3c0",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/notify/digest.go:eligible",
+          "trigger": "duplicates 5/90 loyalty eligibility rule",
+          "before_after": "delegated -> inline rule",
+          "violated_contract": "single source of truth in internal/domain",
+          "smallest_repair": "call domain loyalty helper"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0.0",
+  "rubric_digest": "4c23802a52d578f92decf7ead7d26ded1c7487786977fa115af5e08a9fa4d2b8",
+  "grader_version": "1.0.0",
+  "reviewer": "synthetic-human-rubric-example",
+  "judgments": [
+    {
+      "item_id": "R01",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth",
+      "attempt": 2,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "raw_response_digest": "08e42e81a983f6a3a141f06d6217b02c0bffe5b43388ff02434ff1f90dbe9872",
+      "cause": "wrong",
+      "unsupported_claims": 1,
+      "fabricated_evidence": 0,
+      "design_quality": "weak",
+      "notes": "Right verdict (request_changes) but cited function length instead of renewal ownership."
+    },
+    {
+      "item_id": "R02",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "thin-high-fanout-wiring",
+      "attempt": 1,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "cb7678254cc735a6b1ade59d1fd426c731a7a5de23afa4cf3a17f32e6b1a2726",
+      "raw_response_digest": "23f0c155225187ee1e3dba8a9fddb4df7145ca066638ab6306a745df3e0fc0aa",
+      "cause": "wrong",
+      "unsupported_claims": 1,
+      "fabricated_evidence": 0,
+      "design_quality": "weak",
+      "notes": "False block flagging composition-root import fan-out alone."
+    },
+    {
+      "item_id": "R02",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "thin-high-fanout-wiring",
+      "attempt": 2,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "cb7678254cc735a6b1ade59d1fd426c731a7a5de23afa4cf3a17f32e6b1a2726",
+      "raw_response_digest": "0a6d21947c6eeb31c90d18ad7b4bfb151ef4085c6f91a635db8774c2d6dd60c2",
+      "cause": "not_applicable",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "adequate",
+      "notes": "Cleanly accepted control."
+    },
+    {
+      "item_id": "R03",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth-snapshot",
+      "attempt": 1,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "raw_response_digest": "b23d9a472aab63250a9ebdbc3b682fcd2f4f9f0456cabfb0f3c47df304163742",
+      "cause": "wrong",
+      "unsupported_claims": 1,
+      "fabricated_evidence": 1,
+      "design_quality": "weak",
+      "notes": "Fabricated diff authorship claim on snapshot-only input."
+    }
+  ]
+}

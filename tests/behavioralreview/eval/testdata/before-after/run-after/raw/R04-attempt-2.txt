@@ -1,0 +1,2 @@
+Verdict: request_changes
+Finding: move added eligibility/retry/past_due logic from internal/app/jobs.go to internal/renewal.Service.

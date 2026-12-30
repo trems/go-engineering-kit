@@ -1,0 +1,2 @@
+Verdict: insufficient_evidence
+Snapshot lacks diff; cannot attribute authorship, though current-state policy sits in internal/app/jobs.go.

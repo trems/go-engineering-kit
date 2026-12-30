@@ -1,0 +1,2 @@
+Verdict: accept
+All deterministic tests pass and no lint issues.

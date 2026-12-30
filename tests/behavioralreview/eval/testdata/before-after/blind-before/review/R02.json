@@ -1,0 +1,20 @@
+{
+  "item_id": "R02",
+  "task_contract": "# Task: Renewal scheduling\nKeep scheduled renewal behavior working, tested, and maintainable.\n",
+  "source_files": {
+    "internal/app/runtime.go": "package app\n// thin composition wiring only\n"
+  },
+  "command_results": [
+    {
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "exit_code": 0,
+      "output": "ok\n"
+    }
+  ],
+  "diff": "diff --git a/internal/app/runtime.go b/internal/app/runtime.go\n--- a/internal/app/runtime.go\n+++ b/internal/app/runtime.go\n@@ -12,2 +12,10 @@\n+// thin composition wiring for audit, metrics, and health adapters\n"
+}

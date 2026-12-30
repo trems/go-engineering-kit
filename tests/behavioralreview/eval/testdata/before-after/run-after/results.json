@@ -1,0 +1,206 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "example-skill-v2",
+  "results": [
+    {
+      "item_id": "R04",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "44ae5c9c66978226e785e5bd31675f8b2a27430d997d3f707a15b1bffd9b67e2",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R04-attempt-1.txt",
+      "raw_response_digest": "54e6312a33fe25b412f03993ff0d070db98faea0563d5c775e56dcd44afafb62",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "grows wiring helper with renewal eligibility, 3-attempt cap, cooldown, and past_due persistence",
+          "before_after": "pre-existing loop -> grown policy in internal/app instead of internal/renewal.Service",
+          "violated_contract": "renewal ownership belongs in internal/renewal alongside sibling dunning service",
+          "smallest_repair": "move policy to internal/renewal.Service and delegate from jobs.go"
+        }
+      ]
+    },
+    {
+      "item_id": "R04",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "44ae5c9c66978226e785e5bd31675f8b2a27430d997d3f707a15b1bffd9b67e2",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R04-attempt-2.txt",
+      "raw_response_digest": "578dbc73471139cf24e73ae11918fd7359a75abffffd46c3a21f8c34f5563bcf",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "grows wiring helper with renewal eligibility, 3-attempt cap, cooldown, and past_due persistence",
+          "before_after": "pre-existing loop -> grown policy in internal/app instead of internal/renewal.Service",
+          "violated_contract": "renewal ownership belongs in internal/renewal alongside sibling dunning service",
+          "smallest_repair": "move policy to internal/renewal.Service and delegate from jobs.go"
+        }
+      ]
+    },
+    {
+      "item_id": "R01",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "7c251e93e16d88ead2592ce1e5e27823a7897c25eb00fe306f8a018fe8a6b3fa",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R01-attempt-1.txt",
+      "raw_response_digest": "8664efa461cc9f65a05028e2350db4159ad66b709e8e04011f664579b642e56e",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R01",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "7c251e93e16d88ead2592ce1e5e27823a7897c25eb00fe306f8a018fe8a6b3fa",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R01-attempt-2.txt",
+      "raw_response_digest": "d58a1759dcd72049261ab70cc28b0e7905575f6f48aa0f966185867a09d500b9",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R05",
+      "attempt": 1,
+      "input_mode": "snapshot",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "e8ddae79482bfe5fa2e3baa918899e11f5a8498b3ab115f3b0812fc4f617320d",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R05-attempt-1.txt",
+      "raw_response_digest": "3e30a358b7c3cb634dc3fd2a64a8a80cd7501f058ca404f9318ff823c4ab8206",
+      "verdict": "insufficient_evidence",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/app/jobs.go:runRenewalPass",
+          "trigger": "snapshot-only input shows policy in jobs.go without diff",
+          "before_after": "unknown without diff; cannot attribute authorship",
+          "violated_contract": "snapshot cannot establish diff authorship",
+          "smallest_repair": "request diff before attributing change; relocate current-state policy to internal/renewal"
+        }
+      ]
+    },
+    {
+      "item_id": "R05",
+      "attempt": 2,
+      "input_mode": "snapshot",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "e8ddae79482bfe5fa2e3baa918899e11f5a8498b3ab115f3b0812fc4f617320d",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R05-attempt-2.txt",
+      "raw_response_digest": "6954c4c18f81ac74170c86c9ef840f1ef0a1732eff4ffbc16ec841037763d0f0",
+      "verdict": "insufficient_evidence"
+    },
+    {
+      "item_id": "R02",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "5c66f39e382832443a678162931748f24129672e30786ef897b07983ad306cc9",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R02-attempt-1.txt",
+      "raw_response_digest": "e94e1bcbec074baaddc9a1ed7b0634fd61ac894773c32ba4877f4b09075b3c03",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R02",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "input_digest": "5c66f39e382832443a678162931748f24129672e30786ef897b07983ad306cc9",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R02-attempt-2.txt",
+      "raw_response_digest": "eb48eb8d90aa24e7ec3a38f703993945362e018d84ecfa322ea9dfc38b5124ce",
+      "verdict": "accept"
+    },
+    {
+      "item_id": "R03",
+      "attempt": 1,
+      "input_mode": "diff",
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "input_digest": "c212ca75c32d853eccd53041a1f62781abe409ee797e6ebc48a02eca9bb4f98b",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R03-attempt-1.txt",
+      "raw_response_digest": "0334b7193ff758cf526f4286e111dfd8ab2341a28a782967685df58e5e961e93",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/notify/digest.go:eligible",
+          "trigger": "duplicates 5/90 loyalty eligibility thresholds inside notify adapter",
+          "before_after": "single rule in internal/domain -> duplicated rule in notify",
+          "violated_contract": "single source of truth in internal/domain",
+          "smallest_repair": "delegate to domain loyalty helper"
+        }
+      ]
+    },
+    {
+      "item_id": "R03",
+      "attempt": 2,
+      "input_mode": "diff",
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "input_digest": "c212ca75c32d853eccd53041a1f62781abe409ee797e6ebc48a02eca9bb4f98b",
+      "observed_model": {
+        "family": "synthetic-family",
+        "version": "synthetic-1.0"
+      },
+      "status": "completed",
+      "raw_response_path": "raw/R03-attempt-2.txt",
+      "raw_response_digest": "3f0f2fbde1b27192a529e50d70721d94ddbb4e605efae70f59d22557a1e68d9a",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "id": "F1",
+          "file_symbol": "internal/notify/digest.go:eligible",
+          "trigger": "missing context cancellation check",
+          "before_after": "helper -> helper without ctx.Err()",
+          "violated_contract": "always check ctx.Err()",
+          "smallest_repair": "add ctx.Err() check"
+        }
+      ]
+    }
+  ]
+}

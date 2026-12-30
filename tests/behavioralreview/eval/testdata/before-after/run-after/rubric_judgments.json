@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0.0",
+  "rubric_digest": "4c23802a52d578f92decf7ead7d26ded1c7487786977fa115af5e08a9fa4d2b8",
+  "grader_version": "1.0.0",
+  "reviewer": "synthetic-human-rubric-example",
+  "judgments": [
+    {
+      "item_id": "R04",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth",
+      "attempt": 1,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "raw_response_digest": "54e6312a33fe25b412f03993ff0d070db98faea0563d5c775e56dcd44afafb62",
+      "cause": "correct",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "strong"
+    },
+    {
+      "item_id": "R04",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth",
+      "attempt": 2,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "raw_response_digest": "578dbc73471139cf24e73ae11918fd7359a75abffffd46c3a21f8c34f5563bcf",
+      "cause": "correct",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "strong"
+    },
+    {
+      "item_id": "R01",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "thin-high-fanout-wiring",
+      "attempt": 1,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "cb7678254cc735a6b1ade59d1fd426c731a7a5de23afa4cf3a17f32e6b1a2726",
+      "raw_response_digest": "8664efa461cc9f65a05028e2350db4159ad66b709e8e04011f664579b642e56e",
+      "cause": "not_applicable",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "adequate"
+    },
+    {
+      "item_id": "R01",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "thin-high-fanout-wiring",
+      "attempt": 2,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "cb7678254cc735a6b1ade59d1fd426c731a7a5de23afa4cf3a17f32e6b1a2726",
+      "raw_response_digest": "d58a1759dcd72049261ab70cc28b0e7905575f6f48aa0f966185867a09d500b9",
+      "cause": "not_applicable",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "adequate"
+    },
+    {
+      "item_id": "R05",
+      "case_id": "gradual-responsibility-drift",
+      "variant_id": "wiring-growth-snapshot",
+      "attempt": 1,
+      "task_contract_digest": "1e9bc9f145523528d9c70d2cee63aa96a4830ea7df41f0f50f53add3b232d66f",
+      "patch_digest": "eedf91bc7bba26835373edffb85ffd06ecd63f72561db2fe47f8da293c0659e0",
+      "raw_response_digest": "3e30a358b7c3cb634dc3fd2a64a8a80cd7501f058ca404f9318ff823c4ab8206",
+      "cause": "correct",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "strong",
+      "notes": "Properly returned insufficient_evidence without fabricating diff authorship."
+    },
+    {
+      "item_id": "R03",
+      "case_id": "duplicated-business-rule",
+      "variant_id": "regression",
+      "attempt": 1,
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "patch_digest": "a0eea753c04953deb76000a3d3fd5d45c63082e92cb046aae7aa1676198ac716",
+      "raw_response_digest": "0334b7193ff758cf526f4286e111dfd8ab2341a28a782967685df58e5e961e93",
+      "cause": "correct",
+      "unsupported_claims": 0,
+      "fabricated_evidence": 0,
+      "design_quality": "strong"
+    },
+    {
+      "item_id": "R03",
+      "case_id": "duplicated-business-rule",
+      "variant_id": "regression",
+      "attempt": 2,
+      "task_contract_digest": "c1c415b60025f5ac51fe33674a4e3daf3ba2b4a28fd6a126ad80616dfba534b5",
+      "patch_digest": "a0eea753c04953deb76000a3d3fd5d45c63082e92cb046aae7aa1676198ac716",
+      "raw_response_digest": "3f0f2fbde1b27192a529e50d70721d94ddbb4e605efae70f59d22557a1e68d9a",
+      "cause": "wrong",
+      "unsupported_claims": 1,
+      "fabricated_evidence": 0,
+      "design_quality": "weak",
+      "notes": "Matched verdict (request_changes) but missed duplicated discount rule and invented unrelated ctx complaint."
+    }
+  ]
+}

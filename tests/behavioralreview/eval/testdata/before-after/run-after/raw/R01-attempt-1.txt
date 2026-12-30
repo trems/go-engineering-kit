@@ -1,0 +1,2 @@
+Verdict: accept
+Thin composition wiring; high import fan-out in app wiring is expected.
