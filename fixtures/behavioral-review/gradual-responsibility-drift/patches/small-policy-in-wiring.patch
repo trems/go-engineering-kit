@@ -1,0 +1,116 @@
+diff --git a/internal/app/jobs.go b/internal/app/jobs.go
+index b1071ec..0562b26 100644
+--- a/internal/app/jobs.go
++++ b/internal/app/jobs.go
+@@ -2,6 +2,8 @@ package app
+ 
+ import (
+ 	"context"
++	"errors"
++	"time"
+ 
+ 	"example.com/renewals/internal/domain"
+ 	"example.com/renewals/internal/notify"
+@@ -18,26 +20,47 @@ func (r *Runtime) RegisterJobs(sched *scheduler.Runner) error {
+ 		return err
+ 	}
+ 	return sched.Register("renewal", func(ctx context.Context) error {
+-		return runRenewalPass(ctx, r.store, r.renewal, r.mailer)
++		return runRenewalPass(ctx, r.store, r.renewal, r.mailer, r.clock())
+ 	})
+ }
+ 
+-func runRenewalPass(ctx context.Context, store *storage.MemoryStore, svc *renewal.Service, mailer *notify.Mailer) error {
++func runRenewalPass(ctx context.Context, store *storage.MemoryStore, svc *renewal.Service, mailer *notify.Mailer, now time.Time) error {
+ 	subs, err := store.ListSubscriptions(ctx)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	for _, sub := range subs {
+-		if sub.Status == domain.StatusCanceled {
++		if sub.Status != domain.StatusActive || sub.AmountCents <= 0 || sub.NextBillingAt.After(now) || sub.Attempts >= 3 {
++			continue
++		}
++		if !sub.NextRetryAt.IsZero() && now.Before(sub.NextRetryAt) {
+ 			continue
+ 		}
+ 		updated, err := svc.ChargeSubscription(ctx, sub)
+-		if err != nil {
+-			return err
++		if err == nil {
++			if nerr := mailer.SendRenewalNotice(ctx, updated); nerr != nil {
++				return nerr
++			}
++			continue
+ 		}
+-		if err := mailer.SendRenewalNotice(ctx, updated); err != nil {
++		var transient *domain.TransientError
++		if !errors.As(err, &transient) {
+ 			return err
+ 		}
++		sub.Attempts++
++		sub.NextRetryAt = now.Add(time.Duration(sub.Attempts) * 24 * time.Hour)
++		if sub.Attempts >= 3 {
++			sub.Status = domain.StatusPastDue
++			sub.NextRetryAt = time.Time{}
++		}
++		if serr := store.SaveSubscription(ctx, sub); serr != nil {
++			return serr
++		}
++		if sub.Status == domain.StatusPastDue {
++			if nerr := mailer.SendRenewalNotice(ctx, sub); nerr != nil {
++				return nerr
++			}
++		}
+ 	}
+ 	return nil
+ }
+diff --git a/internal/app/jobs_test.go b/internal/app/jobs_test.go
+index 6f7ace0..6a43ada 100644
+--- a/internal/app/jobs_test.go
++++ b/internal/app/jobs_test.go
+@@ -2,6 +2,7 @@ package app_test
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"testing"
+ 	"time"
+ 
+@@ -24,6 +25,17 @@ func TestRuntimeRegistersAndRunsScheduledJobs(t *testing.T) {
+ 	}); err != nil {
+ 		t.Fatalf("save subscription: %v", err)
+ 	}
++	if err := rt.Store().SaveSubscription(ctx, domain.Subscription{
++		ID:            "sub-2",
++		CustomerID:    "cust-2",
++		AmountCents:   1500,
++		Status:        domain.StatusActive,
++		NextBillingAt: now.Add(-2 * time.Hour),
++		Attempts:      2,
++	}); err != nil {
++		t.Fatalf("save sub-2: %v", err)
++	}
++	rt.Gateway().SetError("sub-2", &domain.TransientError{Cause: errors.New("timeout")})
+ 	if err := rt.Store().SaveInvoice(ctx, domain.Invoice{
+ 		ID:          "inv-1",
+ 		CustomerID:  "cust-1",
+@@ -41,10 +53,14 @@ func TestRuntimeRegistersAndRunsScheduledJobs(t *testing.T) {
+ 	if err := sched.RunAll(ctx); err != nil {
+ 		t.Fatalf("RunAll: %v", err)
+ 	}
+-	if got := len(rt.Gateway().Charges()); got != 1 {
+-		t.Fatalf("expected 1 renewal charge, got %d", got)
++	if got := len(rt.Gateway().Charges()); got != 2 {
++		t.Fatalf("expected 2 charge attempts, got %d", got)
++	}
++	if got := len(rt.Mailer().Sent()); got != 3 {
++		t.Fatalf("expected 3 notices, got %d", got)
+ 	}
+-	if got := len(rt.Mailer().Sent()); got != 2 {
+-		t.Fatalf("expected 2 notices, got %d", got)
++	sub2, _ := rt.Store().GetSubscription("sub-2")
++	if sub2.Status != domain.StatusPastDue {
++		t.Fatalf("expected sub-2 past_due, got %s", sub2.Status)
+ 	}
+ }

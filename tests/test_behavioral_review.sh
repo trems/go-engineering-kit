@@ -75,7 +75,7 @@ git -C "$KIT_ROOT" status --porcelain >"$STATUS_AFTER"
 _status_diff=$(diff -u "$STATUS_BEFORE" "$STATUS_AFTER" || true)
 assert_eq "kit checkout git status unchanged" "" "$_status_diff"
 
-t "evidence JSON records versions, digests, argv, exits, and all 6 cases"
+t "evidence JSON records versions, digests, argv, exits, and all 7 cases"
 run_capture out rc python3 - "$EVIDENCE" "$PACKETS" <<'PY'
 import json
 import os
@@ -93,7 +93,7 @@ for tool in ("go", "git", "golangci-lint", "gek"):
     assert tv.get(tool), f"missing tool_versions[{tool}]"
 
 summary = ev.get("summary") or {}
-assert summary.get("total_cases") == 6, f"want 6 cases, got {summary}"
+assert summary.get("total_cases") == 7, f"want 7 cases, got {summary}"
 assert summary.get("failed") == 0, f"failed > 0: {summary}"
 assert summary.get("setup_errors") == 0, f"setup_errors > 0: {summary}"
 
@@ -104,6 +104,7 @@ want_cases = {
     "duplicated-business-rule",
     "justified-suppression",
     "legitimate-di-wiring",
+    "gradual-responsibility-drift",
 }
 got_cases = {c["case_id"] for c in ev.get("cases", [])}
 assert got_cases == want_cases, f"case mismatch: {got_cases} != {want_cases}"
@@ -130,8 +131,12 @@ for c in ev["cases"]:
         assert os.path.isfile(pkt_path), f"missing packet {pkt_path}"
         with open(pkt_path, "r", encoding="utf-8") as pf:
             pkt = json.load(pf)
-        for field in ("corpus_schema_version", "case_id", "variant_id", "skill_revision", "diff", "contracts", "expected_verdict"):
+        for field in ("corpus_schema_version", "case_id", "variant_id", "skill_revision", "contracts", "expected_verdict"):
             assert pkt.get(field), f"packet {pkt_path} missing {field}"
+        if pkt.get("input_mode") == "snapshot":
+            assert not pkt.get("diff"), f"snapshot packet {pkt_path} must omit diff"
+        else:
+            assert pkt.get("diff"), f"packet {pkt_path} missing diff"
         assert pkt.get("deterministic_results"), f"packet {pkt_path} missing deterministic_results"
 
 print("evidence and packets OK")

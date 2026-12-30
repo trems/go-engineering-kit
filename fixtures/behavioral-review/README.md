@@ -87,6 +87,7 @@ checks that run as part of `go test ./...`.
 | duplicated-business-rule | short rule copied into an adapter | semantic review only |
 | justified-suppression | suppression count/form matrix | lint + gate-integrity |
 | legitimate-di-wiring | policy moved into the composition root | semantic review only |
+| gradual-responsibility-drift | policy grown inside wiring helper without owner hint (+ size/fan-out controls, snapshot-only, divergent-base) | semantic review only |
 
 Blind spots recorded in the manifests are verified observations, not
 assumptions. See [RUBRIC.md](RUBRIC.md) for how the semantic packets are

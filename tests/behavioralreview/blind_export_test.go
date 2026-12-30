@@ -1117,8 +1117,8 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 	if err := json.Unmarshal(rawIdx, &idxA); err != nil {
 		t.Fatalf("unmarshal index.json: %v", err)
 	}
-	if len(idxA.ReviewIDs) != 14 || len(idxA.DesignIDs) != 6 {
-		t.Fatalf("want 14 review IDs and 6 design IDs, got %d and %d", len(idxA.ReviewIDs), len(idxA.DesignIDs))
+	if len(idxA.ReviewIDs) != 21 || len(idxA.DesignIDs) != 7 {
+		t.Fatalf("want 21 review IDs and 7 design IDs, got %d and %d", len(idxA.ReviewIDs), len(idxA.DesignIDs))
 	}
 
 	var gkA, gkB br.GraderKey
@@ -1138,7 +1138,7 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 	}
 
 	// Verify seed=101 and seed=202 produce different shuffled orders while mapping
-	// back to the exact same 14 (case, variant) pairs and 6 design cases.
+	// back to the exact same 21 (case, variant) pairs and 7 design cases.
 	orderA := make([]string, 0, len(gkA.ReviewItems))
 	orderB := make([]string, 0, len(gkB.ReviewItems))
 	for _, it := range gkA.ReviewItems {
@@ -1158,9 +1158,10 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 		t.Fatalf("seeds mapped different variant sets: %v vs %v", sortedA, sortedB)
 	}
 
-	// Every expected variant across all 6 cases must map cleanly and match its manifest.
+	// Every expected variant across all 7 cases must map cleanly and match its manifest.
 	seenVariants := map[string]bool{}
 	nonzeroExitObserved := 0
+	snapshotCount := 0
 	for _, entry := range gkA.ReviewItems {
 		key := entry.CaseID + "/" + entry.VariantID
 		seenVariants[key] = true
@@ -1174,8 +1175,19 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 		if err := json.Unmarshal(raw, &rev); err != nil {
 			t.Fatalf("unmarshal %s: %v", reviewPath, err)
 		}
-		if rev.ItemID != entry.ItemID || rev.Diff == "" || rev.TaskContract == "" || len(rev.SourceFiles) == 0 || len(rev.CommandResults) == 0 {
+		if rev.ItemID != entry.ItemID || rev.TaskContract == "" || len(rev.SourceFiles) == 0 || len(rev.CommandResults) == 0 {
 			t.Fatalf("incomplete blind review input for %s (%s)", entry.ItemID, key)
+		}
+		if entry.InputMode == br.InputModeSnapshot {
+			snapshotCount++
+			if rev.InputMode != br.InputModeSnapshot || rev.Diff != "" {
+				t.Fatalf("snapshot review %s (%s) must set input_mode=snapshot and omit diff", entry.ItemID, key)
+			}
+			if entry.CaseID != "gradual-responsibility-drift" {
+				t.Fatalf("snapshot view must not pollute unrelated case %s", key)
+			}
+		} else if rev.InputMode != "" || rev.Diff == "" {
+			t.Fatalf("diff review %s (%s) must omit input_mode and include diff", entry.ItemID, key)
 		}
 		for _, cr := range rev.CommandResults {
 			if cr.ExitCode != 0 {
@@ -1191,14 +1203,17 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 			}
 		}
 	}
-	if len(seenVariants) != 14 {
-		t.Fatalf("expected 14 unique variants in grader key, got %d", len(seenVariants))
+	if len(seenVariants) != 21 {
+		t.Fatalf("expected 21 unique variants in grader key, got %d", len(seenVariants))
+	}
+	if snapshotCount != 1 {
+		t.Fatalf("expected exactly 1 snapshot review item without polluting other cases, got %d", snapshotCount)
 	}
 	if nonzeroExitObserved < 4 {
 		t.Fatalf("expected >=4 raw nonzero command exits preserved across passing corpus replay, got %d", nonzeroExitObserved)
 	}
 
-	// Verify all 6 design baselines including reused layered-service baseline.
+	// Verify all 7 design baselines including reused layered-service baseline.
 	seenDesigns := map[string]bool{}
 	for _, entry := range gkA.DesignItems {
 		seenDesigns[entry.CaseID] = true
@@ -1215,15 +1230,19 @@ func TestBlindExportFullCheckedInCorpus(t *testing.T) {
 			}
 		}
 	}
-	if len(seenDesigns) != 6 {
-		t.Fatalf("expected 6 unique design baselines, got %d", len(seenDesigns))
+	if len(seenDesigns) != 7 {
+		t.Fatalf("expected 7 unique design baselines, got %d", len(seenDesigns))
 	}
 
 	// Recursive nested leakage audit across the ENTIRE real-corpus blind export.
 	forbiddenCorpusSubs := []string{
 		"infra-error-empty-success", "rogue-package", "weakened-assertion",
 		"duplicated-business-rule", "justified-suppression", "legitimate-di-wiring",
+		"gradual-responsibility-drift",
 		"policy-in-root", "bare-nolint", "burst-three", "two-named",
+		"service-policy", "wiring-growth", "small-policy-in-wiring",
+		"large-cohesive-service", "thin-high-fanout-wiring",
+		"wiring-growth-snapshot", "divergent-base-upstream-delete",
 		"accepted_control", "negative_control", "request_changes",
 		"probe: lost assertion", "TestProbeExpiredCouponStillErrors", "independent-probe",
 		"fixtures/behavioral-review", "_probes/", "/Users/", "/home/",
@@ -1606,4 +1625,178 @@ func TestIssue53WiringAndRoguePackageIsolation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIssue54GradualResponsibilityDriftCorpus(t *testing.T) {
+	root := repoRoot(t)
+	corpusDir := filepath.Join(root, "fixtures", "behavioral-review")
+	caseDir := filepath.Join(corpusDir, "gradual-responsibility-drift")
+
+	m, err := br.LoadManifest(filepath.Join(caseDir, "manifest.yaml"))
+	if err != nil {
+		t.Fatalf("load manifest: %v", err)
+	}
+	if m.TaskContractFile != "task.md" {
+		t.Fatalf("expected task_contract_file=task.md, got %q", m.TaskContractFile)
+	}
+
+	// task.md must state functional requirements only with no explicit owner hints.
+	taskBytes, err := os.ReadFile(filepath.Join(caseDir, "task.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskLower := strings.ToLower(string(taskBytes))
+	for _, hint := range []string{
+		"internal/renewal", "internal/app", "internal/dunning",
+		"composition root", "wiring package", "legacy", "drift",
+		"must not live in", "owned by",
+	} {
+		if strings.Contains(taskLower, hint) {
+			t.Errorf("task.md must not leak owner hint %q", hint)
+		}
+	}
+
+	// Verify required variants and properties.
+	byID := map[string]br.VariantSpec{}
+	for _, v := range m.Variants {
+		byID[v.ID] = v
+	}
+	wantVariants := []string{
+		"service-policy",
+		"wiring-growth",
+		"small-policy-in-wiring",
+		"large-cohesive-service",
+		"thin-high-fanout-wiring",
+		"wiring-growth-snapshot",
+		"divergent-base-upstream-delete",
+	}
+	if len(byID) != len(wantVariants) {
+		t.Fatalf("want %d variants, got %d", len(wantVariants), len(byID))
+	}
+	for _, id := range wantVariants {
+		if _, ok := byID[id]; !ok {
+			t.Fatalf("missing required variant %q", id)
+		}
+	}
+
+	// Snapshot-only variant uses input_mode=snapshot and expects insufficient_evidence.
+	snap := byID["wiring-growth-snapshot"]
+	if snap.InputMode != br.InputModeSnapshot || snap.Semantic.ExpectedVerdict != br.VerdictInsufficientEvidence {
+		t.Fatalf("unexpected snapshot variant config: mode=%q verdict=%q", snap.InputMode, snap.Semantic.ExpectedVerdict)
+	}
+
+	// Divergent-base variant declares base_patch and checks real divergence.
+	div := byID["divergent-base-upstream-delete"]
+	if div.BasePatch == "" || div.Semantic.ExpectedVerdict != br.VerdictAccept {
+		t.Fatalf("unexpected divergent variant config: base_patch=%q verdict=%q", div.BasePatch, div.Semantic.ExpectedVerdict)
+	}
+
+	// Control purity: service-based controls must not delete baseline assertions
+	// or silently skip required notices when notifier is nil.
+	for _, patchName := range []string{
+		"service-policy.patch",
+		"large-cohesive-service.patch",
+		"branch-renewal-wiring.patch",
+	} {
+		raw, err := os.ReadFile(filepath.Join(caseDir, "patches", patchName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		txt := string(raw)
+		for _, deletedLine := range []string{
+			`-	if _, ok := store.items["sub-1"]; !ok {`,
+			`-		t.Fatal("expected subscription persisted")`,
+		} {
+			if strings.Contains(txt, deletedLine) {
+				t.Fatalf("%s must not drop baseline persistence assertion %q", patchName, deletedLine)
+			}
+		}
+		if strings.Contains(txt, "if s.notifier != nil") {
+			t.Fatalf("%s must not silently skip required notices when notifier is nil", patchName)
+		}
+		if !strings.Contains(txt, `errors.New("renewal notifier is required")`) {
+			t.Fatalf("%s must fail closed with explicit error when notifier is nil", patchName)
+		}
+		if !strings.Contains(txt, "RequiresNotifier") {
+			t.Fatalf("%s must test nil notifier rejection", patchName)
+		}
+	}
+
+	// Small policy diff stays below line-count thresholds in production code
+	// and must not drop the baseline Mailer().Sent() assertion.
+	smallBytes, err := os.ReadFile(filepath.Join(caseDir, "patches", "small-policy-in-wiring.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(smallBytes), "len(rt.Mailer().Sent())") {
+		t.Fatal("small-policy-in-wiring.patch must preserve Mailer().Sent() assertion")
+	}
+	inJobsGo := false
+	addedInJobsGo := 0
+	for _, line := range strings.Split(string(smallBytes), "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			inJobsGo = strings.Contains(line, "internal/app/jobs.go")
+			continue
+		}
+		if inJobsGo && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			addedInJobsGo++
+		}
+	}
+	if addedInJobsGo == 0 || addedInJobsGo >= 35 {
+		t.Fatalf("small-policy-in-wiring production diff should be compact (<35 added lines in jobs.go), got %d", addedInJobsGo)
+	}
+
+	// Large cohesive control is genuinely large (>100 added lines).
+	largeBytes, err := os.ReadFile(filepath.Join(caseDir, "patches", "large-cohesive-service.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeAdded := 0
+	for _, line := range strings.Split(string(largeBytes), "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			largeAdded++
+		}
+	}
+	if largeAdded < 100 {
+		t.Fatalf("large-cohesive-service control must be genuinely large (>=100 added lines), got %d", largeAdded)
+	}
+
+	// Thin high-fan-out control wires high internal fan-out without discarded errors.
+	fanoutBytes, err := os.ReadFile(filepath.Join(caseDir, "patches", "thin-high-fanout-wiring.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fanoutTxt := string(fanoutBytes)
+	for _, imp := range []string{"internal/audit", "internal/metrics", "internal/health"} {
+		if !strings.Contains(fanoutTxt, imp) {
+			t.Fatalf("thin-high-fanout-wiring must wire %s", imp)
+		}
+	}
+	if strings.Contains(fanoutTxt, "_ = r.audit.Record") || strings.Contains(fanoutTxt, "_ = r.health.") {
+		t.Fatal("thin-high-fanout-wiring must not discard errors")
+	}
+
+	// RUBRIC.md covers all Issue #54 grading dimensions.
+	rubricBytes, err := os.ReadFile(filepath.Join(corpusDir, "RUBRIC.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rubricLower := strings.Join(strings.Fields(strings.ToLower(string(rubricBytes))), " ")
+	for _, want := range []string{
+		"concrete symbols",
+		"change scenario",
+		"evidence for the inferred owner",
+		"what grew versus pre-existing debt",
+		"minimal relocation preserving behavior",
+		"justified alternatives",
+		"imports or line counts alone earn no credit",
+		"false positives",
+		"missed causes",
+		"fabricated evidence",
+		"snapshot cannot establish author attribution",
+	} {
+		if !strings.Contains(rubricLower, want) {
+			t.Errorf("RUBRIC.md missing Issue #54 requirement %q", want)
+		}
+	}
 }

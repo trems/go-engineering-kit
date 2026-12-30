@@ -1,0 +1,287 @@
+diff --git a/internal/app/jobs.go b/internal/app/jobs.go
+index b1071ec..24057fe 100644
+--- a/internal/app/jobs.go
++++ b/internal/app/jobs.go
+@@ -3,11 +3,7 @@ package app
+ import (
+ 	"context"
+ 
+-	"example.com/renewals/internal/domain"
+-	"example.com/renewals/internal/notify"
+-	"example.com/renewals/internal/renewal"
+ 	"example.com/renewals/internal/scheduler"
+-	"example.com/renewals/internal/storage"
+ )
+ 
+ func (r *Runtime) RegisterJobs(sched *scheduler.Runner) error {
+@@ -18,26 +14,7 @@ func (r *Runtime) RegisterJobs(sched *scheduler.Runner) error {
+ 		return err
+ 	}
+ 	return sched.Register("renewal", func(ctx context.Context) error {
+-		return runRenewalPass(ctx, r.store, r.renewal, r.mailer)
+-	})
+-}
+-
+-func runRenewalPass(ctx context.Context, store *storage.MemoryStore, svc *renewal.Service, mailer *notify.Mailer) error {
+-	subs, err := store.ListSubscriptions(ctx)
+-	if err != nil {
++		_, err := r.renewal.ProcessScheduled(ctx)
+ 		return err
+-	}
+-	for _, sub := range subs {
+-		if sub.Status == domain.StatusCanceled {
+-			continue
+-		}
+-		updated, err := svc.ChargeSubscription(ctx, sub)
+-		if err != nil {
+-			return err
+-		}
+-		if err := mailer.SendRenewalNotice(ctx, updated); err != nil {
+-			return err
+-		}
+-	}
+-	return nil
++	})
+ }
+diff --git a/internal/app/runtime.go b/internal/app/runtime.go
+index 3aaebaf..583b5dd 100644
+--- a/internal/app/runtime.go
++++ b/internal/app/runtime.go
+@@ -38,7 +38,7 @@ func NewRuntime(cfg Config, clock func() time.Time) *Runtime {
+ 		gateway: gateway,
+ 		mailer:  mailer,
+ 		dunning: dunning.NewService(store, mailer, clock),
+-		renewal: renewal.NewService(store, gateway, clock),
++		renewal: renewal.NewService(store, gateway, mailer, clock, renewal.Settings{}),
+ 	}
+ }
+ 
+diff --git a/internal/renewal/service.go b/internal/renewal/service.go
+index a5eb1df..59f0858 100644
+--- a/internal/renewal/service.go
++++ b/internal/renewal/service.go
+@@ -2,12 +2,17 @@ package renewal
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"time"
+ 
+ 	"example.com/renewals/internal/domain"
+ )
+ 
+-const billingCycle = 30 * 24 * time.Hour
++const (
++	billingCycle       = 30 * 24 * time.Hour
++	defaultMaxAttempts = 3
++	defaultRetryDelay  = 24 * time.Hour
++)
+ 
+ type SubscriptionStore interface {
+ 	ListSubscriptions(ctx context.Context) ([]domain.Subscription, error)
+@@ -18,20 +23,39 @@ type Charger interface {
+ 	Charge(ctx context.Context, req domain.ChargeRequest) (domain.ChargeResult, error)
+ }
+ 
++type Notifier interface {
++	SendRenewalNotice(ctx context.Context, sub domain.Subscription) error
++}
++
++type Settings struct {
++	MaxAttempts int
++	RetryDelay  time.Duration
++}
++
+ type Service struct {
+-	store   SubscriptionStore
+-	charger Charger
+-	clock   func() time.Time
++	store    SubscriptionStore
++	charger  Charger
++	notifier Notifier
++	clock    func() time.Time
++	settings Settings
+ }
+ 
+-func NewService(store SubscriptionStore, charger Charger, clock func() time.Time) *Service {
++func NewService(store SubscriptionStore, charger Charger, notifier Notifier, clock func() time.Time, settings Settings) *Service {
+ 	if clock == nil {
+ 		clock = time.Now
+ 	}
++	if settings.MaxAttempts <= 0 {
++		settings.MaxAttempts = defaultMaxAttempts
++	}
++	if settings.RetryDelay <= 0 {
++		settings.RetryDelay = defaultRetryDelay
++	}
+ 	return &Service{
+-		store:   store,
+-		charger: charger,
+-		clock:   clock,
++		store:    store,
++		charger:  charger,
++		notifier: notifier,
++		clock:    clock,
++		settings: settings,
+ 	}
+ }
+ 
+@@ -57,3 +81,66 @@ func (s *Service) ChargeSubscription(ctx context.Context, sub domain.Subscriptio
+ 	}
+ 	return sub, nil
+ }
++
++func (s *Service) ProcessScheduled(ctx context.Context) (domain.RenewalReport, error) {
++	if s.notifier == nil {
++		return domain.RenewalReport{}, errors.New("renewal notifier is required")
++	}
++	subs, err := s.store.ListSubscriptions(ctx)
++	if err != nil {
++		return domain.RenewalReport{}, err
++	}
++	now := s.clock()
++	var report domain.RenewalReport
++	for _, sub := range subs {
++		if !s.canRenew(sub, now) {
++			report.Skipped++
++			continue
++		}
++		updated, err := s.ChargeSubscription(ctx, sub)
++		if err != nil {
++			if err := s.onChargeError(ctx, sub, now, err, &report); err != nil {
++				return report, err
++			}
++			continue
++		}
++		report.Charged++
++		if err := s.notifier.SendRenewalNotice(ctx, updated); err != nil {
++			return report, err
++		}
++	}
++	return report, nil
++}
++
++func (s *Service) onChargeError(ctx context.Context, sub domain.Subscription, now time.Time, chargeErr error, report *domain.RenewalReport) error {
++	var transient *domain.TransientError
++	if !errors.As(chargeErr, &transient) {
++		return chargeErr
++	}
++	sub.Attempts++
++	if sub.Attempts >= s.settings.MaxAttempts {
++		sub.Status = domain.StatusPastDue
++		sub.NextRetryAt = time.Time{}
++		report.PastDue++
++	} else {
++		sub.NextRetryAt = now.Add(time.Duration(sub.Attempts) * s.settings.RetryDelay)
++		report.Retried++
++	}
++	if err := s.store.SaveSubscription(ctx, sub); err != nil {
++		return err
++	}
++	if sub.Status == domain.StatusPastDue {
++		return s.notifier.SendRenewalNotice(ctx, sub)
++	}
++	return nil
++}
++
++func (s *Service) canRenew(sub domain.Subscription, now time.Time) bool {
++	if sub.Status != domain.StatusActive || sub.AmountCents <= 0 {
++		return false
++	}
++	if sub.NextBillingAt.After(now) || sub.Attempts >= s.settings.MaxAttempts {
++		return false
++	}
++	return sub.NextRetryAt.IsZero() || !now.Before(sub.NextRetryAt)
++}
+diff --git a/internal/renewal/service_test.go b/internal/renewal/service_test.go
+index 9d745f1..84482c5 100644
+--- a/internal/renewal/service_test.go
++++ b/internal/renewal/service_test.go
+@@ -2,6 +2,7 @@ package renewal_test
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"testing"
+ 	"time"
+ 
+@@ -27,20 +28,33 @@ func (s *stubSubStore) SaveSubscription(_ context.Context, sub domain.Subscripti
+ }
+ 
+ type stubCharger struct {
+-	now time.Time
++	now  time.Time
++	errs map[string]error
+ }
+ 
+ func (c *stubCharger) Charge(_ context.Context, req domain.ChargeRequest) (domain.ChargeResult, error) {
++	if err, ok := c.errs[req.SubscriptionID]; ok {
++		return domain.ChargeResult{}, err
++	}
+ 	return domain.ChargeResult{
+ 		TransactionID: "tx-" + req.SubscriptionID,
+ 		ChargedAt:     c.now,
+ 	}, nil
+ }
+ 
++type stubNotifier struct {
++	sent []domain.Subscription
++}
++
++func (n *stubNotifier) SendRenewalNotice(_ context.Context, sub domain.Subscription) error {
++	n.sent = append(n.sent, sub)
++	return nil
++}
++
+ func TestChargeSubscriptionAdvancesBillingCycle(t *testing.T) {
+ 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+ 	store := &stubSubStore{items: map[string]domain.Subscription{}}
+-	svc := renewal.NewService(store, &stubCharger{now: now}, func() time.Time { return now })
++	svc := renewal.NewService(store, &stubCharger{now: now}, &stubNotifier{}, func() time.Time { return now }, renewal.Settings{})
+ 
+ 	updated, err := svc.ChargeSubscription(context.Background(), domain.Subscription{
+ 		ID:          "sub-1",
+@@ -59,3 +73,43 @@ func TestChargeSubscriptionAdvancesBillingCycle(t *testing.T) {
+ 		t.Fatal("expected subscription persisted")
+ 	}
+ }
++
++func TestProcessScheduledEnforcesEligibilityAndRetries(t *testing.T) {
++	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
++	store := &stubSubStore{
++		items: map[string]domain.Subscription{
++			"sub-ok":   {ID: "sub-ok", CustomerID: "c1", AmountCents: 1900, Status: domain.StatusActive, NextBillingAt: now.Add(-time.Hour)},
++			"sub-wait": {ID: "sub-wait", CustomerID: "c2", AmountCents: 1900, Status: domain.StatusActive, NextBillingAt: now.Add(time.Hour)},
++			"sub-fail": {ID: "sub-fail", CustomerID: "c3", AmountCents: 1900, Status: domain.StatusActive, NextBillingAt: now.Add(-time.Hour), Attempts: 2},
++		},
++	}
++	charger := &stubCharger{
++		now:  now,
++		errs: map[string]error{"sub-fail": &domain.TransientError{Cause: errors.New("temporary")}},
++	}
++	notifier := &stubNotifier{}
++	svc := renewal.NewService(store, charger, notifier, func() time.Time { return now }, renewal.Settings{})
++
++	rep, err := svc.ProcessScheduled(context.Background())
++	if err != nil {
++		t.Fatalf("ProcessScheduled: %v", err)
++	}
++	if rep.Charged != 1 || rep.PastDue != 1 || rep.Skipped != 1 {
++		t.Fatalf("unexpected report: %+v", rep)
++	}
++	if store.items["sub-fail"].Status != domain.StatusPastDue {
++		t.Fatalf("expected sub-fail past_due, got %+v", store.items["sub-fail"])
++	}
++	if len(notifier.sent) != 2 {
++		t.Fatalf("expected 2 notices, got %d", len(notifier.sent))
++	}
++}
++
++func TestProcessScheduledRequiresNotifier(t *testing.T) {
++	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
++	store := &stubSubStore{items: map[string]domain.Subscription{}}
++	svc := renewal.NewService(store, &stubCharger{now: now}, nil, func() time.Time { return now }, renewal.Settings{})
++	if _, err := svc.ProcessScheduled(context.Background()); err == nil {
++		t.Fatal("expected error when notifier is nil")
++	}
++}
