@@ -84,6 +84,7 @@ func TestSkillTemplateHygiene(t *testing.T) {
 		"kit/internal/",
 		"kit/cmd/gek",
 		"bin/gek",
+		"fixtures/",
 	}
 	for _, rel := range []string{
 		"templates/skills/gek-review/SKILL.md",
@@ -147,5 +148,63 @@ func TestSkillTemplateHygiene(t *testing.T) {
 	lines := strings.Count(string(agentsData), "\n")
 	if lines > 110 {
 		t.Fatalf("templates/AGENTS.md has %d lines (must stay <= 110)", lines)
+	}
+}
+
+func TestEmbeddedReviewSkillContract(t *testing.T) {
+	data, err := kitassets.Template("skills/gek-review/SKILL.md")
+	if err != nil {
+		t.Fatalf("Template(skills/gek-review/SKILL.md): %v", err)
+	}
+	text := string(data)
+
+	required := []string{
+		// Deterministic pack, gate, audit, config-source, and fallback commands.
+		"gek review-pack --base <rev> --format json",
+		"gek gate-integrity --base <rev> --strict",
+		"gek audit --design-metrics --report-only --format agent",
+		"gek doctor --format json",
+		"gek diff --base <rev> --design-metrics --format agent",
+		// Real review-pack / doctor JSON fields and config-precedence guardrails.
+		"source_exit_code",
+		"gate_findings",
+		"unavailable",
+		"architecture_contracts",
+		"golangci_source",
+		"--profile",
+		".golangci.yml",
+		// Merge-base attribution, supplied-diff vs snapshot-only, and divergent history.
+		"git merge-base",
+		"git diff -M",
+		"upstream-only",
+		"pre-existing debt",
+		"Supplied diff without live git",
+		"Snapshot-only input (no diff)",
+		// Responsibility tracing and inferred-ownership blocking criteria.
+		"caller",
+		"callee",
+		"construction, lifecycle, and delegation",
+		"decisions about business state",
+		"desynchronization",
+		"second caller",
+		"hypothesis",
+		// Discarded values, observations vs blockers, required fields, verdicts.
+		"actual return type",
+		"Optional observations",
+		"unavailable evidence",
+		"`id`",
+		"`file_symbol`",
+		"`trigger`",
+		"`before_after`",
+		"`violated_contract`",
+		"`smallest_repair`",
+		"`request_changes`",
+		"`accept`",
+		"`insufficient_evidence`",
+	}
+	for _, want := range required {
+		if !strings.Contains(text, want) {
+			t.Errorf("embedded skills/gek-review/SKILL.md missing required contract token %q", want)
+		}
 	}
 }
