@@ -118,9 +118,9 @@ floating profiles.
 
 ---
 
-## Optional: Agent Skills for Review and Design (Agent-Agnostic)
+## Optional: Agent Skills for Review, Design, and Modularity (Agent-Agnostic)
 
-Two optional skill files bundle this workflow for coding agents. They are
+Three optional skill files bundle this workflow for coding agents. They are
 plain Markdown, fully offline, and not tied to any agent vendor; they are
 **not** installed by default and never replace `gek` gate exit codes.
 
@@ -165,6 +165,24 @@ plain Markdown, fully offline, and not tied to any agent vendor; they are
   requested behavior, baseline, unknowns, unrelated defects, and unexecuted
   checks.
 
+- `gek-modularity` — Go Snapshot Modularity Review: offline modularity review
+  of an existing package, subsystem, or repository without a base revision
+  (distinct from diff-based `gek-review`); read contracts,
+  `docs/project-specific-rules.md` (when present — never inventing unwritten
+  policy when absent), real entry points, callers, tests, and two relevant
+  end-to-end paths, with optional `gek audit --design-metrics --report-only`
+  prioritization; include quiet packages in scope and never infer architecture
+  solely from imports, size, or package names; map responsibilities inside a
+  package and shared knowledge across boundaries (shared implementation,
+  duplicated decisions, shared models, stable contracts) accounting for
+  team/deployment/runtime distance when known and separating likely business
+  change from incidental churn; check both unrelated reasons to change inside a
+  module and decisions scattered across modules alongside counterevidence
+  (legitimate lifecycle wiring, cohesive large modules); report prioritized
+  findings with symbols, change scenario, coordination cost, confidence,
+  counterargument, and smallest repair with tests — permitting zero findings,
+  with no historical blame or gate exit.
+
 Print for manual copying (or install with `gek init --profile <p> --skills
 [--apply]`, which writes `.agents/skills/<name>/SKILL.md`):
 
@@ -172,6 +190,7 @@ Print for manual copying (or install with `gek init --profile <p> --skills
 gek template --list
 gek template skills/gek-review/SKILL.md
 gek template skills/gek-design/SKILL.md
+gek template skills/gek-modularity/SKILL.md
 ```
 
 ## Optional: `gek review-pack` for Reviewer Context

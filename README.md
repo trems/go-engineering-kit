@@ -142,9 +142,9 @@ make check-fast   # gek check --fast
 make verify       # gek verify
 ```
 
-### Optional: review and design skills for coding agents
+### Optional: review, design, and modularity skills for coding agents
 
-`gek` embeds two agent-agnostic skill files — plain Markdown, fully offline,
+`gek` embeds three agent-agnostic skill files — plain Markdown, fully offline,
 no plugin or agent-specific manifest:
 
 - [`templates/skills/gek-review/SKILL.md`](templates/skills/gek-review/SKILL.md)
@@ -153,6 +153,10 @@ no plugin or agent-specific manifest:
 - [`templates/skills/gek-design/SKILL.md`](templates/skills/gek-design/SKILL.md)
   — Go Module & Boundary Design (owners, change vectors, contracts,
   archcheck draft, contract tests).
+- [`templates/skills/gek-modularity/SKILL.md`](templates/skills/gek-modularity/SKILL.md)
+  — Go Snapshot Modularity Review (offline review of an existing package,
+  subsystem, or repo without a base revision: actual responsibilities,
+  cross-boundary knowledge, change cost, counterevidence, prioritized repairs).
 
 Print them for manual copying anywhere:
 
@@ -160,6 +164,7 @@ Print them for manual copying anywhere:
 gek template --list
 gek template skills/gek-review/SKILL.md
 gek template skills/gek-design/SKILL.md
+gek template skills/gek-modularity/SKILL.md
 ```
 
 Or install them with `gek init` (off by default; dry-run unless `--apply`):
@@ -168,9 +173,10 @@ Or install them with `gek init` (off by default; dry-run unless `--apply`):
 gek init --profile <minimal|standard|strict> --skills [--apply]
 ```
 
-This writes `.agents/skills/gek-review/SKILL.md` and
-`.agents/skills/gek-design/SKILL.md` from embedded assets (existing files are
-never overwritten; conflicts stage as `*.kit-new`). Skills are guidance for
+This writes `.agents/skills/gek-review/SKILL.md`,
+`.agents/skills/gek-design/SKILL.md`, and
+`.agents/skills/gek-modularity/SKILL.md` from embedded assets (existing files
+are never overwritten; conflicts stage as `*.kit-new`). Skills are guidance for
 agents and reviewers only: they never replace `gek` gate exit codes or the
 enforced checks.
 
@@ -229,9 +235,9 @@ exposes:
 
 | Command | Scope |
 |---|---|
-| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`; `--skills` adds `.agents/skills/gek-{review,design}/SKILL.md`, off by default; `--discover` (strict only) proposes a tailored, commented `archcheck.yaml` per discovered module — a reviewable heuristic, dry-run default) |
+| `init` | preview or apply embedded configs (`.golangci.yml`, `Makefile.kit`, `AGENTS.md`, plus `archcheck.yaml` for `strict`; `--skills` adds `.agents/skills/gek-{review,design,modularity}/SKILL.md`, off by default; `--discover` (strict only) proposes a tailored, commented `archcheck.yaml` per discovered module — a reviewable heuristic, dry-run default) |
 | `doctor` | diagnose effective configs (`--profile` is shown as the fallback profile label when a local `.golangci.yml` overrides it), verify them (`golangci-lint config verify` + strict archcheck parse; failures are problems, exit 1), warn about risky settings (`std-error-handling` preset, `issues.uniq-by-line: true`) and toolchain drift (exit stays 0; exit 2 = invalid input), tool versions, modules, `go.work`/orphan coverage, tags, and CGO race note |
-| `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`; includes the agent skills `skills/gek-review/SKILL.md` and `skills/gek-design/SKILL.md`) |
+| `template` | print a verbatim embedded template or profile config to stdout (`--list` or `<name>`; includes the agent skills `skills/gek-review/SKILL.md`, `skills/gek-design/SKILL.md`, and `skills/gek-modularity/SKILL.md`) |
 | `check` (`--fast`) | `gofmt` on module-owned files + `go vet` + configured lint profile (+ `go test` unless `--fast`) |
 | `check-architecture` | configured `archcheck` rules + package dependency tests |
 | `archcheck` | run the built-in `go/analysis` architecture analyzers directly (`-config`, `-min-severity`, `-json`, `-version`, `./...`) |

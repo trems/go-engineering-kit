@@ -356,7 +356,7 @@ func TestDiscoverOfflineWithOptionalSkills(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("offline discover+skills: code=%d err=%v\n%s", code, err, out)
 	}
-	for _, rel := range []string{".agents/skills/gek-review/SKILL.md", ".agents/skills/gek-design/SKILL.md"} {
+	for _, rel := range []string{".agents/skills/gek-review/SKILL.md", ".agents/skills/gek-design/SKILL.md", ".agents/skills/gek-modularity/SKILL.md"} {
 		if data, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(rel))); err != nil || len(data) == 0 {
 			t.Fatalf("missing optional skill %s: %v", rel, err)
 		}

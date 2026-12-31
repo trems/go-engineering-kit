@@ -25,6 +25,7 @@ var embeddedFiles = []string{
 	"templates/Makefile.kit",
 	"templates/skills/gek-review/SKILL.md",
 	"templates/skills/gek-design/SKILL.md",
+	"templates/skills/gek-modularity/SKILL.md",
 }
 
 func TestEmbeddedAssetsNonEmptyAndMatchDisk(t *testing.T) {
@@ -90,6 +91,7 @@ func TestSkillTemplateHygiene(t *testing.T) {
 	for _, rel := range []string{
 		"templates/skills/gek-review/SKILL.md",
 		"templates/skills/gek-design/SKILL.md",
+		"templates/skills/gek-modularity/SKILL.md",
 		"templates/project-specific-rules.md",
 	} {
 		t.Run(rel, func(t *testing.T) {
@@ -109,6 +111,7 @@ func TestSkillTemplateHygiene(t *testing.T) {
 	for _, rel := range []string{
 		"templates/skills/gek-review/SKILL.md",
 		"templates/skills/gek-design/SKILL.md",
+		"templates/skills/gek-modularity/SKILL.md",
 	} {
 		data, err := os.ReadFile(rel)
 		if err != nil {
@@ -272,5 +275,51 @@ func TestEmbeddedDesignSkillContract(t *testing.T) {
 	}
 	if err := archcheck.ValidateConfig([]byte(yamlBlock)); err != nil {
 		t.Fatalf("embedded skills/gek-design/SKILL.md YAML example failed archcheck.ValidateConfig: %v", err)
+	}
+}
+
+func TestEmbeddedModularitySkillContract(t *testing.T) {
+	data, err := kitassets.Template("skills/gek-modularity/SKILL.md")
+	if err != nil {
+		t.Fatalf("Template(skills/gek-modularity/SKILL.md): %v", err)
+	}
+	norm := strings.Join(strings.Fields(string(data)), " ")
+
+	required := []string{
+		"without a base revision",
+		"docs/project-specific-rules.md",
+		"Two relevant end-to-end paths",
+		"gek audit --design-metrics --report-only",
+		"Include quiet packages in scope",
+		"Never infer architecture solely from imports, size, or package names",
+		"Shared implementation",
+		"Duplicated decisions",
+		"Shared models",
+		"Stable contracts",
+		"team, deployment, and runtime distance",
+		"incidental churn",
+		"Unrelated reasons to change inside one module",
+		"One decision scattered across modules",
+		"counterevidence",
+		"Legitimate lifecycle and composition-root wiring",
+		"Cohesive large modules",
+		"Coincidental similarity across distinct processes",
+		"same business state",
+		"alter the recommendation",
+		"`symbols`",
+		"`change_scenario`",
+		"`coordination_cost`",
+		"`confidence`",
+		"`counterargument`",
+		"`smallest_repair`",
+		"Zero findings",
+		"No invented policy",
+		"No historical blame",
+		"No gate exit",
+	}
+	for _, want := range required {
+		if !strings.Contains(norm, want) {
+			t.Errorf("embedded skills/gek-modularity/SKILL.md missing required contract token %q", want)
+		}
 	}
 }

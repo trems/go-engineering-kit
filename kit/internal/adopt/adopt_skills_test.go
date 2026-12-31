@@ -10,9 +10,12 @@ import (
 )
 
 const (
-	reviewSkillDest = ".agents/skills/gek-review/SKILL.md"
-	designSkillDest = ".agents/skills/gek-design/SKILL.md"
+	reviewSkillDest     = ".agents/skills/gek-review/SKILL.md"
+	designSkillDest     = ".agents/skills/gek-design/SKILL.md"
+	modularitySkillDest = ".agents/skills/gek-modularity/SKILL.md"
 )
+
+var allSkillDests = []string{reviewSkillDest, designSkillDest, modularitySkillDest}
 
 func runWithSkills(t *testing.T, target, profile string, skills, apply bool) (string, int, report) {
 	t.Helper()
@@ -79,9 +82,9 @@ func TestSkillsDryRunApplyAndIdempotent(t *testing.T) {
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			target := t.TempDir()
-			wantAll := append(append([]string(nil), tc.base...), reviewSkillDest, designSkillDest)
+			wantAll := append(append([]string(nil), tc.base...), allSkillDests...)
 
-			// Dry-run previews both skill files without writing anything.
+			// Dry-run previews all skill files without writing anything.
 			_, code, rep := runWithSkills(t, target, tc.profile, true, false)
 			if code != 0 {
 				t.Fatalf("dry-run code=%d", code)
@@ -95,13 +98,13 @@ func TestSkillsDryRunApplyAndIdempotent(t *testing.T) {
 			if rep.Counts.Written != 0 || rep.Counts.Created != len(wantAll) {
 				t.Fatalf("dry-run counts=%+v, want written=0 created=%d", rep.Counts, len(wantAll))
 			}
-			for _, dest := range []string{reviewSkillDest, designSkillDest} {
+			for _, dest := range allSkillDests {
 				if got := actionOf(t, rep, dest); got != ActionCreate {
 					t.Fatalf("%s dry-run action=%s, want create", dest, got)
 				}
 			}
 
-			// Text dry-run also mentions both skill paths.
+			// Text dry-run also mentions all skill paths.
 			txtOut, txtCode, txtErr := Run(context.Background(), Options{
 				Target:  target,
 				Profile: tc.profile,
@@ -112,7 +115,7 @@ func TestSkillsDryRunApplyAndIdempotent(t *testing.T) {
 			if txtErr != nil || txtCode != 0 {
 				t.Fatalf("text dry-run code=%d err=%v", txtCode, txtErr)
 			}
-			for _, dest := range []string{reviewSkillDest, designSkillDest} {
+			for _, dest := range allSkillDests {
 				if !strings.Contains(txtOut, dest) {
 					t.Fatalf("text dry-run missing %s:\n%s", dest, txtOut)
 				}
@@ -132,11 +135,11 @@ func TestSkillsDryRunApplyAndIdempotent(t *testing.T) {
 					t.Fatalf("%s content mismatch", name)
 				}
 			}
-			if got[reviewSkillDest] != embedded(t, tc.profile, "skills/gek-review/SKILL.md") {
-				t.Fatalf("%s content mismatch", reviewSkillDest)
-			}
-			if got[designSkillDest] != embedded(t, tc.profile, "skills/gek-design/SKILL.md") {
-				t.Fatalf("%s content mismatch", designSkillDest)
+			for _, dest := range allSkillDests {
+				tmpl := strings.TrimPrefix(dest, ".agents/")
+				if got[dest] != embedded(t, tc.profile, tmpl) {
+					t.Fatalf("%s content mismatch", dest)
+				}
 			}
 			if rep.Counts.Written != len(wantAll) {
 				t.Fatalf("apply written=%d, want %d", rep.Counts.Written, len(wantAll))
@@ -182,6 +185,9 @@ func TestSkillsConflictAndEditedKitNewPreserved(t *testing.T) {
 	if got := actionOf(t, rep, designSkillDest); got != ActionCreate {
 		t.Fatalf("design skill action=%s, want create", got)
 	}
+	if got := actionOf(t, rep, modularitySkillDest); got != ActionCreate {
+		t.Fatalf("modularity skill action=%s, want create", got)
+	}
 	if data, _ := os.ReadFile(localSkill); string(data) != localBody {
 		t.Fatal("existing local skill was overwritten")
 	}
@@ -223,6 +229,91 @@ func TestSkillsConflictAndEditedKitNewPreserved(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(staged); string(data) != editedBody {
 		t.Fatal("edited .kit-new was overwritten")
+	}
+}
+
+func TestSkillsReinitUpgradeAddsModularityAndPreservesLocalEdits(t *testing.T) {
+	target := t.TempDir()
+	// Simulate an existing repo adopted before gek-modularity existed:
+	// base strict files + locally customized gek-review + identical gek-design.
+	_, code, _ := runWithSkills(t, target, "strict", false, true)
+	if code != 0 {
+		t.Fatalf("seed strict init code=%d", code)
+	}
+	reviewPath := filepath.Join(target, filepath.FromSlash(reviewSkillDest))
+	designPath := filepath.Join(target, filepath.FromSlash(designSkillDest))
+	modPath := filepath.Join(target, filepath.FromSlash(modularitySkillDest))
+	for _, p := range []string{reviewPath, designPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	localReview := "# team custom review skill\n"
+	if err := os.WriteFile(reviewPath, []byte(localReview), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(designPath, []byte(embedded(t, "strict", "skills/gek-design/SKILL.md")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-running init --skills dry-run previews adding gek-modularity and staging gek-review without writes.
+	_, code, rep := runWithSkills(t, target, "strict", true, false)
+	if code != 0 {
+		t.Fatalf("re-init dry-run code=%d", code)
+	}
+	if got := actionOf(t, rep, modularitySkillDest); got != ActionCreate {
+		t.Fatalf("modularity dry-run action=%s, want create", got)
+	}
+	if got := actionOf(t, rep, reviewSkillDest); got != ActionKitNew {
+		t.Fatalf("review dry-run action=%s, want kit-new", got)
+	}
+	if got := actionOf(t, rep, designSkillDest); got != ActionIdentical {
+		t.Fatalf("design dry-run action=%s, want identical", got)
+	}
+	if _, err := os.Lstat(modPath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run must not write %s", modularitySkillDest)
+	}
+
+	// Apply adds gek-modularity, stages gek-review.kit-new, and keeps local gek-review intact.
+	_, code, rep = runWithSkills(t, target, "strict", true, true)
+	if code != 0 {
+		t.Fatalf("re-init apply code=%d", code)
+	}
+	if rep.Counts.Written != 2 || actionOf(t, rep, modularitySkillDest) != ActionCreate || actionOf(t, rep, reviewSkillDest) != ActionKitNew {
+		t.Fatalf("re-init apply unexpected report: counts=%+v actions=%+v", rep.Counts, rep.Actions)
+	}
+	if data, err := os.ReadFile(modPath); err != nil || string(data) != embedded(t, "strict", "skills/gek-modularity/SKILL.md") {
+		t.Fatalf("modularity skill mismatch: err=%v", err)
+	}
+	if data, _ := os.ReadFile(reviewPath); string(data) != localReview {
+		t.Fatal("existing local review skill was overwritten during re-init")
+	}
+	if data, err := os.ReadFile(reviewPath + ".kit-new"); err != nil || string(data) != embedded(t, "strict", "skills/gek-review/SKILL.md") {
+		t.Fatalf("review .kit-new mismatch: err=%v", err)
+	}
+
+	// Local edit to gek-modularity stages .kit-new; edited .kit-new is preserved with exit 1.
+	localMod := "# team custom modularity skill\n"
+	if err := os.WriteFile(modPath, []byte(localMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, code, rep = runWithSkills(t, target, "strict", true, true)
+	if code != 0 || actionOf(t, rep, modularitySkillDest) != ActionKitNew {
+		t.Fatalf("local modularity edit: code=%d action=%s, want 0/kit-new", code, actionOf(t, rep, modularitySkillDest))
+	}
+	editedStage := "# merging modularity skill\n"
+	if err := os.WriteFile(modPath+".kit-new", []byte(editedStage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, code, rep = runWithSkills(t, target, "strict", true, true)
+	if code != 1 || actionOf(t, rep, modularitySkillDest) != ActionKitNewPreserve {
+		t.Fatalf("edited modularity .kit-new: code=%d action=%s, want 1/kit-new-preserve", code, actionOf(t, rep, modularitySkillDest))
+	}
+	if data, _ := os.ReadFile(modPath); string(data) != localMod {
+		t.Fatal("local modularity skill was modified")
+	}
+	if data, _ := os.ReadFile(modPath + ".kit-new"); string(data) != editedStage {
+		t.Fatal("edited modularity .kit-new was overwritten")
 	}
 }
 
@@ -317,6 +408,24 @@ func TestSkillsSymlinkPreflightAbortsBeforeAnyWrite(t *testing.T) {
 				return target, outside
 			},
 		},
+		{
+			name: "symlinked_modularity_skill_dir",
+			setup: func(t *testing.T) (string, string) {
+				t.Helper()
+				target := t.TempDir()
+				outside := filepath.Join(t.TempDir(), "outside")
+				if err := os.MkdirAll(outside, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(target, ".agents", "skills"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(target, ".agents", "skills", "gek-modularity")); err != nil {
+					t.Fatal(err)
+				}
+				return target, outside
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -370,55 +479,62 @@ func TestSkillsStagingAncestorSymlinkAbortsPreflight(t *testing.T) {
 }
 
 func TestSkillsSymlinkFileSkippedAndOutsideUntouched(t *testing.T) {
-	target := t.TempDir()
-	outsideDir := t.TempDir()
-	outsideSkill := filepath.Join(outsideDir, "SKILL.md")
-	skillDir := filepath.Join(target, filepath.FromSlash(".agents/skills/gek-review"))
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideSkill, filepath.Join(skillDir, "SKILL.md")); err != nil {
-		t.Fatal(err)
-	}
+	for _, dest := range []string{reviewSkillDest, modularitySkillDest} {
+		t.Run("dest_"+filepath.Base(filepath.Dir(dest)), func(t *testing.T) {
+			target := t.TempDir()
+			outsideSkill := filepath.Join(t.TempDir(), "SKILL.md")
+			skillDir := filepath.Join(target, filepath.FromSlash(filepath.Dir(dest)))
+			if err := os.MkdirAll(skillDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outsideSkill, filepath.Join(skillDir, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
 
-	_, code, rep := runWithSkills(t, target, "strict", true, true)
-	if code != 0 {
-		t.Fatalf("code=%d", code)
-	}
-	if got := actionOf(t, rep, reviewSkillDest); got != ActionSkip {
-		t.Fatalf("symlink skill dest action=%s, want skip", got)
-	}
-	if _, err := os.Lstat(outsideSkill); !os.IsNotExist(err) {
-		t.Fatalf("symlink skill dest was followed outside target: err=%v", err)
+			_, code, rep := runWithSkills(t, target, "strict", true, true)
+			if code != 0 {
+				t.Fatalf("code=%d", code)
+			}
+			if got := actionOf(t, rep, dest); got != ActionSkip {
+				t.Fatalf("symlink skill dest action=%s, want skip", got)
+			}
+			if _, err := os.Lstat(outsideSkill); !os.IsNotExist(err) {
+				t.Fatalf("symlink skill dest was followed outside target: err=%v", err)
+			}
+		})
 	}
 
 	// Dangling symlink at .kit-new must be preserved and never written through.
-	target2 := t.TempDir()
-	outsideStaged := filepath.Join(t.TempDir(), "staged.kit-new")
-	skillDir2 := filepath.Join(target2, filepath.FromSlash(".agents/skills/gek-design"))
-	if err := os.MkdirAll(skillDir2, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir2, "SKILL.md"), []byte("# local\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideStaged, filepath.Join(skillDir2, "SKILL.md.kit-new")); err != nil {
-		t.Fatal(err)
-	}
-	_, code, rep = runWithSkills(t, target2, "strict", true, true)
-	if code != 1 {
-		t.Fatalf("symlink .kit-new apply code=%d, want 1", code)
-	}
-	if got := actionOf(t, rep, designSkillDest); got != ActionKitNewPreserve {
-		t.Fatalf("symlink .kit-new action=%s, want kit-new-preserve", got)
-	}
-	if _, err := os.Lstat(outsideStaged); !os.IsNotExist(err) {
-		t.Fatalf("symlink .kit-new was followed outside target: err=%v", err)
+	for _, dest := range []string{designSkillDest, modularitySkillDest} {
+		t.Run("staging_"+filepath.Base(filepath.Dir(dest)), func(t *testing.T) {
+			target := t.TempDir()
+			outsideStaged := filepath.Join(t.TempDir(), "staged.kit-new")
+			skillDir := filepath.Join(target, filepath.FromSlash(filepath.Dir(dest)))
+			if err := os.MkdirAll(skillDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# local\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outsideStaged, filepath.Join(skillDir, "SKILL.md.kit-new")); err != nil {
+				t.Fatal(err)
+			}
+			_, code, rep := runWithSkills(t, target, "strict", true, true)
+			if code != 1 {
+				t.Fatalf("symlink .kit-new apply code=%d, want 1", code)
+			}
+			if got := actionOf(t, rep, dest); got != ActionKitNewPreserve {
+				t.Fatalf("symlink .kit-new action=%s, want kit-new-preserve", got)
+			}
+			if _, err := os.Lstat(outsideStaged); !os.IsNotExist(err) {
+				t.Fatalf("symlink .kit-new was followed outside target: err=%v", err)
+			}
+		})
 	}
 }
 
 func TestSkillsNonDirAncestorAbortsBeforeAnyWrite(t *testing.T) {
-	for _, blocker := range []string{".agents", ".agents/skills", ".agents/skills/gek-review"} {
+	for _, blocker := range []string{".agents", ".agents/skills", ".agents/skills/gek-review", ".agents/skills/gek-modularity"} {
 		t.Run(blocker, func(t *testing.T) {
 			target := t.TempDir()
 			full := filepath.Join(target, filepath.FromSlash(blocker))

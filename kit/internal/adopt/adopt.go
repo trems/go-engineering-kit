@@ -258,7 +258,11 @@ func buildPlan(target, profile string, skills, discover bool) ([]PlanItem, []Dis
 		items = append(items, PlanItem{Dest: name, Content: data})
 	}
 	if skills {
-		for _, name := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md"} {
+		for _, name := range []string{
+			"skills/gek-review/SKILL.md",
+			"skills/gek-design/SKILL.md",
+			"skills/gek-modularity/SKILL.md",
+		} {
 			data, err := kitassets.Template(name)
 			if err != nil {
 				return nil, nil, nil, err
