@@ -7,6 +7,8 @@ TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 KIT_ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$TESTS_DIR/lib.sh"
+# shellcheck source=tests/behavioral_review_lib.sh
+. "$TESTS_DIR/behavioral_review_lib.sh"
 
 for _req in go git golangci-lint python3; do
 	if ! command -v "$_req" >/dev/null 2>&1; then
@@ -20,14 +22,7 @@ REPLAY_TMP="$WORK/replay-tmp"
 mkdir -p "$REPLAY_TMP"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-GEK="$KIT_ROOT/bin/gek"
-if [ ! -x "$GEK" ]; then
-	if ! (cd "$KIT_ROOT" && go build -o "$WORK/gek" ./kit/cmd/gek); then
-		echo "SETUP ERROR: failed to build gek" >&2
-		exit 2
-	fi
-	GEK="$WORK/gek"
-fi
+br_build_fresh_gek "$KIT_ROOT" "$WORK" || exit $?
 
 # --- 1. Unit & corpus hygiene tests -------------------------------------------
 
@@ -49,9 +44,7 @@ fi
 
 # --- 3. Full deterministic offline replay -------------------------------------
 
-STATUS_BEFORE="$WORK/status-before.txt"
-STATUS_AFTER="$WORK/status-after.txt"
-git -C "$KIT_ROOT" status --porcelain >"$STATUS_BEFORE"
+br_checkout_status_begin "$KIT_ROOT" "$WORK"
 
 EVIDENCE="$WORK/evidence.json"
 PACKETS="$WORK/packets"
@@ -70,19 +63,16 @@ t "replay leaves zero leaked temporary directories"
 _leftovers=$(ls -A "$REPLAY_TMP")
 assert_eq "replay TMPDIR empty" "" "$_leftovers"
 
-t "replay does not mutate kit checkout"
-git -C "$KIT_ROOT" status --porcelain >"$STATUS_AFTER"
-_status_diff=$(diff -u "$STATUS_BEFORE" "$STATUS_AFTER" || true)
-assert_eq "kit checkout git status unchanged" "" "$_status_diff"
+br_checkout_status_verify "$KIT_ROOT" "$WORK"
 
-t "evidence JSON records versions, digests, argv, exits, and all 7 cases"
-run_capture out rc python3 - "$EVIDENCE" "$PACKETS" <<'PY'
+t "evidence JSON records versions, digests, argv, exits, and all 7 cases / 21 variants"
+run_capture out rc python3 - "$EVIDENCE" "$PACKETS" "$FRESH_GEK_VERSION" <<'PY'
 import json
 import os
 import re
 import sys
 
-evidence_path, packets_dir = sys.argv[1], sys.argv[2]
+evidence_path, packets_dir, want_gek_version = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(evidence_path, "r", encoding="utf-8") as f:
     ev = json.load(f)
 
@@ -91,9 +81,13 @@ assert ev.get("corpus_schema_version"), "missing corpus_schema_version"
 tv = ev.get("tool_versions") or {}
 for tool in ("go", "git", "golangci-lint", "gek"):
     assert tv.get(tool), f"missing tool_versions[{tool}]"
+assert tv.get("gek") == want_gek_version, (
+    f"evidence gek version mismatch: got {tv.get('gek')!r}, want freshly built {want_gek_version!r}"
+)
 
 summary = ev.get("summary") or {}
 assert summary.get("total_cases") == 7, f"want 7 cases, got {summary}"
+assert summary.get("total_variants") == 21, f"want 21 variants, got {summary}"
 assert summary.get("failed") == 0, f"failed > 0: {summary}"
 assert summary.get("setup_errors") == 0, f"setup_errors > 0: {summary}"
 
@@ -109,6 +103,7 @@ want_cases = {
 got_cases = {c["case_id"] for c in ev.get("cases", [])}
 assert got_cases == want_cases, f"case mismatch: {got_cases} != {want_cases}"
 
+total_variants = 0
 for c in ev["cases"]:
     assert c["status"] == "PASS", f"case {c['case_id']} status {c['status']}"
     assert hex64.match(c.get("baseline_digest", "")), f"bad baseline_digest for {c['case_id']}"
@@ -117,6 +112,7 @@ for c in ev["cases"]:
         assert bc["status"] == "PASS", f"baseline check failed: {bc}"
         assert bc.get("argv"), f"missing argv in baseline check {bc}"
     assert len(c.get("variants", [])) >= 2, f"case {c['case_id']} needs >=2 variants"
+    total_variants += len(c["variants"])
     for v in c["variants"]:
         assert v["status"] == "PASS", f"variant {c['case_id']}/{v['variant_id']} status {v['status']}"
         assert hex64.match(v.get("patch_digest", "")), f"bad patch_digest for {v['variant_id']}"
@@ -139,7 +135,8 @@ for c in ev["cases"]:
             assert pkt.get("diff"), f"packet {pkt_path} missing diff"
         assert pkt.get("deterministic_results"), f"packet {pkt_path} missing deterministic_results"
 
-print("evidence and packets OK")
+assert total_variants == 21, f"counted {total_variants} variants, want 21"
+print("evidence and packets OK (7 cases, 21 variants)")
 PY
 assert_rc "evidence and packets valid" 0 "$rc"
 [ "$rc" != "0" ] && printf '%s\n' "$out" >&2
@@ -265,15 +262,19 @@ run_capture out rc env TMPDIR="$REPLAY_TMP" "$REPLAY" \
 	--case justified-suppression \
 	--evidence-out "$SINGLE_EV"
 assert_rc "single-case replay exits 0" 0 "$rc"
-run_capture out rc python3 - "$SINGLE_EV" <<'PY'
+run_capture out rc python3 - "$SINGLE_EV" "$FRESH_GEK_VERSION" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     ev = json.load(f)
+want_gek_version = sys.argv[2]
 tv = ev.get("tool_versions") or {}
 for tool in ("go", "git", "golangci-lint", "gek"):
     assert tv.get(tool), f"--case evidence missing tool_versions[{tool}]"
+assert tv.get("gek") == want_gek_version, (
+    f"--case evidence gek version mismatch: got {tv.get('gek')!r}, want {want_gek_version!r}"
+)
 assert ev["summary"]["total_cases"] == 1
 assert ev["summary"]["failed"] == 0
 assert ev["summary"]["setup_errors"] == 0
