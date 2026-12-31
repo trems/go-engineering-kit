@@ -155,8 +155,15 @@ plain Markdown, fully offline, and not tied to any agent vendor; they are
   Core/Supporting/Generic roles, change vectors, and volatility evidence;
   reuse existing owners; specify integration, error-classification
   (empty vs not-found vs unavailable vs corrupt vs cancelled), and
-  cancellation contracts; draft `archcheck.yaml` boundaries; require positive
-  and negative contract tests.
+  cancellation contracts; separate mechanically enforceable `archcheck.yaml`
+  import/layout rules (valid schema keys only, no grep-based architectural
+  gates), wired behavioral contract tests (at and around thresholds, tracing
+  who decides, with a second threshold, renamed-closure limit, and legitimate
+  delegate), and semantic ownership judgments (explaining when a valid import
+  graph can still hide a misplaced decision); close with a design self-check
+  walking a future rule change through concrete callers while separating
+  requested behavior, baseline, unknowns, unrelated defects, and unexecuted
+  checks.
 
 Print for manual copying (or install with `gek init --profile <p> --skills
 [--apply]`, which writes `.agents/skills/<name>/SKILL.md`):

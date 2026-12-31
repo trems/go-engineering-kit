@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	kitassets "github.com/trems/go-engineering-kit"
+	"github.com/trems/go-engineering-kit/archcheck"
 )
 
 // embeddedFiles is every asset consumers depend on. Dotfiles prove the
@@ -206,5 +207,70 @@ func TestEmbeddedReviewSkillContract(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("embedded skills/gek-review/SKILL.md missing required contract token %q", want)
 		}
+	}
+}
+
+func TestEmbeddedDesignSkillContract(t *testing.T) {
+	data, err := kitassets.Template("skills/gek-design/SKILL.md")
+	if err != nil {
+		t.Fatalf("Template(skills/gek-design/SKILL.md): %v", err)
+	}
+	text := string(data)
+	norm := strings.Join(strings.Fields(text), " ")
+
+	required := []string{
+		// Core error/cancellation contracts preserved.
+		"errors.Is",
+		"ctx.Err()",
+		// Valid archcheck schema keys & no unsupported YAML / grep gates.
+		"version: 1",
+		"protected_packages",
+		"boundaries",
+		"package_layout",
+		"architecture_summary",
+		"unsupported YAML",
+		"grep-based architectural gates",
+		// Honest 3-way separation: import/layout vs behavioral tests vs ownership judgment.
+		"valid import graph can still hide a misplaced decision",
+		"Semantic ownership judgments",
+		// Wired DI boundary behavior tests & tracing who decides.
+		"at and around a threshold",
+		"who actually makes the decision",
+		"second threshold",
+		"renamed closure",
+		"legitimate delegate",
+		// Design self-check & honesty markers.
+		"Design self-check",
+		"future rule change",
+		"Unrelated baseline observations",
+		"unexecuted",
+	}
+	for _, want := range required {
+		if !strings.Contains(norm, want) {
+			t.Errorf("embedded skills/gek-design/SKILL.md missing required contract token %q", want)
+		}
+	}
+
+	forbidden := []string{
+		"or when the composition root starts embedding business policy",
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(norm, bad) {
+			t.Errorf("embedded skills/gek-design/SKILL.md retains false deterministic-detection claim %q", bad)
+		}
+	}
+
+	// The example archcheck.yaml skeleton embedded in gek-design must remain
+	// valid under archcheck's strict YAML schema (no unsupported keys).
+	_, afterFence, ok := strings.Cut(text, "```yaml\n")
+	if !ok {
+		t.Fatal("embedded skills/gek-design/SKILL.md missing ```yaml example block")
+	}
+	yamlBlock, _, ok := strings.Cut(afterFence, "\n```")
+	if !ok {
+		t.Fatal("embedded skills/gek-design/SKILL.md has unterminated ```yaml block")
+	}
+	if err := archcheck.ValidateConfig([]byte(yamlBlock)); err != nil {
+		t.Fatalf("embedded skills/gek-design/SKILL.md YAML example failed archcheck.ValidateConfig: %v", err)
 	}
 }

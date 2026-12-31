@@ -1,14 +1,15 @@
 ---
 name: gek-design
-description: Go Module & Boundary Design. Turn a feature contract into the smallest module/boundary change, an archcheck.yaml boundary draft, and contract tests covering success, empty, not-found, unavailable, corrupt, and cancelled outcomes. Agent-agnostic and fully offline.
+description: Go Module & Boundary Design. Turn a feature contract into the smallest module/boundary change, separating enforceable archcheck.yaml import/layout rules, wired behavioral contract tests (success, empty, not-found, unavailable, corrupt, cancelled, and threshold delegation), and semantic ownership judgments. Agent-agnostic and fully offline.
 ---
 
 # Go Module & Boundary Design
 
 Design (or re-design) the module and boundary structure for a feature before
 code is written. Output is a design note the implementer and reviewer can
-check against. Never fabricate certainty: missing contracts, unknown change
-history, or undecided architecture become named questions and evidence gaps.
+check against. Never fabricate certainty or claim detection for a mechanism
+that cannot demonstrate it: missing contracts, unknown change history,
+unexecuted checks, and undecided architecture become explicit gaps.
 
 ## 1. Inputs to gather first
 
@@ -67,16 +68,20 @@ For every boundary in the design, write down:
 - **Cancellation contract:** `context.Context` is the first parameter of
   every I/O or blocking call and is passed through unchanged.
 
-## 5. archcheck.yaml boundary draft
+## 5. Enforceable structure: `archcheck.yaml` and dependency tests
 
-Produce a draft matching the actual repo layout using the real schema
-(`gek template archcheck.yaml` prints the embedded source of truth). Valid top-level keys:
-`version: 1`, `exclude_generated`, `exclude_tests`, `exclude_paths`,
-`protected_packages`, `ctorbypass`, `crossconv`, `domainfields`,
-`boundaries` (the `[ARCH004]` domainboundary rules), `passthrough`,
-`package_layout`. Valid `architecture_summary` is an optional one-line
-description of the intended architecture appended to `[ARCH004]` diagnostics.
-Example skeleton:
+Separate **mechanically enforceable structure** (import direction, package
+layout, constructor/conversion/field/passthrough syntax) from behavioral tests
+(§6) and ownership judgments (§7). Only claim detection for a demonstrated
+mechanism.
+
+Produce an `archcheck.yaml` draft matching the actual repo layout using **only**
+supported schema keys (`gek template archcheck.yaml` prints the source of
+truth; unknown YAML keys fail closed with exit 1): `version: 1`,
+`exclude_generated`, `exclude_tests`, `exclude_paths`, `protected_packages`,
+`ctorbypass`, `crossconv`, `domainfields`, `boundaries` (`[ARCH004]` import
+rules), `passthrough`, `package_layout`, `architecture_summary`. Never invent
+unsupported YAML keys or grep-based architectural gates.
 
 ```yaml
 version: 1
@@ -105,57 +110,116 @@ boundaries:
     allow_imports: []
     severity: blocking
     reason: "domain packages stay independent of infrastructure and outer layers"
+# package_layout:
+#   enabled: true
+#   severity: blocking
+#   allowed_packages: ["**/internal/domain", "**/internal/service", "**/cmd/**"]
 # passthrough:
 #   enabled: true
 #   severity: audit
 ```
 
-Adjust globs to the real package paths; verify the file loads (e.g.
-`gek archcheck ./...` on a scratch copy) before proposing it. Never add an
-exclusion without a named reason and review trigger.
+**Honest limit:** `archcheck` and dependency tests enforce import direction,
+package allowlists, and `[ARCH001]`–`[ARCH005]` syntax only. A valid import
+graph can still hide a misplaced decision — for example, a composition root
+that legitimately imports domain and adapters yet embeds a business threshold
+or closure, or an allowed transport/wiring package duplicating domain policy.
+Do not claim `archcheck` or a dependency test will catch those; route them to
+§6 behavioral boundary tests and §7 ownership review.
 
-## 6. Contract tests to require (positive AND negative)
+Adjust globs to real package paths; validate with `gek archcheck ./...` on a
+scratch copy when executable, or explicitly mark the config validation as
+**unexecuted**. Never add an exclusion without a named reason and review
+trigger.
 
-Specify concrete tests, not "add coverage":
+## 6. Behavioral contract tests (positive AND negative)
 
-- **Successful outcome:** the happy path asserts actual values.
+Specify concrete behavioral tests — never grep/regex source searches tied to
+symbol names or numeric literals (renaming a function/closure or changing a
+threshold defeats them):
+
+- **Successful outcome:** happy path asserts actual values.
 - **Empty outcome:** zero rows / no matches returns the documented empty
   result, distinct from errors.
 - **Not-found:** returns the matchable not-found error.
 - **Unavailable storage:** connection failure propagates as a wrapped error —
-  the S38 counterexample: a test that proves `(zero, nil)` never escapes.
+  the S38 counterexample proving `(zero, nil)` never escapes.
 - **Corrupt storage:** malformed data surfaces as an error, not empty data.
-- **Cancellation:** cancelled/deadline-exceeded context returns
+- **Cancellation:** cancelled/deadline-exceeded context returns a
   `ctx.Err()`-wrapped error; no partial writes.
-- **Boundary ownership / import direction:** the dependency test and
-  archcheck boundaries fail when business logic lands in an undeclared or
-  adapter package, is duplicated in a transport layer, or when the
-  composition root starts embedding business policy.
-- **Test-weakening counterexamples:** keep at least one independent
-  assertion/probe that fails if a regression test is deleted, skipped, or its
-  expected error relaxed to `nil` — e.g. a build-tagged antipattern or an
-  analyzer test that proves the rule still fires.
+- **Enforceable import & layout probes:** claim detection only for a
+  specifically enabled rule — `archcheck` `boundaries` or a layer dependency
+  test for forbidden imports, and `package_layout.enabled: true` (or an
+  explicit package-allowlist dependency test) for undeclared packages; a
+  generic dependency test does not automatically enforce package layout. Only
+  claim detection for import direction, enabled layout rules, and
+  `[ARCH001]`–`[ARCH005]`.
+- **Wired boundary / DI delegation tests:** an isolated domain unit test can
+  stay green while a composition root or wiring helper overrides the result.
+  Exercise the **wired boundary** at and around a threshold (below, at, above)
+  and trace **who actually makes the decision**:
+  - probe a **second threshold** to test whether the wired entry point follows
+    the owner rather than hardcoding its own constant: when the threshold is
+    fixed, prefer a scratch-only edit to the owner's constant without adding a
+    configurable production API solely for testing. Matching two threshold
+    values alone still does not prove ownership — pair the probe with a direct
+    code trace of who evaluates the rule;
+  - describe a negative control with a **renamed closure** overriding or
+    shadowing the policy and specify the exact input on which its result
+    diverges from the owner (symbol/literal searches miss it, and when outputs
+    still match, only a manual code trace exposes the duplication);
+  - include a **legitimate delegate** control (pure DI wiring constructing and
+    injecting the owning collaborator) that passes cleanly with no false alarm.
+- **Test-weakening counterexamples:** keep at least one independent probe
+  (e.g. a build-tagged antipattern or analyzer test) proving enforced rules
+  still fire if a check is weakened or skipped. Mark any proposed check you
+  did not run as **unexecuted**.
 
-## 7. Legitimate wiring and narrow exceptions
+## 7. Legitimate wiring, ownership judgments, and narrow exceptions
 
-Explain, don't forbid:
+Separate what is **legitimate**, what requires **semantic ownership judgment**,
+and what is an **accepted narrow exception**:
 
-- **Composition-root wiring** in `cmd/` or a wire-up file may import
-  everything and have high fan-out; it is legitimate precisely because it only
-  constructs and connects dependencies without business decisions. Review
-  trigger: wiring that starts containing policy (branching on business state,
-  defaults, validation).
-- **Narrow justified exceptions** are allowed with explicit reasons:
-  `//nolint:<linter> // <why this is a false positive>` and
-  `// archcheck:dto <why this is a read model>`, 1–2 lines, narrowest scope.
-  Review triggers: any bare `//nolint`, a burst of ≥ 3 suppressions in one
-  diff, exclusions without expiry/owner, or a DTO marker on a real entity.
+- **Legitimate composition-root wiring:** `cmd/` or wiring files may import
+  many packages and have high fan-out precisely because they only construct,
+  wire lifecycle, and delegate without deciding business state.
+- **Semantic ownership judgments (review-only blind spot):** when the import
+  graph stays valid (e.g. composition root or wiring helper embedding
+  eligibility, retry, threshold, or persistence rules, or injecting a policy
+  closure), mechanical import/layout checks pass. Call this out explicitly as
+  an **ownership review trigger** (trace caller → callee → wired entry point
+  to verify who makes the decision) rather than pretending an import rule or
+  grep gate enforces it.
+- **Narrow justified exceptions:** `//nolint:<linter> // <concrete reason>`
+  and `// archcheck:dto <why this is a read model>`, 1–2 lines, narrowest
+  scope. Review triggers: bare `//nolint`, a burst of ≥ 3 suppressions in one
+  diff, exclusions without owner/expiry, or a DTO marker on a real entity.
 
-## 8. Output format
+## 8. Design self-check and output format
 
-Deliver: owners & subdomain roles, change vectors with volatility evidence
-(or unknown), the smallest structural change, the three contracts (§4), the
-archcheck draft (§5), the test list (§6), accepted wiring/exceptions (§7), and
-a closing **Open questions / evidence gaps** section listing every unknown
-left undecided. Missing contracts and unknown history appear here — never as
-invented certainty.
+Before finalizing, run this short self-check:
+
+1. **Walk one future rule change through concrete callers:** trace a realistic
+   rule or threshold change from entry point to owner, naming every package
+   and symbol that must change and confirming who actually decides at runtime.
+2. **Name concrete edits and exceptions:** list exact files/packages to edit
+   and any narrow exceptions with reasons; verify zero grep-based gates and
+   zero unsupported `archcheck.yaml` keys.
+3. **Separate requested behavior, baseline, and unknowns:** clearly
+   distinguish what the task requests, what already exists in the baseline,
+   and what remains unknown or undecided.
+4. **Keep unrelated defects separate:** record any pre-existing or unrelated
+   baseline defects in their own section so they do not expand or distort the
+   feature design.
+5. **Check mechanism honesty:** verify every claimed detection matches a
+   demonstrated mechanism (import/layout rule, behavioral boundary test, or
+   ownership judgment) and mark every unrun proposal as **unexecuted**.
+
+**Deliverables:** owners & subdomain roles (§2), change vectors with volatility
+evidence or unknowns (§2), smallest structural change (§3), the three contracts
+(§4), enforceable `archcheck.yaml` draft & its explicit limits (§5), contract
+and wired boundary tests (§6, including the three DI probes — second threshold,
+renamed-closure negative control, and legitimate delegate — when applicable),
+wiring/ownership review triggers & exceptions (§7), self-check walkthrough
+(§8), **Unrelated baseline observations**, and **Open questions / evidence
+gaps**.
