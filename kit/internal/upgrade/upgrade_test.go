@@ -657,3 +657,46 @@ func TestRollbackHintNoFilesWritten(t *testing.T) {
 		t.Fatalf("text missing no-files rollback:\n%s", out)
 	}
 }
+
+func TestUpgradeIgnoresAdoptedSkillsAndDotAgentsSymlink(t *testing.T) {
+	// Locally edited skill under .agents/skills/ must stay untouched by gek upgrade.
+	target := t.TempDir()
+	skillPath := filepath.Join(target, filepath.FromSlash(".agents/skills/gek-modularity/SKILL.md"))
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localSkill := "# local modularity skill\n"
+	if err := os.WriteFile(skillPath, []byte(localSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, code, err := runJSON(t, Options{Target: target, Profile: "strict", Apply: true})
+	if err != nil || code != 0 {
+		t.Fatalf("upgrade apply code=%d err=%v", code, err)
+	}
+	if len(rep.Actions) != 4 {
+		t.Fatalf("upgrade actions=%d, want 4 (skills excluded)", len(rep.Actions))
+	}
+	if data, _ := os.ReadFile(skillPath); string(data) != localSkill {
+		t.Fatal("upgrade modified local skill file")
+	}
+	if _, err := os.Lstat(skillPath + ".kit-new"); !os.IsNotExist(err) {
+		t.Fatalf("upgrade must not stage skill .kit-new, err=%v", err)
+	}
+
+	// Symlinked .agents/ is ignored because upgrade never writes skills.
+	target2 := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(target2, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err = runJSON(t, Options{Target: target2, Profile: "strict", Apply: true})
+	if err != nil || code != 0 {
+		t.Fatalf("upgrade with symlinked .agents code=%d err=%v", code, err)
+	}
+	if files := listFiles(t, outside); len(files) != 0 {
+		t.Fatalf("upgrade wrote through symlinked .agents: %v", files)
+	}
+}

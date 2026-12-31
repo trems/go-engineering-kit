@@ -489,7 +489,7 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var opts adopt.Options
 	fs.StringVar(&opts.Target, "target", ".", "target repository directory (default \".\")")
 	fs.StringVar(&opts.Profile, "profile", "", "minimal | standard | strict (required)")
-	fs.BoolVar(&opts.Skills, "skills", false, "also adopt .agents/skills/gek-{review,design}/SKILL.md (default false)")
+	fs.BoolVar(&opts.Skills, "skills", false, "also adopt .agents/skills/gek-{review,design,modularity}/SKILL.md (default false)")
 	fs.BoolVar(&opts.Discover, "discover", false, "strict only: propose a tailored archcheck.yaml per discovered module (reviewable heuristic)")
 	fs.BoolVar(&opts.Apply, "apply", false, "write non-conflicting files (default is dry-run)")
 	fs.StringVar(&opts.Format, "format", "text", "text | json")

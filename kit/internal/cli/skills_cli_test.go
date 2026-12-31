@@ -28,7 +28,7 @@ func TestCLITemplateSkillsFromOutsideCheckout(t *testing.T) {
 
 	// Run from an unrelated directory containing decoy files to prove bytes come from the embedded binary.
 	outside := t.TempDir()
-	for _, rel := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md"} {
+	for _, rel := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md", "skills/gek-modularity/SKILL.md"} {
 		decoy := filepath.Join(outside, "templates", filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(decoy), 0o755); err != nil {
 			t.Fatal(err)
@@ -45,13 +45,13 @@ func TestCLITemplateSkillsFromOutsideCheckout(t *testing.T) {
 		t.Fatalf("gek template --list failed: %v", err)
 	}
 	listed := string(listOut)
-	for _, want := range []string{"skills/gek-design/SKILL.md", "skills/gek-review/SKILL.md"} {
+	for _, want := range []string{"skills/gek-design/SKILL.md", "skills/gek-modularity/SKILL.md", "skills/gek-review/SKILL.md"} {
 		if !strings.Contains(listed, want) {
 			t.Fatalf("template --list missing %q:\n%s", want, listed)
 		}
 	}
 
-	for _, name := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md"} {
+	for _, name := range []string{"skills/gek-review/SKILL.md", "skills/gek-design/SKILL.md", "skills/gek-modularity/SKILL.md"} {
 		cmd := exec.CommandContext(context.Background(), bin, "template", name)
 		cmd.Dir = outside
 		got, err := cmd.Output()
@@ -91,14 +91,14 @@ func TestCLIInitSkillsFlag(t *testing.T) {
 		t.Fatalf("default init must not create .agents")
 	}
 
-	// With --skills (dry-run): previews both files without writes.
+	// With --skills (dry-run): previews all skill files without writes.
 	dirSkills := t.TempDir()
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"init", "--profile", "strict", "--skills", "--target", dirSkills}, &out, &errBuf); code != 0 {
 		t.Fatalf("init --skills dry-run code=%d err=%s", code, errBuf.String())
 	}
-	for _, want := range []string{".agents/skills/gek-review/SKILL.md", ".agents/skills/gek-design/SKILL.md"} {
+	for _, want := range []string{".agents/skills/gek-review/SKILL.md", ".agents/skills/gek-design/SKILL.md", ".agents/skills/gek-modularity/SKILL.md"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("init --skills dry-run missing %q:\n%s", want, out.String())
 		}
@@ -110,15 +110,16 @@ func TestCLIInitSkillsFlag(t *testing.T) {
 		t.Fatalf("dry-run must not create .golangci.yml")
 	}
 
-	// With --skills --apply: writes both skills byte-identical to embedded templates.
+	// With --skills --apply: writes all skill files byte-identical to embedded templates.
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"init", "--profile", "strict", "--skills", "--target", dirSkills, "--apply"}, &out, &errBuf); code != 0 {
 		t.Fatalf("init --skills --apply code=%d err=%s", code, errBuf.String())
 	}
 	for dest, tmpl := range map[string]string{
-		".agents/skills/gek-review/SKILL.md": "skills/gek-review/SKILL.md",
-		".agents/skills/gek-design/SKILL.md": "skills/gek-design/SKILL.md",
+		".agents/skills/gek-review/SKILL.md":     "skills/gek-review/SKILL.md",
+		".agents/skills/gek-design/SKILL.md":     "skills/gek-design/SKILL.md",
+		".agents/skills/gek-modularity/SKILL.md": "skills/gek-modularity/SKILL.md",
 	} {
 		got, err := os.ReadFile(filepath.Join(dirSkills, filepath.FromSlash(dest)))
 		if err != nil {
