@@ -317,6 +317,81 @@ independent-model judgment. Do not treat a green pipeline as clearance for them.
   antipattern or analyzer `analysistest`). If a config change would silence it,
   the test fails.
 
+## Offline Package Discovery Prototype (Issue #68)
+
+`tests/behavioralreview/cmd/discover` is a maintainer-only offline prototype
+for package selection. See the experimental maintainer workflow
+[gek-discovery](../tests/behavioralreview/skills/gek-discovery/SKILL.md). It
+leaves the public `gek` CLI and shipped skills unchanged. Run it from the kit
+checkout without network access or executing the target:
+
+```sh
+go run ./tests/behavioralreview/cmd/discover -dir . -exclude 'internal/legacy/**' > inventory.txt
+go run ./tests/behavioralreview/cmd/discover -dir . -exclude 'internal/legacy/**' -selection response.txt
+```
+
+Use the same flags for inventory and selection. IDs derive from the inventory
+digest over the module path and package records, so they change only when those
+inputs change, not merely because a flag was passed. For example
+`-exclude no-such-path`, `-include-generated` with no generated files and
+`-return-fields` with no keyed fields leave IDs unchanged. If flags or source
+changes alter the records, old IDs are rejected as stale.
+
+`-include-generated` includes Go files with a recognizable standard generated
+header (`ast.IsGenerated`). By default such files, including broken ones with a
+recognizable header, are skipped, while `-include-generated` makes the parse
+error abort. `-exclude <glob>` is repeatable and takes module-relative file or
+directory globs matched with `internal/pathmatch.MatchRelative`. Matching paths
+are pruned before parsing, so excluded syntax errors do not abort and no ghost
+packages are created. Empty, malformed, absolute, parent (`..`), dot and
+backslash patterns are refused. Imports in remaining packages may still name
+skipped packages, so this filter is not an access control boundary. Coverage
+reports how many exclude patterns were applied and never prints them.
+
+Give `inventory.txt` to an independent selector and save its answer as
+`response.txt`. The inventory command prints a deterministic AST outline and a
+neutral selector prompt. The outline has opaque package IDs with an inventory
+digest prefix, module-relative paths, local imports, and per-function/method
+calls and field writes with their relative file. Test files are visible by
+`_test.go`. Inventory entries are grouped by directory, so internal tests and
+external `_test` packages share their directory's package record. Calls and
+writes inside nested function literals roll up into the enclosing top-level
+function. The outline includes tests and quiet packages and skips symlinks,
+`vendor`, `testdata`, hidden/underscore directories, nested modules and
+non-regular files. It rejects symlinked `go.mod` and control characters in
+paths and imports. Build tags are not evaluated. The outline contains no
+absolute paths, source bodies, comments or literal values. Its limits are
+syntactic: no type resolution, dataflow or runtime order. Other read and parse
+failures abort, and syntax errors show only the relative path and line:column,
+not parser messages.
+
+With `-return-fields` (off by default), declarations may show a sorted,
+deduplicated `returns fields:` line for keyed composite literals directly in
+return statements, using identifier keys. Explicit map, slice and array
+literals are omitted. Named map or array types are syntactically
+indistinguishable from structs without type resolution, so a shown name may be
+a map or array key. Returns inside nested function literals count toward the
+enclosing parent declaration, while composite literals nested inside another
+expression or literal are not inspected, and neither are returns via variables
+or calls.
+
+The digest prefix matches response IDs to this outline. It does not protect
+against source changes that leave the outline unchanged, such as constant
+values. The selection command validates exactly one final `SHORTLIST:` line
+containing `none` or one or two distinct IDs from the current inventory. `none`
+contains no IDs. Missing, duplicate, multiple, malformed, unknown and stale
+selections are refused without partial output. Prose is never parsed as a
+selection. Valid choices emit a JSON array of standalone focused review
+instructions, one per selected package path, containing only that path and
+generic `gek-modularity` guidance. `none` emits `[]`. Send each JSON array item
+to a separate clean reviewer.
+
+A shortlist is a hypothesis and does not diagnose a defect. Independent
+reviewers read the real sources, verify calls against the code, weigh
+counterevidence and propose behavior-preserving tests before treating findings
+as actionable. Record selection accuracy, diagnosis quality, invalid responses
+and false positives on healthy controls as separate metrics.
+
 ## Behavioral Regression Corpus (Issue #29)
 
 `fixtures/behavioral-review/` holds a versioned corpus of synthetic
