@@ -176,10 +176,13 @@ clean_packages:
 	}
 
 	// Matched across sibling module, build-tag-only, test-only, wildcard -> NO warning.
-	for _, matched := range []string{"**/domain", "example.com/root/internal/tagged", "example.com/root/internal/testonly", "wild-ok", "internal/tagged", "sub/domain"} {
+	for _, matched := range []string{"**/domain", "example.com/root/internal/tagged", "example.com/root/internal/testonly", "wild-ok", "internal/tagged"} {
 		if hasWarningContaining(rep.Warnings, matched, "no match in scanned files") {
 			t.Errorf("selector %q matched scanned files and must not warn: %v", matched, rep.Warnings)
 		}
+	}
+	if hasWarningContaining(rep.Warnings, "clean_packages", "sub/domain", "no match in scanned files") {
+		t.Errorf("clean_packages selector %q matched scanned files and must not warn: %v", "sub/domain", rep.Warnings)
 	}
 	// Nested module owns sub/domain under example.com/sub/domain, NOT example.com/root/sub/domain!
 	if !hasWarningContaining(rep.Warnings, "example.com/root/sub/domain", "no match in scanned files") {

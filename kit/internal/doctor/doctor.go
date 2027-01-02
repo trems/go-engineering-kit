@@ -129,7 +129,7 @@ func Run(ctx context.Context, opts Options) (string, int, error) {
 	if len(problems) > 0 {
 		rep.Problems = problems
 	}
-	rep.Warnings = warnings
+	rep.Warnings = sortedUnique(warnings)
 	out, err := render(opts.Format, *rep)
 	if err != nil {
 		return "", 2, err
@@ -258,6 +258,11 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	selWarnings, err := diagnoseSelectors(ctx, opts, dir, sel, res, active, rep)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	warnings = append(warnings, selWarnings...)
 	rep.Tags, rep.TagSource = res.Tags, res.TagSource
 	// CGO is not a problem: requirements depend on platform and packages
 	// (e.g. Go 1.27+ darwin/arm64 supports -race with CGO_ENABLED=0, whereas
@@ -983,6 +988,22 @@ func nonNilStrings(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+// sortedUnique returns the warnings sorted and deduplicated: report output is
+// deterministic and one warning per distinct fact.
+func sortedUnique(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	sort.Strings(in)
+	out := in[:1]
+	for _, w := range in[1:] {
+		if w != out[len(out)-1] {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // projectConfigLines renders the effective value and source of every

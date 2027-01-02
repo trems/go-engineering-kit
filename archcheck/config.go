@@ -38,6 +38,30 @@ func LoadContract(path string) (Contract, error) {
 	if err != nil {
 		return Contract{}, err
 	}
+	return contractFromConfig(cfg), nil
+}
+
+// ParseContract validates archcheck YAML bytes strictly (same parser as
+// `gek archcheck` and LoadContract) and returns a deep copy of the
+// architecture contract. Callers can never reach the internal config cache.
+func ParseContract(data []byte) (Contract, error) {
+	cfg, err := config.Parse(data)
+	if err != nil {
+		return Contract{}, err
+	}
+	return contractFromConfig(cfg), nil
+}
+
+// MatchPattern reports whether target matches one archcheck glob pattern
+// ("**" spans whole segments, "*" / "?" / "[...]" stay within one segment,
+// literal patterns match themselves and segment-aligned descendants).
+func MatchPattern(pattern, target string) bool {
+	return config.Match(pattern, target)
+}
+
+// contractFromConfig copies the internal config's architecture contract into
+// a detached Contract view (fresh slices, internal types never escape).
+func contractFromConfig(cfg *config.Config) Contract {
 	c := Contract{
 		ArchitectureSummary: cfg.ArchitectureSummary,
 		Boundaries:          make([]ContractBoundary, 0, len(cfg.Boundaries)),
@@ -63,5 +87,5 @@ func LoadContract(path string) (Contract, error) {
 		}
 		c.Boundaries = append(c.Boundaries, bd)
 	}
-	return c, nil
+	return c
 }
