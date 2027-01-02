@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -129,7 +131,13 @@ func (inv *fileInventory) addReason(relDir, reason string) {
 // addGoFile records one scanned .go file's candidate import path (module
 // path + relative package directory) and its scan-root-relative location.
 // Non-regular entries (symlinks may point outside the scanned root) never
-// satisfy a selector.
+// satisfy a selector. A regular *_test.go file contributes its real package
+// identity, read from the package clause alone (PackageClauseOnly parse, no
+// go list): an external test package (package foo_test) is a distinct package
+// from foo, so it is inventoried as base+"_test", while an internal test
+// package counts toward base. An unparseable package clause cannot prove
+// either identity: the file is still counted once, and the module's inventory
+// is marked incomplete (dead-selector claims suppressed).
 func (inv *fileInventory) addGoFile(scanRoot string, m modules.Module, start, path string, d os.DirEntry) {
 	if !d.Type().IsRegular() {
 		return
@@ -139,9 +147,19 @@ func (inv *fileInventory) addGoFile(scanRoot string, m modules.Module, start, pa
 		inv.addReason(m.RelDir, fmt.Sprintf("%s: %v", displayRel(scanRoot, path), err))
 		return
 	}
-	ip := m.ModulePath
+	base := m.ModulePath
 	if rel = filepath.ToSlash(rel); rel != "." {
-		ip += "/" + rel
+		base += "/" + rel
+	}
+	ip := base
+	if strings.HasSuffix(path, "_test.go") {
+		f, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+		switch {
+		case perr != nil:
+			inv.addReason(m.RelDir, fmt.Sprintf("%s: package clause unreadable: %v", displayRel(scanRoot, path), perr))
+		case f.Name != nil && strings.HasSuffix(f.Name.Name, "_test"):
+			ip = base + "_test"
+		}
 	}
 	if inv.byMod[m.RelDir] == nil {
 		inv.byMod[m.RelDir] = map[string]struct{}{}
@@ -415,7 +433,7 @@ func inventoryMatches(ips map[string]struct{}, pattern string) bool {
 	return false
 }
 
-// orScope renders the scanned module scope, "none" when empty.
+// orScope renders the scanned module scope, "no active module" when empty.
 func orScope(scope []string) string {
 	if len(scope) == 0 {
 		return "no active module"
@@ -423,17 +441,51 @@ func orScope(scope []string) string {
 	return "modules " + strings.Join(scope, ", ")
 }
 
-// withinDir reports whether path is dir itself or below it.
+// withinDir reports whether path is dir itself or below it. Plain
+// filepath.Rel cannot relate spellings that differ in letter case or symlink
+// prefixes (e.g. --dir EXTERNAL vs the external/archcheck.yaml key on a
+// case-insensitive filesystem), so a same-file ancestor fallback runs before
+// concluding "outside".
 func withinDir(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	_, ok := sameFileAncestor(path, dir)
+	return ok
 }
 
 // displayRel renders path relative to root when it lives below root, else as
-// the given (absolute, canonical) path.
+// the given (absolute, canonical) path. Same-directory spellings that defeat
+// filepath.Rel (case-insensitive filesystems, symlinked prefixes) fall back
+// to a same-file ancestor and render the tail below it.
 func displayRel(root, path string) string {
 	if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return filepath.ToSlash(rel)
 	}
+	if anc, ok := sameFileAncestor(path, root); ok {
+		if rel, err := filepath.Rel(anc, path); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
 	return path
+}
+
+// sameFileAncestor returns the deepest ancestor of path (path itself first)
+// that is the same directory as dir on disk (os.SameFile), ok=false when
+// none matches.
+func sameFileAncestor(path, dir string) (string, bool) {
+	fiDir, err := os.Stat(dir)
+	if err != nil {
+		return "", false
+	}
+	for cur := path; ; cur = filepath.Dir(cur) {
+		if fiCur, statErr := os.Stat(cur); statErr == nil && os.SameFile(fiCur, fiDir) {
+			return cur, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+	}
 }
