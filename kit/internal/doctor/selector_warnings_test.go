@@ -535,7 +535,9 @@ boundaries:
 		upper := filepath.Join(base, "EXTERNAL")
 		writeT(t, filepath.Join(lower, "go.mod"), "module example.com/ext\n\ngo 1.26\n")
 		writeT(t, filepath.Join(lower, "main.go"), "package main\nfunc main() {}\n")
+		writeT(t, filepath.Join(lower, "internal", "domain", "d.go"), "package domain\n")
 		writeT(t, filepath.Join(lower, "archcheck.yaml"), "version: 1\nprotected_packages:\n  - \"**/missing\"\n")
+		writeT(t, filepath.Join(lower, "gek.yaml"), "version: 1\nclean_packages:\n  - internal/domain\n  - internal/missing\n")
 
 		fiLower, err1 := os.Stat(lower)
 		fiUpper, err2 := os.Stat(upper)
@@ -546,6 +548,8 @@ boundaries:
 		_, code, rep := run(t, Options{
 			Dir:             upper,
 			ArchcheckConfig: filepath.Join(lower, "archcheck.yaml"),
+			GekConfig:       filepath.Join(lower, "gek.yaml"),
+			GekConfigSet:    true,
 			Format:          "json",
 			Env:             baseEnv(t),
 		})
@@ -557,6 +561,12 @@ boundaries:
 		}
 		if !hasWarningContaining(rep.Warnings, "**/missing", "no match in scanned files") {
 			t.Fatalf("expected dead-selector warning for **/missing on same dir with different case: %v", rep.Warnings)
+		}
+		if hasWarningContaining(rep.Warnings, "internal/domain", "no match in scanned files") {
+			t.Fatalf("matched clean_packages selector internal/domain must not false-warn under case-different explicit --gek-config: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "clean_packages", "internal/missing", "no match in scanned files") {
+			t.Fatalf("unmatched clean_packages selector internal/missing must warn under case-different explicit --gek-config: %v", rep.Warnings)
 		}
 	})
 }
