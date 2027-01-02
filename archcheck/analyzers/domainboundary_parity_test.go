@@ -15,7 +15,7 @@ import (
 
 // TestDomainBoundaryMatchesSharedEvaluator verifies that the live
 // DomainBoundary analyzer and archcheck.LoadBoundaryEvaluator agree on every
-// import across positive and negative analysistest fixtures.
+// import across all positive and negative analysistest fixtures.
 func TestDomainBoundaryMatchesSharedEvaluator(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -26,32 +26,65 @@ func TestDomainBoundaryMatchesSharedEvaluator(t *testing.T) {
 			name:    "base positive and negative fixtures",
 			cfgName: "base.yaml",
 			patterns: []string{
-				"example.com/fixture/domain/boundary/domain",
-				"example.com/fixture/domain/boundary/service",
+				"example.com/fixture/layered/internal/domain",
+				"example.com/fixture/layered/internal/domain/sub",
+				"example.com/fixture/db/nonstandard/pkg/core",
+				"example.com/fixture/db/nonstandard/adapters/pg",
+				"example.com/fixture/domain/taggeddb",
 				"example.com/fixture/domain/genskipped",
 				"example.com/fixture/excluded/domain",
+			},
+		},
+		{
+			name:    "include generated files",
+			cfgName: "include_generated.yaml",
+			patterns: []string{
+				"example.com/fixture/domain/gendb",
+			},
+		},
+		{
+			name:    "per boundary severity tiers",
+			cfgName: "severity_boundaries.yaml",
+			patterns: []string{
+				"example.com/fixture/features/severity_boundary/domain",
 			},
 		},
 		{
 			name:    "ignore tests per boundary",
 			cfgName: "ignore_tests_boundary.yaml",
 			patterns: []string{
-				"example.com/fixture/features/testneg/boundary",
+				"example.com/fixture/features/boundaryneg/domain",
 			},
 		},
 		{
 			name:    "exclude tests globally",
 			cfgName: "exclude_tests.yaml",
 			patterns: []string{
-				"example.com/fixture/features/testneg/boundary",
-				"example.com/fixture/domain/boundary/domain",
+				"example.com/fixture/features/boundaryneg/domain",
 			},
 		},
 		{
-			name:    "boundary severity off",
-			cfgName: "severity_boundary_off.yaml",
+			name:    "overlapping boundaries soft first",
+			cfgName: "boundary_soft_first.yaml",
 			patterns: []string{
-				"example.com/fixture/features/severity_boundary_off",
+				"example.com/fixture/features/multi_boundary/domain",
+				"example.com/fixture/features/multi_boundary/clean",
+			},
+		},
+		{
+			name:    "overlapping boundaries hard first",
+			cfgName: "boundary_hard_first.yaml",
+			patterns: []string{
+				"example.com/fixture/features/multi_boundary/domain",
+				"example.com/fixture/features/multi_boundary/clean",
+			},
+		},
+		{
+			name:    "overlapping mixed off allow ignore_tests",
+			cfgName: "boundary_mixed.yaml",
+			patterns: []string{
+				"example.com/fixture/features/multi_boundary/mixed",
+				"example.com/fixture/features/multi_boundary/clean",
 			},
 		},
 	}
@@ -83,7 +116,6 @@ func TestDomainBoundaryMatchesSharedEvaluator(t *testing.T) {
 						continue
 					}
 					pos := pass.Fset.Position(d.Pos)
-					// Extract boundary name from "domainboundary (<name>):"
 					idx := strings.Index(d.Message, "domainboundary (")
 					if idx < 0 {
 						t.Fatalf("unexpected ARCH004 diagnostic format: %s", d.Message)
@@ -94,7 +126,13 @@ func TestDomainBoundaryMatchesSharedEvaluator(t *testing.T) {
 						t.Fatalf("unexpected ARCH004 diagnostic format: %s", d.Message)
 					}
 					bName := rest[:end]
-					key := filepath.ToSlash(pos.Filename) + "|" + strconv.Itoa(pos.Line) + "|" + bName
+					sev := "blocking"
+					if strings.HasPrefix(d.Message, "[ARCH004] [advisory] ") {
+						sev = "advisory"
+					} else if strings.HasPrefix(d.Message, "[ARCH004] [audit] ") {
+						sev = "audit"
+					}
+					key := filepath.ToSlash(pos.Filename) + "|" + strconv.Itoa(pos.Line) + "|" + bName + "|" + sev
 					actual[key]++
 				}
 
@@ -115,7 +153,7 @@ func TestDomainBoundaryMatchesSharedEvaluator(t *testing.T) {
 						})
 						line := pass.Fset.Position(spec.Path.Pos()).Line
 						for _, v := range dec.Violations {
-							key := filepath.ToSlash(filename) + "|" + strconv.Itoa(line) + "|" + v.Boundary
+							key := filepath.ToSlash(filename) + "|" + strconv.Itoa(line) + "|" + v.Boundary + "|" + v.Severity
 							expected[key]++
 						}
 					}

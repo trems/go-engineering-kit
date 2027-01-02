@@ -193,6 +193,8 @@ and file paths:
 - A pattern with no glob metacharacters matches exactly or as a segment-aligned
   prefix: `database/sql` matches `database/sql` and `database/sql/driver`, but
   not `database/sqlite`; `example.com/app/domain` matches its subpackages.
+  Exception: `boundaries[].from` literal patterns match only that exact package
+  import path (use `pkg/**` to include descendants).
 - `**/domain` matches `domain` and `x/y/domain`; `**/domain/**` matches
   `x/domain` and `x/domain/sub`; `pkg/core` / `adapters/pg` / `api/http` layouts
   work with `**/pkg/core`, `**/adapters/**`, etc.
@@ -271,6 +273,32 @@ directory layout (`domain`, `pkg/core`, `adapters/pg`, `api/http`, ...).
 All analyzers skip generated files when `exclude_generated: true`, test files
 when `exclude_tests: true` (or per-rule `ignore_tests: true`), and files
 matching `exclude_paths`.
+
+### Read-only Go API
+
+External tools can reuse the exact `[ARCH004]` direct-import decision logic
+without running the analyzer. The evaluator is read-only, deterministic, needs
+no filesystem access after loading, and returns fresh slices per call:
+
+```go
+eval, err := archcheck.LoadBoundaryEvaluator("archcheck.yaml") // or archcheck.ParseBoundaryEvaluator(data)
+if err != nil {
+    return err
+}
+decision := eval.EvaluateImport(archcheck.BoundaryImportInput{
+    FromPackage:  "example.com/app/internal/domain",
+    Filename:     "/repo/internal/domain/order.go",
+    Generated:    false,
+    TargetImport: "database/sql",
+})
+// decision.Status: BoundaryStatusSkipped | BoundaryStatusNoApplicable |
+//                  BoundaryStatusAllowed | BoundaryStatusDenied
+// decision.ApplicableBoundaries, decision.ExemptedBy, decision.Violations
+```
+
+Violations carry the boundary `Name`, effective configured `Severity`, and
+`Reason`; `allow_imports` exempts only its own boundary. The API does not expose
+the internal config cache or `Config` type.
 
 ## golangci-lint Compatibility
 

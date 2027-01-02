@@ -30,23 +30,20 @@ func runDomainBoundary(pass *analysis.Pass) (any, error) {
 	}
 	pkgPath := pass.Pkg.Path()
 	archSummary := strings.Join(strings.Fields(cfg.ArchitectureSummary), " ")
-	applicable := applicableBoundaries(cfg.Boundaries, pkgPath)
-	// The layout check runs independently of applicableBoundaries so empty or
+	boundaries := config.NewBoundaryEvaluator(cfg).ForPackage(pkgPath)
+	// The layout check runs independently of boundary matching so empty or
 	// non-matching boundaries lists cannot bypass it.
 	if cfg.PackageLayout.EffectiveSeverity() != config.SeverityOff {
 		checkPackageLayout(pass, cfg, minSev, pkgPath, archSummary)
 	}
-	if len(applicable) == 0 {
+	if !boundaries.HasBoundaries() {
 		return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
 	}
 	for _, file := range pass.Files {
 		filename := filenameOf(pass, file)
-		if cfg.ShouldSkipFile(filename, pkgPath, file) {
-			continue
-		}
-		isTest := config.IsTestFile(filename)
+		generated := ast.IsGenerated(file)
 		for _, spec := range file.Imports {
-			checkBoundaryImport(pass, minSev, pkgPath, applicable, spec, isTest, archSummary)
+			checkBoundaryImport(pass, minSev, pkgPath, boundaries, filename, generated, spec, archSummary)
 		}
 	}
 	return nil, nil //nolint:nilnil // go/analysis Analyzer.Run returns (nil, nil) when no result value is produced
@@ -85,37 +82,23 @@ func checkPackageLayout(pass *analysis.Pass, cfg *config.Config, minSev config.S
 		pkgPath, reason, architectureSuffix(archSummary))
 }
 
-func applicableBoundaries(all []config.Boundary, pkgPath string) []config.Boundary {
-	var applicable []config.Boundary
-	for _, b := range all {
-		if b.EffectiveSeverity() != config.SeverityOff && config.MatchAny(b.From, pkgPath) {
-			applicable = append(applicable, b)
-		}
-	}
-	return applicable
-}
-
-func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath string, boundaries []config.Boundary, spec *ast.ImportSpec, isTest bool, archSummary string) {
+func checkBoundaryImport(pass *analysis.Pass, minSev config.Severity, pkgPath string, boundaries config.PackageBoundaryEvaluator, filename string, generated bool, spec *ast.ImportSpec, archSummary string) {
 	imp, err := strconv.Unquote(spec.Path.Value)
 	if err != nil {
 		return
 	}
-	for _, b := range boundaries {
-		if b.IgnoreTests && isTest {
-			continue
-		}
-		if !config.MatchAny(b.DenyImports, imp) || config.MatchAny(b.AllowImports, imp) {
-			continue
-		}
-		reason := strings.TrimSpace(b.Reason)
-		if reason == "" {
-			reason = "denied by configured import boundary"
-		}
+	decision := boundaries.EvaluateImport(config.BoundaryImportInput{
+		FromPackage:  pkgPath,
+		Filename:     filename,
+		Generated:    generated,
+		TargetImport: imp,
+	})
+	for _, violation := range decision.Violations {
 		// Every matching boundary reports: overlap must not depend on
 		// YAML order or hide lower-severity rules behind the first hit.
-		reportf(pass, b.EffectiveSeverity(), minSev, spec.Path.Pos(), RuleDomainBoundary,
+		reportf(pass, violation.Severity, minSev, spec.Path.Pos(), RuleDomainBoundary,
 			"domainboundary (%s): package %s must not import %q: %s; move the dependency to an outer layer, define a port interface in an allowed package, or update boundaries in archcheck.yaml if intentional%s",
-			b.Name, pkgPath, imp, reason, architectureSuffix(archSummary))
+			violation.Boundary, pkgPath, imp, violation.Reason, architectureSuffix(archSummary))
 	}
 }
 
