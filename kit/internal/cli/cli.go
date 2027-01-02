@@ -622,8 +622,11 @@ const archQueryHelp = `Usage: gek arch-query explain [flags] <source.go>
        gek arch-query propose [flags] <source.go> <import-path>
 
 Read-only pre-edit policy queries against the resolved archcheck contract.
-Flags must come BEFORE positional arguments. No writes, no builds, no git,
-no network: the queries never run the analyzers or CI.
+Flags must come BEFORE positional arguments. No writes, no builds, no
+network, and no git history or base-revision dependency: the only external
+command ever run is an optional "git rev-parse --show-toplevel" boundary
+probe during project-config discovery (absent git falls back to the nearest
+go.mod ancestor). The queries never run the analyzers or CI.
 
 Actions:
   explain <source.go>            show module, package import path, config
@@ -690,6 +693,8 @@ func runArchQuery(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		switch f.Name {
 		case "gek-config":
 			opts.GekConfigSet = true
+		case "archcheck-config":
+			opts.ArchcheckConfigSet = true
 		case "multi-module":
 			opts.MultiModuleSet = true
 		case "severity-config":
@@ -758,7 +763,8 @@ func archQueryArgs(args []string) (flagArgs, posArgs []string, ok bool) {
 	return flagArgs, posArgs, true
 }
 
-// runMutate wires the `gek mutate` subcommand onto mutate.Run. Explicit// --base (even empty) and --timeout presence are recorded so validation can
+// runMutate wires the `gek mutate` subcommand onto mutate.Run. Explicit
+// --base (even empty) and --timeout presence are recorded so validation can
 // distinguish explicit values from defaults.
 func runMutate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("mutate", stderr, "mutate [--dir <path>] [--base <rev>] [--all] [--tags <tags>] [--multi-module auto|on|off] [--format text|json|markdown|summary|agent] [--min-efficacy <0..100>] [--gremlins-bin <path>] [--timeout <duration>]")

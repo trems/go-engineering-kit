@@ -7,9 +7,11 @@ package archquery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/modules"
@@ -21,15 +23,16 @@ import (
 // Presence flags distinguish explicit (possibly empty) flag values from
 // defaults so projectcfg precedence stays exact.
 type Options struct {
-	Dir               string
-	GekConfig         string
-	GekConfigSet      bool
-	ArchcheckConfig   string
-	MultiModule       string
-	MultiModuleSet    bool
-	SeverityConfig    string
-	SeverityConfigSet bool
-	RuleSeverity      []string
+	Dir                string
+	GekConfig          string
+	GekConfigSet       bool
+	ArchcheckConfig    string
+	ArchcheckConfigSet bool
+	MultiModule        string
+	MultiModuleSet     bool
+	SeverityConfig     string
+	SeverityConfigSet  bool
+	RuleSeverity       []string
 }
 
 // Result is the rendered text of one action plus its exit code (0 allowed /
@@ -115,6 +118,9 @@ func resolve(ctx context.Context, opts Options, relSource string) (*query, error
 			src.rel, mod.ModulePath, mod.RelDir, dirArg)
 	}
 	cfgPath := opts.ArchcheckConfig
+	if opts.ArchcheckConfigSet && strings.TrimSpace(cfgPath) == "" {
+		return nil, errors.New("--archcheck-config must not be empty (omit the flag to auto-discover per owning module)")
+	}
 	if cfgPath == "" {
 		cfgPath = modules.ResolveArchcheckConfig(filepath.Dir(src.abs), mod.AbsDir)
 	}

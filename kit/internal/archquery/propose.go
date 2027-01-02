@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/severity"
@@ -31,7 +32,7 @@ func Propose(ctx context.Context, opts Options, source, target string) (Result, 
 	}
 	dec := q.eval.EvaluateImport(archcheck.BoundaryImportInput{
 		FromPackage:  q.src.pkgPath,
-		Filename:     q.src.rel,
+		Filename:     q.src.modRel, // analyzer spelling: module-relative
 		Generated:    q.src.generated,
 		TargetImport: target,
 	})
@@ -65,26 +66,29 @@ type resolvedViolation struct {
 }
 
 // writeProposeDecision resolves every violation's effective severity through
-// the layered severity policy and renders the verdict.
+// the layered severity policy and renders the verdict. Override-disabled
+// denials are reported as effective off (distinct from configured off) even
+// when active denials remain.
 func writeProposeDecision(b *strings.Builder, q *query, dec archcheck.BoundaryDecision, target string) (Result, error) {
 	var (
 		active   []resolvedViolation
-		disabled []string
+		disabled []resolvedViolation
 	)
 	for _, v := range dec.Violations {
 		lvl, explicit := q.engine.Lookup("ARCH004:" + v.Boundary)
 		if !explicit {
 			lvl = severity.Level(v.Severity)
 		}
-		if lvl == severity.Off {
-			disabled = append(disabled, "ARCH004:"+v.Boundary)
-			continue
-		}
-		active = append(active, resolvedViolation{
+		rv := resolvedViolation{
 			v:        v,
 			lvl:      lvl,
 			adjusted: string(lvl) != v.Severity,
-		})
+		}
+		if lvl == severity.Off {
+			disabled = append(disabled, rv)
+			continue
+		}
+		active = append(active, rv)
 	}
 	for _, name := range dec.ExemptedBy {
 		fmt.Fprintf(b, "exemption: import %q matches allow_imports of boundary %s\n", target, name)
@@ -93,7 +97,7 @@ func writeProposeDecision(b *strings.Builder, q *query, dec archcheck.BoundaryDe
 		if len(disabled) > 0 {
 			fmt.Fprintf(b,
 				"decision: ALLOWED — all matching denials are disabled by severity overrides (effective off, not configured off): %s\n",
-				strings.Join(disabled, ", "))
+				resolvedNames(disabled))
 		} else {
 			fmt.Fprintf(b, "decision: ALLOWED — no applicable boundary denies import %q\n", target)
 		}
@@ -102,40 +106,60 @@ func writeProposeDecision(b *strings.Builder, q *query, dec archcheck.BoundaryDe
 	}
 	fmt.Fprintf(b, "decision: DENIED — %d effective denial(s) (exit 1):\n", len(active))
 	for _, rv := range active {
-		if rv.adjusted {
-			fmt.Fprintf(b, "  - ARCH004:%s severity %s (configured %s, adjusted by severity policy) reason: %s\n",
-				rv.v.Boundary, rv.lvl, rv.v.Severity, rv.v.Reason)
-			continue
-		}
-		fmt.Fprintf(b, "  - ARCH004:%s severity %s reason: %s\n", rv.v.Boundary, rv.lvl, rv.v.Reason)
+		writeViolation(b, rv)
+	}
+	for _, rv := range disabled {
+		writeViolation(b, rv)
 	}
 	fmt.Fprintln(b, "note: any effective non-off denial (blocking/advisory/audit) exits 1; a configured-off boundary can never be reactivated by --rule-severity")
 	return Result{Text: b.String(), Code: 1}, nil
 }
 
+// writeViolation renders one denial line: active denials show their
+// effective severity, override-disabled ones show effective off explicitly.
+func writeViolation(b *strings.Builder, rv resolvedViolation) {
+	if rv.lvl == severity.Off {
+		fmt.Fprintf(b, "  - ARCH004:%s effective off (configured %s, disabled by severity policy — not configured off) reason: %s\n",
+			rv.v.Boundary, rv.v.Severity, rv.v.Reason)
+		return
+	}
+	if rv.adjusted {
+		fmt.Fprintf(b, "  - ARCH004:%s severity %s (configured %s, adjusted by severity policy) reason: %s\n",
+			rv.v.Boundary, rv.lvl, rv.v.Severity, rv.v.Reason)
+		return
+	}
+	fmt.Fprintf(b, "  - ARCH004:%s severity %s reason: %s\n", rv.v.Boundary, rv.lvl, rv.v.Reason)
+}
+
+// resolvedNames renders the qualified rule IDs of a violation set.
+func resolvedNames(rvs []resolvedViolation) string {
+	out := make([]string, 0, len(rvs))
+	for _, rv := range rvs {
+		out = append(out, "ARCH004:"+rv.v.Boundary)
+	}
+	return strings.Join(out, ", ")
+}
+
+// invalidImportChars are ASCII punctuation that can never appear in a Go
+// import path (golang.org/x/mod module-path rules). Everything else —
+// letters, digits, '-', '.', '_', '~', '+', '/', and the cgo pseudo-package
+// "C" — stays accepted.
+const invalidImportChars = "\"#$%&'()*,:;<=>?@[\\]^`{|}"
+
 // validateImportPath rejects target spellings that cannot be a Go import
-// path: empty, whitespace, backslash, quotes, drive/absolute paths, empty
-// or . / .. segments, and glob metacharacters.
+// path: empty, whitespace/control characters, invalid punctuation,
+// empty or . / .. segments.
 func validateImportPath(target string) error {
 	if strings.TrimSpace(target) == "" {
 		return fmt.Errorf("import path must not be empty")
 	}
-	if strings.ContainsFunc(target, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\x00'
-	}) {
-		return fmt.Errorf("import path %q must not contain whitespace or NUL", target)
-	}
-	if strings.ContainsAny(target, `\'"`) {
-		return fmt.Errorf("import path %q must not contain quotes or backslashes", target)
-	}
-	if strings.ContainsAny(target, "*?[") {
-		return fmt.Errorf("import path %q must not contain glob metacharacters", target)
-	}
-	if strings.HasPrefix(target, "/") || strings.HasSuffix(target, "/") {
-		return fmt.Errorf("import path %q must not start or end with /", target)
-	}
-	if len(target) >= 2 && isASCIIAlpha(target[0]) && target[1] == ':' {
-		return fmt.Errorf("import path %q must not be drive-qualified", target)
+	for _, r := range target {
+		switch {
+		case r < 0x20 || r == 0x7f || unicode.IsSpace(r):
+			return fmt.Errorf("import path %q must not contain whitespace or control characters", target)
+		case strings.ContainsRune(invalidImportChars, r):
+			return fmt.Errorf("import path %q contains %q which is not valid in a Go import path", target, string(r))
+		}
 	}
 	for _, seg := range strings.Split(target, "/") {
 		switch seg {
@@ -144,9 +168,6 @@ func validateImportPath(target string) error {
 		case ".", "..":
 			return fmt.Errorf("import path %q must be a full import path, not a relative one", target)
 		}
-	}
-	if strings.ContainsRune(target, ':') {
-		return fmt.Errorf("import path %q must not contain ':'", target)
 	}
 	return nil
 }

@@ -67,12 +67,14 @@ func writeProtected(b *strings.Builder, q *query) {
 		fmt.Fprintf(b, "protected: yes — package matches protected_packages: %s\n", strings.Join(matched, ", "))
 		return
 	}
-	fmt.Fprintln(b, "protected: no — package matches no protected_packages pattern (ctorbypass/crossconv/domainfields selectors do not apply here)")
+	fmt.Fprintln(b, "protected: no — this package is not itself protected (ARCH003 does not apply to its structs; ARCH001/ARCH002 still apply to types declared in protected packages)")
 }
 
 // writePackageLayout reports the opt-in allowlist block and this package's
-// membership, with the honest caveat that membership alone cannot predict a
-// package finding.
+// membership. The effective severity (after the severity policy) decides
+// whether the rule can fire at all; even when it can, membership alone
+// cannot predict a finding — exclusions, ignore_tests, and the eligible
+// file anchor decide.
 func writePackageLayout(b *strings.Builder, q *query) {
 	pl := q.contract.PackageLayout
 	switch {
@@ -81,6 +83,14 @@ func writePackageLayout(b *strings.Builder, q *query) {
 	case !pl.Enabled:
 		fmt.Fprintln(b, "package_layout: present but disabled (severity off; no unlisted-package findings)")
 	default:
+		effective := pl.Severity
+		if lvl, ok := q.engine.Lookup("ARCH004:unlisted-package"); ok {
+			effective = string(lvl)
+		}
+		if effective == "off" {
+			fmt.Fprintf(b, "package_layout: enabled but effectively off (configured severity %s, effective off via severity policy; no unlisted-package findings)\n", pl.Severity)
+			return
+		}
 		listed := false
 		for _, p := range pl.AllowedPackages {
 			if archcheck.MatchPattern(p, q.src.pkgPath) {
@@ -92,7 +102,7 @@ func writePackageLayout(b *strings.Builder, q *query) {
 			fmt.Fprintf(b, "package_layout: enabled (severity %s) — package IS listed in allowed_packages\n", pl.Severity)
 		} else {
 			fmt.Fprintf(b,
-				"package_layout: enabled (severity %s) — package is NOT listed in allowed_packages: a real run would report [ARCH004] (unlisted-package) for this package\n",
+				"package_layout: enabled (severity %s) — package is NOT listed in allowed_packages: an unlisted-package [ARCH004] finding would be reported for this package only when the rule is active for it and an eligible non-excluded, non-ignored file anchors the package — exclusions, ignore_tests, and the file anchor may still remove the finding\n",
 				pl.Severity)
 		}
 		if pl.IgnoreTests {

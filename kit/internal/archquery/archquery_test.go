@@ -33,6 +33,12 @@ boundaries:
     allow_imports: ["database/sql/driver"]
     severity: blocking
     reason: "domain must stay independent of sql and http"
+  - name: "domain-no-sql-audit"
+    from: ["example.com/shop/internal/domain", "example.com/shop/internal/domain/**"]
+    deny_imports: ["database/sql"]
+    allow_imports: ["database/sql/driver"]
+    severity: audit
+    reason: "audit sql imports in domain"
   - name: "domain-disabled-rule"
     from: ["example.com/shop/internal/domain"]
     deny_imports: ["os/exec"]
@@ -81,6 +87,11 @@ func TestValidateRelPath(t *testing.T) {
 		{".git/a.go", false},
 		{"node_modules/a.go", false},
 		{"a\x00.go", false},
+		{".go", false},
+		{"internal/domain/.go", false},
+		{"internal/domain/..go", false},
+		{"internal/domain/_hidden.go", false},
+		{"internal/domain/x.go", true},
 	}
 	for _, tc := range cases {
 		err := validateRelPath(tc.in)
@@ -111,6 +122,20 @@ func TestValidateImportPath(t *testing.T) {
 		{"a:**b", false},
 		{"a:b", false},
 		{"C:go", false},
+		{"fmt\x01", false},
+		{"fmt\x7f", false},
+		{"fmt\u00a0", false},
+		{"a;b", false},
+		{"a|b", false},
+		{"a,b", false},
+		{"a@b", false},
+		{"a=b", false},
+		{"a C", false},
+		{"C", true},
+		{"gopkg.in/yaml.v3", true},
+		{"example.com/x", true},
+		{"a+b+c", true},
+		{"~user/pkg", true},
 	}
 	for _, tc := range cases {
 		err := validateImportPath(tc.in)
@@ -331,6 +356,81 @@ func TestExplainAndProposeEndToEnd(t *testing.T) {
 		off.MultiModuleSet = true
 		if _, err := Propose(context.Background(), off, "sub/pkg/client.go", "net/http"); err == nil {
 			t.Fatal("nested module under --multi-module off must fail closed")
+		}
+	})
+
+	t.Run("nested module exclude_paths match module-relative filenames", func(t *testing.T) {
+		sub := filepath.Join(root, "sub2")
+		if err := os.MkdirAll(filepath.Join(sub, "pkg", "generated"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "go.mod"), []byte("module example.com/sub2\n\ngo 1.24\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "archcheck.yaml"), []byte(`version: 1
+exclude_paths:
+  - "pkg/generated/**"
+boundaries:
+  - name: "sub2-no-sql"
+    from: ["example.com/sub2/pkg/**"]
+    deny_imports: ["database/sql"]
+    severity: blocking
+    reason: "sub2 avoids sql"
+`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Module-relative pattern skips the generated file.
+		if _, err := Propose(context.Background(), opts, "sub2/pkg/generated/gen.go", "database/sql"); err == nil || !strings.Contains(err.Error(), "skipped") {
+			t.Errorf("nested module-relative exclude_paths err = %v, want skipped", err)
+		}
+		// A root-prefixed pattern would NOT match the module-relative spelling.
+		if err := os.WriteFile(filepath.Join(sub, "pkg", "api.go"), []byte("package pkg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Propose(context.Background(), opts, "sub2/pkg/api.go", "database/sql")
+		if err != nil || res.Code != 1 || !strings.Contains(res.Text, "ARCH004:sub2-no-sql") {
+			t.Errorf("nested module non-excluded file = %+v err %v, want denial", res, err)
+		}
+	})
+
+	t.Run("mixed active and override-disabled denials", func(t *testing.T) {
+		mixed := opts
+		mixed.RuleSeverity = []string{"ARCH004:domain-no-infra=off"}
+		res, err := Propose(context.Background(), mixed, "internal/domain/order.go", "database/sql")
+		if err != nil || res.Code != 1 {
+			t.Fatalf("mixed denials = code %d err %v, want 1", res.Code, err)
+		}
+		if !strings.Contains(res.Text, "ARCH004:domain-no-sql-audit") || !strings.Contains(res.Text, "ARCH004:domain-no-infra") {
+			t.Errorf("mixed output must show active and disabled denials:\n%s", res.Text)
+		}
+		if !strings.Contains(res.Text, "disabled by severity policy") {
+			t.Errorf("disabled denial must be marked:\n%s", res.Text)
+		}
+	})
+
+	t.Run("explicit empty archcheck-config fails closed", func(t *testing.T) {
+		empty := opts
+		empty.ArchcheckConfigSet = true
+		if _, err := Explain(context.Background(), empty, "internal/domain/entity.go"); err == nil {
+			t.Fatal("explicit empty --archcheck-config must fail closed")
+		}
+	})
+
+	t.Run("unreadable sibling package clause fails closed", func(t *testing.T) {
+		// A non-test sibling whose package clause cannot parse must fail
+		// closed: internal/external classification of this existing test
+		// file would otherwise guess.
+		if err := os.WriteFile(filepath.Join(root, "internal", "domain", "ext2_test.go"), []byte("package domain_test\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(root, "internal", "domain", "zz_broken.go")
+		// Raw control bytes are invalid Go source even in clause-only mode.
+		if err := os.WriteFile(broken, []byte("\x00\x01not go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(broken) })
+		if _, err := Propose(context.Background(), opts, "internal/domain/ext2_test.go", "database/sql"); err == nil {
+			t.Fatal("unreadable sibling package clause must fail closed for test classification")
 		}
 	})
 }

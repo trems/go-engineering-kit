@@ -19,6 +19,7 @@ import (
 // sourceInfo is the validated, classified source file target.
 type sourceInfo struct {
 	rel       string // requested slash path relative to root (already validated)
+	modRel    string // slash path relative to the owning module root (analyzer filename spelling)
 	abs       string // absolute path (may not exist for prospective files)
 	exists    bool
 	isTest    bool // *_test.go file
@@ -58,8 +59,12 @@ func validateRelPath(rel string) error {
 				rel, seg)
 		}
 	}
-	if filepath.Ext(rel) != ".go" {
-		return fmt.Errorf("source %q is not a Go source file (.go)", rel)
+	base := rel[strings.LastIndexByte(rel, '/')+1:]
+	// The Go toolchain ignores files whose base name begins with "." or "_"
+	// (and a bare ".go" has an empty stem): the analyzers and a real build
+	// never see them, so querying them would fabricate verdicts.
+	if !strings.HasSuffix(base, ".go") || len(base) <= len(".go") || base[0] == '.' || base[0] == '_' {
+		return fmt.Errorf("source %q is not a Go source file the toolchain can analyze (base name must have a non-empty stem, not start with \".\" or \"_\", and end in .go)", rel)
 	}
 	return nil
 }
@@ -122,6 +127,13 @@ func classifySource(src *sourceInfo, mod modules.Module, contract archcheck.Cont
 	if err != nil {
 		return err
 	}
+	// The analyzer sees module-relative filenames (it runs with the module
+	// root as cwd), so exclusion matching must use the same spelling.
+	modRel, err := filepath.Rel(mod.AbsDir, src.abs)
+	if err != nil {
+		return err
+	}
+	src.modRel = filepath.ToSlash(modRel)
 	if src.exists {
 		if err := src.parseExisting(); err != nil {
 			return err
@@ -154,7 +166,7 @@ func classifySource(src *sourceInfo, mod modules.Module, contract archcheck.Cont
 	if contract.ExcludeTests && src.isTest {
 		return fmt.Errorf("source %s is skipped: exclude_tests is set", src.rel)
 	}
-	if archcheck.MatchFilePatterns(contract.ExcludePaths, src.rel, src.pkgPath) {
+	if archcheck.MatchFilePatterns(contract.ExcludePaths, src.modRel, src.pkgPath) {
 		return fmt.Errorf("source %s is skipped: the path matches archcheck exclude_paths", src.rel)
 	}
 	return nil
@@ -204,11 +216,15 @@ func existingTestIdentity(src *sourceInfo, dir string) (bool, error) {
 
 // checkProspectiveDirPackage fails closed when an existing directory spans
 // multiple non-test package names (build-tag split): the package identity of
-// a prospective file there is indeterminate. A missing directory is fine —
-// the new file defines the package.
+// a prospective file there is indeterminate. Only a genuinely absent
+// directory means the new file defines the package; any other stat error
+// fails closed.
 func checkProspectiveDirPackage(dir, rel string) error {
 	if _, err := os.Stat(dir); err != nil {
-		return nil //nolint:nilerr // absent directory: the prospective file defines its package
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // absent directory: the prospective file defines its package
+		}
+		return fmt.Errorf("source %s: cannot inspect %s: %w", rel, dir, err)
 	}
 	names, err := nonTestPackageNames(dir)
 	if err != nil {
@@ -224,7 +240,9 @@ func checkProspectiveDirPackage(dir, rel string) error {
 
 // nonTestPackageNames collects the package names declared by the directory's
 // regular non-test .go files (package clause only). Unreadable or
-// unparseable siblings contribute nothing: they cannot define a package.
+// unparseable siblings fail closed: an unknown sibling package name could
+// hide the ambiguity the caller is checking for. Non-regular files
+// (symlinks, sockets) are skipped like the doctor inventory.
 func nonTestPackageNames(dir string) (map[string]struct{}, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -237,10 +255,14 @@ func nonTestPackageNames(dir string) (map[string]struct{}, error) {
 			continue
 		}
 		f, perr := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, e.Name()), nil, parser.PackageClauseOnly)
-		if perr != nil || f.Name == nil {
+		if perr == nil && f.Name != nil {
+			names[f.Name.Name] = struct{}{}
 			continue
 		}
-		names[f.Name.Name] = struct{}{}
+		if perr == nil {
+			perr = errors.New("missing package clause")
+		}
+		return nil, fmt.Errorf("package clause of %s is unreadable: %w", filepath.Join(dir, e.Name()), perr)
 	}
 	return names, nil
 }
