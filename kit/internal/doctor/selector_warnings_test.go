@@ -556,17 +556,101 @@ boundaries:
 		if code != 0 {
 			t.Fatalf("code=%d problems=%v", code, rep.Problems)
 		}
-		if hasWarningContaining(rep.Warnings, "selector warnings suppressed") {
-			t.Fatalf("same directory with different case must not be suppressed: %v", rep.Warnings)
+		// archcheck.yaml matches Go import paths (independent of path spelling), so
+		// it must NOT be suppressed and must still report **/missing.
+		if hasWarningContaining(rep.Warnings, "selector warnings suppressed", "archcheck.yaml") {
+			t.Fatalf("archcheck.yaml on same dir with different case must not be suppressed: %v", rep.Warnings)
 		}
 		if !hasWarningContaining(rep.Warnings, "**/missing", "no match in scanned files") {
 			t.Fatalf("expected dead-selector warning for **/missing on same dir with different case: %v", rep.Warnings)
 		}
-		if hasWarningContaining(rep.Warnings, "internal/domain", "no match in scanned files") {
-			t.Fatalf("matched clean_packages selector internal/domain must not false-warn under case-different explicit --gek-config: %v", rep.Warnings)
+		// clean_packages uses lexical config-dir matching in gek diff, so a case-different
+		// explicit --gek-config must NOT claim dead selectors or hide the diff mismatch:
+		// it must suppress clean_packages dead-selector conclusions and warn about path spelling.
+		if hasWarningContaining(rep.Warnings, "clean_packages", "no match in scanned files") {
+			t.Fatalf("case-different explicit --gek-config must suppress clean_packages dead-selector claims: %v", rep.Warnings)
 		}
-		if !hasWarningContaining(rep.Warnings, "clean_packages", "internal/missing", "no match in scanned files") {
-			t.Fatalf("unmatched clean_packages selector internal/missing must warn under case-different explicit --gek-config: %v", rep.Warnings)
+		if !hasWarningContaining(rep.Warnings, "gek.yaml", "spelling") {
+			t.Fatalf("expected path-spelling suppression warning for case-different explicit --gek-config: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("nested explicit --gek-config with different subdir case suppresses clean_packages while exact case matches", func(t *testing.T) {
+		root := t.TempDir()
+		writeT(t, filepath.Join(root, "go.mod"), "module example.com/root\n\ngo 1.26\n")
+		writeT(t, filepath.Join(root, "main.go"), "package main\nfunc main() {}\n")
+		writeT(t, filepath.Join(root, "sub", "sub.go"), "package sub\n")
+		writeT(t, filepath.Join(root, "sub", "gek.yaml"), "version: 1\nclean_packages:\n  - sub.go\n")
+
+		lowerSub := filepath.Join(root, "sub")
+		upperSub := filepath.Join(root, "SUB")
+		fiLower, err1 := os.Stat(lowerSub)
+		fiUpper, err2 := os.Stat(upperSub)
+		if err1 != nil || err2 != nil || !os.SameFile(fiLower, fiUpper) {
+			t.Skip("filesystem is case-sensitive")
+		}
+
+		// Uppercase nested --gek-config root/SUB/gek.yaml must NOT false-warn "no match in scanned files";
+		// it must warn about path spelling and suppress clean_packages dead-selector conclusions.
+		_, code, rep := run(t, Options{
+			Dir:          root,
+			GekConfig:    filepath.Join(upperSub, "gek.yaml"),
+			GekConfigSet: true,
+			Format:       "json",
+			Env:          baseEnv(t),
+		})
+		if code != 0 {
+			t.Fatalf("upper sub code=%d problems=%v", code, rep.Problems)
+		}
+		if hasWarningContaining(rep.Warnings, "clean_packages", "no match in scanned files") {
+			t.Fatalf("nested case-different --gek-config must not false-warn clean_packages: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "gek.yaml", "spelling") {
+			t.Fatalf("expected path-spelling suppression warning for root/SUB/gek.yaml: %v", rep.Warnings)
+		}
+
+		// Exact lowercase --gek-config root/sub/gek.yaml passes with no selector warning and no suppression.
+		_, code, rep = run(t, Options{
+			Dir:          root,
+			GekConfig:    filepath.Join(lowerSub, "gek.yaml"),
+			GekConfigSet: true,
+			Format:       "json",
+			Env:          baseEnv(t),
+		})
+		if code != 0 {
+			t.Fatalf("lower sub code=%d problems=%v", code, rep.Problems)
+		}
+		if hasWarningContaining(rep.Warnings, "no match in scanned files") || hasWarningContaining(rep.Warnings, "selector warnings suppressed") {
+			t.Fatalf("exact-case root/sub/gek.yaml should match sub.go cleanly, got: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("same-name package m_test in non-test and test file is internal test not external m_test", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "a.go"), "package m_test\n")
+		writeT(t, filepath.Join(dir, "external_test.go"), "package m_test\n\nimport _ \"fmt\"\n")
+		writeT(t, filepath.Join(dir, "archcheck.yaml"), `version: 1
+protected_packages:
+  - "example.com/m"
+boundaries:
+  - name: "ext-m-test"
+    from: ["example.com/m_test"]
+    deny_imports: ["fmt"]
+`)
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		// Base import path example.com/m MUST match (no warning).
+		if hasWarningContaining(rep.Warnings, "protected_packages", "\"example.com/m\"", "no match in scanned files") {
+			t.Fatalf("base package example.com/m must match: %v", rep.Warnings)
+		}
+		// Same-name package m_test in a.go + external_test.go is an internal test (XTestGoFiles empty),
+		// so doctor must NOT invent example.com/m_test: boundary ext-m-test MUST warn (2 Go files).
+		if !hasWarningContaining(rep.Warnings, "ext-m-test", "example.com/m_test", "no match in scanned files", "scanned 2 Go") {
+			t.Fatalf("same-name package m_test must not invent external example.com/m_test import path: %v", rep.Warnings)
 		}
 	})
 }
