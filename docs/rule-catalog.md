@@ -352,6 +352,63 @@ presence, raw digest, resolved `fail_on_gate`, and the resolved
 `gek compare`. Gate-integrity protects both file names as `GATE-CONFIG` and
 flags them when hidden by `.gitignore`.
 
+### Selector Warnings (`gek doctor`)
+
+`gek doctor` reads the effective selectors of every archcheck config
+(`protected_packages` and the `from` list of every boundary whose severity is
+not `off`) and of the discovered project config (`clean_packages`), then
+inventories the working tree structurally: each selected module is walked
+independently with a pure filesystem walk (no Git requirement, untracked
+files included, no `go list`), covering regular `.go` files including
+`*_test.go` and build-tag-guarded variants, skipping `.git`, `vendor`,
+`testdata`, and `node_modules` plus symlinked directories and non-regular
+files, and stopping at any subdirectory that holds a `go.mod` manifest so
+nested-module files belong only to their own module's inventory
+(`import path = module path + "/" + relative package directory`). Every
+regular file is counted exactly once. A `*_test.go` file contributes its real
+package identity, read from the package clause alone (stdlib
+`go/parser` with `PackageClauseOnly` — still no `go list` or import parsing):
+an external test file is inventoried as import path `<import path>_test` only
+when its `*_test` package name differs from the directory's non-test package
+name (a same-name `package foo_test` non-test package plus `package foo_test`
+test file, or `package _test`, is an internal test), while an internal test
+file (`package foo`) counts toward `<import path>`; a directory whose
+non-test files span multiple package names (build-tag split) and has a
+matching `*_test` package is ambiguous and marks the inventory incomplete. A selector that matches
+no inventoried import path (archcheck) or scanned file (`clean_packages`,
+matched with the same config-relative semantics as the diff ratchet)
+produces a warning of the form: `… selector "<pattern>" has no match in
+scanned files (scanned N Go files under modules <module path> (<module
+dir>), …; …)` where N counts only the files under the modules that resolve
+to that config; a `clean_packages` warning omits the module scope and instead
+reads `(scanned N Go files; the diff ratchet never engages for it — …)`. One
+warning per config, key, and pattern, sorted and deduplicated in
+`Report.Warnings`. Warnings never recommend deleting a rule: a
+matching-nothing selector can also describe a package that was renamed,
+moved, or is planned; review it manually.
+
+A structural absence is only provable when the scan scope equals the
+configured scope, and unreadable directories fail at different stages. A
+directory that cannot be read during module discovery (`modules.Discover`)
+fails closed with exit 2 before any selector scanning. Later, during the
+structural inventory, unreadable entries, a module without a known path, or a
+`*_test.go` file whose package clause cannot be read or parsed mark only the
+affected module's inventory incomplete: doctor suppresses the dead-selector
+conclusions for the configs covering that module and emits an
+incomplete-scope warning instead (`selector warnings suppressed for <config>:
+scan scope is incomplete — <reasons> …`). The same suppression applies
+whenever the scope is otherwise incomplete — a parent or external config
+whose directory lies outside `--dir`, `--multi-module off` with additional
+discovered modules under `--dir`, no active module at all, or an archcheck
+config with no active module; selector-less archcheck configs are skipped
+entirely. `clean_packages` also suppresses dead-selector conclusions with a
+path-spelling warning when the config path spelling differs from the scanned
+tree on a case-insensitive filesystem (or another same-directory spelling
+such as a symlinked prefix), because `clean_packages`/`gek diff` matching is
+path-spelling sensitive. Selector warnings are advisory: they never change the exit code
+(warnings alone exit 0; existing problems still exit 1 and cancellation still
+exits 2).
+
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
 `gek` provides opt-in, **informational-only** structural telemetry
