@@ -144,7 +144,7 @@ func resolvedNames(rvs []resolvedViolation) string {
 // import path (golang.org/x/mod module-path rules). Everything else —
 // letters, digits, '-', '.', '_', '~', '+', '/', and the cgo pseudo-package
 // "C" — stays accepted.
-const invalidImportChars = "\"#$%&'()*,:;<=>?@[\\]^`{|}"
+const invalidImportChars = "!\"#$%&'()*,:;<=>?@[\\]^`{|}"
 
 // validateImportPath rejects target spellings that cannot be a Go import
 // path: empty, whitespace/control characters, invalid punctuation,
@@ -155,7 +155,7 @@ func validateImportPath(target string) error {
 	}
 	for _, r := range target {
 		switch {
-		case r < 0x20 || r == 0x7f || unicode.IsSpace(r):
+		case unicode.IsControl(r) || unicode.IsSpace(r):
 			return fmt.Errorf("import path %q must not contain whitespace or control characters", target)
 		case strings.ContainsRune(invalidImportChars, r):
 			return fmt.Errorf("import path %q contains %q which is not valid in a Go import path", target, string(r))

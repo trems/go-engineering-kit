@@ -83,13 +83,23 @@ func writePackageLayout(b *strings.Builder, q *query) {
 	case !pl.Enabled:
 		fmt.Fprintln(b, "package_layout: present but disabled (severity off; no unlisted-package findings)")
 	default:
+		// Configured off on package_layout itself can never be reactivated
+		// by --rule-severity (matches the analyzer's EffectiveSeverity gate).
+		if pl.Severity == "off" {
+			fmt.Fprintln(b, "package_layout: enabled but configured off — never enforced; --rule-severity cannot reactivate a configured-off rule (no unlisted-package findings)")
+			return
+		}
 		effective := pl.Severity
-		if lvl, ok := q.engine.Lookup("ARCH004:unlisted-package"); ok {
+		if lvl, ok := q.engine.Lookup("ARCH004:unlisted-package"); ok && string(lvl) != pl.Severity {
 			effective = string(lvl)
 		}
 		if effective == "off" {
-			fmt.Fprintf(b, "package_layout: enabled but effectively off (configured severity %s, effective off via severity policy; no unlisted-package findings)\n", pl.Severity)
+			fmt.Fprintf(b, "package_layout: enabled but effectively off (configured severity %s, disabled by severity policy; no unlisted-package findings)\n", pl.Severity)
 			return
+		}
+		sevNote := fmt.Sprintf("enabled (severity %s)", pl.Severity)
+		if effective != pl.Severity {
+			sevNote = fmt.Sprintf("enabled (severity %s, configured %s, adjusted by severity policy)", effective, pl.Severity)
 		}
 		listed := false
 		for _, p := range pl.AllowedPackages {
@@ -99,11 +109,11 @@ func writePackageLayout(b *strings.Builder, q *query) {
 			}
 		}
 		if listed {
-			fmt.Fprintf(b, "package_layout: enabled (severity %s) — package IS listed in allowed_packages\n", pl.Severity)
+			fmt.Fprintf(b, "package_layout: %s — package IS listed in allowed_packages\n", sevNote)
 		} else {
 			fmt.Fprintf(b,
-				"package_layout: enabled (severity %s) — package is NOT listed in allowed_packages: an unlisted-package [ARCH004] finding would be reported for this package only when the rule is active for it and an eligible non-excluded, non-ignored file anchors the package — exclusions, ignore_tests, and the file anchor may still remove the finding\n",
-				pl.Severity)
+				"package_layout: %s — package is NOT listed in allowed_packages: an unlisted-package [ARCH004] finding would be reported for this package only when the rule is active for it and an eligible non-excluded, non-ignored file anchors the package — exclusions, ignore_tests, and the file anchor may still remove the finding\n",
+				sevNote)
 		}
 		if pl.IgnoreTests {
 			fmt.Fprintln(b, "  ignore_tests: true — *_test.go files cannot anchor an unlisted-package finding")

@@ -131,6 +131,8 @@ func TestValidateImportPath(t *testing.T) {
 		{"a@b", false},
 		{"a=b", false},
 		{"a C", false},
+		{"a!b", false},
+		{"fmt\u0085", false}, // C1 control (U+0085) rejected by unicode.IsControl
 		{"C", true},
 		{"gopkg.in/yaml.v3", true},
 		{"example.com/x", true},
@@ -416,10 +418,59 @@ boundaries:
 		}
 	})
 
+	t.Run("Go-ignored siblings are skipped, not parsed", func(t *testing.T) {
+		// _notes.go and .tmp.go are never analyzed by the Go toolchain: an
+		// unparseable _notes.go must neither fail closed nor pollute names.
+		for _, name := range []string{"_notes.go", ".tmp.go"} {
+			if err := os.WriteFile(filepath.Join(root, "internal", "domain", name), []byte("\x00\x01not go"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(filepath.Join(root, "internal", "domain", name)) })
+		}
+		if err := os.WriteFile(filepath.Join(root, "internal", "domain", "ext3_test.go"), []byte("package domain_test\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Propose(context.Background(), opts, "internal/domain/ext3_test.go", "database/sql")
+		if err != nil || res.Code != 0 || !strings.Contains(res.Text, "no_applicable_boundary") {
+			t.Errorf("test classification with Go-ignored siblings = code %d err %v, want clean no_applicable_boundary:\n%s", res.Code, err, res.Text)
+		}
+	})
+
+	t.Run("package_layout configured off cannot be reactivated; override shows effective", func(t *testing.T) {
+		cfgOff := filepath.Join(t.TempDir(), "layout-off.yaml")
+		if err := os.WriteFile(cfgOff, []byte(`version: 1
+package_layout:
+  enabled: true
+  severity: off
+  allowed_packages:
+    - "example.com/shop/internal/domain"
+`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		off := opts
+		off.ArchcheckConfig = cfgOff
+		off.ArchcheckConfigSet = true
+		off.RuleSeverity = []string{"ARCH004:unlisted-package=blocking"}
+		res, err := Explain(context.Background(), off, "internal/unlisted/x.go")
+		if err != nil {
+			t.Fatalf("explain layout configured off: %v", err)
+		}
+		if !strings.Contains(res.Text, "configured off") || strings.Contains(res.Text, "would be reported") {
+			t.Errorf("configured-off layout must stay off even under override:\n%s", res.Text)
+		}
+		// An active layout overridden to advisory shows the effective severity.
+		adv := opts
+		adv.RuleSeverity = []string{"ARCH004:unlisted-package=advisory"}
+		res, err = Explain(context.Background(), adv, "internal/unlisted/x.go")
+		if err != nil {
+			t.Fatalf("explain layout override advisory: %v", err)
+		}
+		if !strings.Contains(res.Text, "advisory") || !strings.Contains(res.Text, "adjusted by severity policy") || !strings.Contains(res.Text, "configured blocking") {
+			t.Errorf("overridden layout must show effective alongside configured:\n%s", res.Text)
+		}
+	})
+
 	t.Run("unreadable sibling package clause fails closed", func(t *testing.T) {
-		// A non-test sibling whose package clause cannot parse must fail
-		// closed: internal/external classification of this existing test
-		// file would otherwise guess.
 		if err := os.WriteFile(filepath.Join(root, "internal", "domain", "ext2_test.go"), []byte("package domain_test\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}

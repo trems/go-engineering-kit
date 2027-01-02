@@ -2,7 +2,11 @@
 // source file: `gek arch-query explain` renders the applicable archcheck
 // contract context, and `gek arch-query propose` evaluates one prospective
 // import edge with the same evaluator the [ARCH004] analyzer uses. Both are
-// configuration-only queries: no writes, no builds, no git, no network.
+// configuration-only queries: no writes, no builds, no network, and no git
+// history or base-revision dependency — the only external command ever run
+// is an optional git rev-parse --show-toplevel boundary probe during
+// project-config discovery (with git absent, discovery falls back to the
+// nearest go.mod ancestor).
 package archquery
 
 import (

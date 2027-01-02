@@ -254,6 +254,12 @@ func nonTestPackageNames(dir string) (map[string]struct{}, error) {
 			!strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
 		}
+		// Go-ignored siblings (base name starting with "." or "_") are never
+		// analyzed by the toolchain: skip them instead of failing closed or
+		// polluting the package-name set.
+		if name := e.Name(); strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
 		f, perr := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, e.Name()), nil, parser.PackageClauseOnly)
 		if perr == nil && f.Name != nil {
 			names[f.Name.Name] = struct{}{}
