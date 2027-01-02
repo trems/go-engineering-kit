@@ -1,10 +1,6 @@
 package config
 
-import (
-	"strings"
-
-	"github.com/trems/go-engineering-kit/internal/pathmatch"
-)
+import "strings"
 
 // BoundaryDecisionStatus classifies the outcome of one direct-import check.
 type BoundaryDecisionStatus string
@@ -12,7 +8,7 @@ type BoundaryDecisionStatus string
 // Boundary decision statuses.
 const (
 	BoundaryStatusSkipped      BoundaryDecisionStatus = "skipped"
-	BoundaryStatusNoApplicable BoundaryDecisionStatus = "no_applicable"
+	BoundaryStatusNoApplicable BoundaryDecisionStatus = "no_applicable_boundary"
 	BoundaryStatusAllowed      BoundaryDecisionStatus = "allowed"
 	BoundaryStatusDenied       BoundaryDecisionStatus = "denied"
 )
@@ -79,29 +75,11 @@ type PackageBoundaryEvaluator struct {
 func (e *BoundaryEvaluator) ForPackage(pkgPath string) PackageBoundaryEvaluator {
 	matched := make([]Boundary, 0, len(e.boundaries))
 	for _, b := range e.boundaries {
-		if b.EffectiveSeverity() != SeverityOff && matchFrom(b.From, pkgPath) {
+		if b.EffectiveSeverity() != SeverityOff && MatchAny(b.From, pkgPath) {
 			matched = append(matched, b)
 		}
 	}
 	return PackageBoundaryEvaluator{ev: e, pkgPath: pkgPath, matched: matched}
-}
-
-// matchFrom matches boundaries[].from: glob patterns use the shared matcher,
-// literal package paths match only that exact package.
-func matchFrom(patterns []string, pkgPath string) bool {
-	target := pathmatch.NormalizePath(pkgPath)
-	for _, pattern := range patterns {
-		if pathmatch.HasGlob(pattern) {
-			if Match(pattern, pkgPath) {
-				return true
-			}
-			continue
-		}
-		if pathmatch.NormalizePattern(pattern) == target {
-			return true
-		}
-	}
-	return false
 }
 
 // HasBoundaries reports whether any non-off boundary matched the package.

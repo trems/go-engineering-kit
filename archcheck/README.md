@@ -193,8 +193,6 @@ and file paths:
 - A pattern with no glob metacharacters matches exactly or as a segment-aligned
   prefix: `database/sql` matches `database/sql` and `database/sql/driver`, but
   not `database/sqlite`; `example.com/app/domain` matches its subpackages.
-  Exception: `boundaries[].from` literal patterns match only that exact package
-  import path (use `pkg/**` to include descendants).
 - `**/domain` matches `domain` and `x/y/domain`; `**/domain/**` matches
   `x/domain` and `x/domain/sub`; `pkg/core` / `adapters/pg` / `api/http` layouts
   work with `**/pkg/core`, `**/adapters/**`, etc.

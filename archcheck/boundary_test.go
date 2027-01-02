@@ -132,10 +132,30 @@ boundaries:
 			},
 		},
 		{
-			name: "allow_imports exempts sole matching boundary -> allowed",
+			name: "literal from retains segment-prefix match on subpackage",
 			in: archcheck.BoundaryImportInput{
 				FromPackage:  "example.com/app/internal/domain/sub",
 				Filename:     "/repo/internal/domain/sub/x.go",
+				TargetImport: "example.com/app/internal/infra/contracts",
+			},
+			want: archcheck.BoundaryDecision{
+				Status:               archcheck.BoundaryStatusDenied,
+				ApplicableBoundaries: []string{"domain-no-infra", "domain-audit-sql"},
+				ExemptedBy:           []string{"domain-no-infra"},
+				Violations: []archcheck.BoundaryViolation{
+					{
+						Boundary: "domain-audit-sql",
+						Severity: "audit",
+						Reason:   "denied by configured import boundary",
+					},
+				},
+			},
+		},
+		{
+			name: "allow_imports exempts sole matching boundary -> allowed",
+			in: archcheck.BoundaryImportInput{
+				FromPackage:  "example.com/other/domain",
+				Filename:     "/repo/other/domain/x.go",
 				TargetImport: "example.com/app/internal/infra/contracts",
 			},
 			want: archcheck.BoundaryDecision{
