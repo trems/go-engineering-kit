@@ -247,11 +247,14 @@ func checkGOFLAGS(env []string) string {
 			hasValue = true
 		}
 		switch name {
-		case "C", "race", "msan", "asan", "overlay":
+		case "C", "race", "msan", "asan", "overlay", "compiler", "gccgoflags":
 			return fmt.Sprintf("unsupported GOFLAGS option -%s for build selection", name)
 		case "tags":
+			if !hasValue && i+1 < len(tokens) {
+				i++
+			}
 		case "a", "n", "p", "v", "work", "x", "asmflags", "buildmode", "buildvcs",
-			"compiler", "cover", "covermode", "coverpkg", "gccgoflags", "gcflags",
+			"cover", "covermode", "coverpkg", "gcflags",
 			"installsuffix", "json", "ldflags", "linkshared", "mod", "modcacherw",
 			"modfile", "pgo", "pkgdir", "trimpath", "toolexec":
 			if !hasValue && goflagsTakesValue(name) && i+1 < len(tokens) {
@@ -266,9 +269,9 @@ func checkGOFLAGS(env []string) string {
 
 func goflagsTakesValue(name string) bool {
 	switch name {
-	case "tags", "p", "asmflags", "buildmode", "compiler", "covermode",
-		"coverpkg", "gccgoflags", "gcflags", "installsuffix", "ldflags", "mod",
-		"modfile", "pgo", "pkgdir", "toolexec":
+	case "tags", "p", "asmflags", "buildmode", "covermode", "coverpkg",
+		"gcflags", "installsuffix", "ldflags", "mod", "modfile", "pgo", "pkgdir",
+		"toolexec":
 		return true
 	}
 	return false
