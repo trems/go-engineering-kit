@@ -571,3 +571,109 @@ func TestArchQueryProposeParityWithMaterializedArchcheck(t *testing.T) {
 		})
 	}
 }
+
+func TestArchQueryReviewR1Regressions(t *testing.T) {
+	t.Run("I-1 nested module exclude_paths matches module-relative filename", func(t *testing.T) {
+		dir := setupArchQueryShopRepo(t)
+		writeArchQueryFile(t, filepath.Join(dir, "sub/go.mod"), "module example.com/sub\n\ngo 1.24\n")
+		writeArchQueryFile(t, filepath.Join(dir, "sub/archcheck.yaml"), `version: 1
+exclude_paths:
+  - "pkg/generated/**"
+  - "sub/pkg/api/**"
+boundaries:
+  - name: "sub-no-sql"
+    from: ["example.com/sub/pkg/**"]
+    deny_imports: ["database/sql"]
+    severity: blocking
+    reason: "sub pkg avoids sql"
+`)
+		// Module-relative exclude_paths matches sub/pkg/generated/gen.go -> skipped (exit 2).
+		out, stderr, code := runCLI("arch-query", "propose", "--dir", dir, "sub/pkg/generated/gen.go", "database/sql")
+		if code != 2 {
+			t.Fatalf("nested module-relative exclude_paths want exit 2 (skipped), got %d stderr=%q out=%q", code, stderr, out)
+		}
+		// Root-prefixed pattern "sub/pkg/api/**" must NOT skip module-relative "pkg/api/api.go" -> denied (exit 1).
+		outAPI, stderr, code := runCLI("arch-query", "propose", "--dir", dir, "sub/pkg/api/api.go", "database/sql")
+		if code != 1 || !strings.Contains(outAPI, "ARCH004:sub-no-sql") {
+			t.Fatalf("nested module non-excluded file want exit 1 with ARCH004:sub-no-sql, got %d stderr=%q out=%q", code, stderr, outAPI)
+		}
+	})
+
+	t.Run("I-2 explain package_layout honors off severity and overrides", func(t *testing.T) {
+		dir := setupArchQueryShopRepo(t)
+
+		// enabled: true with severity: off must not claim a real run would report unlisted-package.
+		offLayoutCfg := filepath.Join(t.TempDir(), "layout-off.yaml")
+		writeArchQueryFile(t, offLayoutCfg, `version: 1
+package_layout:
+  enabled: true
+  severity: off
+  allowed_packages:
+    - "example.com/shop/internal/domain"
+`)
+		outOff, stderr, code := runCLI("arch-query", "explain", "--dir", dir, "--archcheck-config", offLayoutCfg, "internal/unlisted/x.go")
+		if code != 0 {
+			t.Fatalf("explain layout severity off failed: code=%d stderr=%q", code, stderr)
+		}
+		if strings.Contains(strings.ToLower(outOff), "a real run would report") {
+			t.Errorf("enabled+severity:off package_layout must not claim 'a real run would report':\n%s", outOff)
+		}
+
+		// Policy override ARCH004:unlisted-package=off must also not claim a real run would report.
+		outOvOff, stderr, code := runCLI("arch-query", "explain", "--dir", dir,
+			"--rule-severity", "ARCH004:unlisted-package=off",
+			"internal/unlisted/x.go")
+		if code != 0 {
+			t.Fatalf("explain layout override off failed: code=%d stderr=%q", code, stderr)
+		}
+		if strings.Contains(strings.ToLower(outOvOff), "a real run would report") {
+			t.Errorf("override-off package_layout must not claim 'a real run would report':\n%s", outOvOff)
+		}
+	})
+
+	t.Run("I-3 Go-ignored basenames fail closed exit 2", func(t *testing.T) {
+		dir := setupArchQueryShopRepo(t)
+		for _, p := range []string{".go", "internal/domain/.go", "internal/domain/..go", "internal/domain/_hidden.go"} {
+			if _, _, code := runCLI("arch-query", "explain", "--dir", dir, p); code != 2 {
+				t.Errorf("explain Go-ignored %q: code=%d want 2", p, code)
+			}
+			if _, _, code := runCLI("arch-query", "propose", "--dir", dir, p, "database/sql"); code != 2 {
+				t.Errorf("propose Go-ignored %q: code=%d want 2", p, code)
+			}
+		}
+	})
+
+	t.Run("I-4 mixed active and override-disabled denials both reported", func(t *testing.T) {
+		dir := setupArchQueryShopRepo(t)
+		out, stderr, code := runCLI("arch-query", "propose",
+			"--dir", dir,
+			"--rule-severity", "ARCH004:domain-no-infra=off",
+			"internal/domain/order.go", "database/sql")
+		if code != 1 {
+			t.Fatalf("mixed active+override-off want exit 1, got %d stderr=%q out=%q", code, stderr, out)
+		}
+		if !strings.Contains(out, "ARCH004:domain-no-sql-audit") {
+			t.Errorf("missing active denial ARCH004:domain-no-sql-audit:\n%s", out)
+		}
+		if !strings.Contains(out, "ARCH004:domain-no-infra") {
+			t.Errorf("missing override-disabled denial ARCH004:domain-no-infra in mixed output:\n%s", out)
+		}
+	})
+
+	t.Run("M-1 and M-5 invalid target chars and explicit empty archcheck-config", func(t *testing.T) {
+		dir := setupArchQueryShopRepo(t)
+		for _, bad := range []string{"fmt\x01", "fmt\x7f", "fmt\u00a0", "a;b", "a|b", "a,b"} {
+			if _, _, code := runCLI("arch-query", "propose", "--dir", dir, "internal/domain/order.go", bad); code != 2 {
+				t.Errorf("propose bad target %q: code=%d want 2", bad, code)
+			}
+		}
+		// Valid cgo pseudo-package "C" and stdlib "fmt" accepted.
+		if _, stderr, code := runCLI("arch-query", "propose", "--dir", dir, "internal/domain/order.go", "C"); code != 0 {
+			t.Errorf("propose valid target C: code=%d want 0 stderr=%q", code, stderr)
+		}
+		// Explicit empty --archcheck-config fails closed with exit 2.
+		if _, _, code := runCLI("arch-query", "explain", "--dir", dir, "--archcheck-config", "", "internal/domain/order.go"); code != 2 {
+			t.Errorf("explicit empty --archcheck-config want exit 2, got %d", code)
+		}
+	})
+}
