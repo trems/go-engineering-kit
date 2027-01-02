@@ -323,11 +323,30 @@ func diagnoseModules(opts Options, rep *Report) ([]modules.Module, []string, err
 	if orphanErr != nil {
 		return nil, nil, orphanErr
 	}
+	// Symlinked .go entries are never inventoried (they may point outside the
+	// selected roots); they must not fail module coverage either.
+	orphans = regularOrphans(opts.Dir, orphans)
 	if len(orphans) > 0 {
 		rep.Orphans = orphans
 		problems = append(problems, fmt.Sprintf("go files outside every discovered module under %s: %s", opts.Dir, strings.Join(orphans, ", ")))
 	}
 	return active, problems, nil
+}
+
+// regularOrphans drops orphan entries that are symlinks: a symlinked .go
+// file physically inside the tree resolves (ForFile) to its target and would
+// be misreported as outside every module, although structural checks ignore
+// symlinks on purpose. Lstat errors keep the entry (fail-visible).
+func regularOrphans(root string, orphans []string) []string {
+	absRoot := modules.EvalSymlinks(root)
+	regular := orphans[:0]
+	for _, rel := range orphans {
+		if fi, err := os.Lstat(filepath.Join(absRoot, filepath.FromSlash(rel))); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		regular = append(regular, rel)
+	}
+	return regular
 }
 
 // diagnoseConfigs resolves the effective configs per active module and

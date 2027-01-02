@@ -345,3 +345,106 @@ func TestDoctorSelectorWarningsRespectCancellationAndExistingProblems(t *testing
 		t.Fatalf("selector warning should still be reported alongside problems: %v", rep.Warnings)
 	}
 }
+
+func TestDoctorSelectorWarningsRegressionsRev80R1(t *testing.T) {
+	requireLinters(t)
+
+	t.Run("nested module files are not double-counted and per-config scope counts only its modules", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/root\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "main.go"), "package main\nfunc main() {}\n")
+		writeT(t, filepath.Join(dir, "sub", "go.mod"), "module example.com/sub\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "sub", "a.go"), "package sub\n")
+		writeT(t, filepath.Join(dir, "archcheck.yaml"), "version: 1\nprotected_packages:\n  - \"**/missing-root\"\n")
+		writeT(t, filepath.Join(dir, "sub", "archcheck.yaml"), "version: 1\nprotected_packages:\n  - \"**/missing-sub\"\n")
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		// Root archcheck.yaml applies only to root module (1 Go file), sub/archcheck.yaml applies only to sub (1 Go file).
+		if !hasWarningContaining(rep.Warnings, "archcheck.yaml", "**/missing-root", "scanned 1 Go") {
+			t.Fatalf("root archcheck.yaml should count only its own 1 Go file, got: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "sub/archcheck.yaml", "**/missing-sub", "scanned 1 Go") {
+			t.Fatalf("sub/archcheck.yaml should count only its own 1 Go file, got: %v", rep.Warnings)
+		}
+
+		// When root archcheck.yaml is shared by both modules (remove sub/archcheck.yaml),
+		// total scanned files must be 2, NOT 3 (no nested double walk).
+		if err := os.Remove(filepath.Join(dir, "sub", "archcheck.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		_, code, rep = run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("shared config code=%d problems=%v", code, rep.Problems)
+		}
+		if !hasWarningContaining(rep.Warnings, "archcheck.yaml", "**/missing-root", "scanned 2 Go") {
+			t.Fatalf("shared archcheck.yaml across root+sub must count exactly 2 Go files (no double walk), got: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("clean_packages suppresses dead-selector claim when there is no active module", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "gek.yaml"), "version: 1\nclean_packages:\n  - internal/missing\n")
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 1 {
+			t.Fatalf("no Go modules should exit 1 (problem), got %d", code)
+		}
+		if hasWarningContaining(rep.Warnings, "internal/missing", "no match in scanned files") {
+			t.Fatalf("clean_packages must not claim dead selector when zero modules are active: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "incomplete") {
+			t.Fatalf("expected incomplete-scope suppression warning for clean_packages with no active modules: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("symlinked go file does not satisfy selector", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks require elevated privileges on Windows")
+		}
+		outside := t.TempDir()
+		writeT(t, filepath.Join(outside, "ext.go"), "package domain\n")
+
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "main.go"), "package main\nfunc main() {}\n")
+		if err := os.MkdirAll(filepath.Join(dir, "internal", "domain"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "ext.go"), filepath.Join(dir, "internal", "domain", "ext.go")); err != nil {
+			t.Fatal(err)
+		}
+		writeT(t, filepath.Join(dir, "archcheck.yaml"), "version: 1\nprotected_packages:\n  - \"**/domain\"\n")
+		writeT(t, filepath.Join(dir, "gek.yaml"), "version: 1\nclean_packages:\n  - internal/domain\n")
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		if !hasWarningContaining(rep.Warnings, "**/domain", "no match in scanned files") {
+			t.Fatalf("symlinked .go file must not satisfy archcheck selector: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "internal/domain", "no match in scanned files") {
+			t.Fatalf("symlinked .go file must not satisfy clean_packages selector: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("selector-less archcheck config emits no noisy incomplete-scope warning", func(t *testing.T) {
+		root := t.TempDir()
+		writeT(t, filepath.Join(root, "go.mod"), "module example.com/root\n\ngo 1.26\n")
+		writeT(t, filepath.Join(root, "main.go"), "package main\nfunc main() {}\n")
+		writeT(t, filepath.Join(root, "sub", "go.mod"), "module example.com/sub\n\ngo 1.26\n")
+		writeT(t, filepath.Join(root, "sub", "a.go"), "package sub\n")
+		writeT(t, filepath.Join(root, "archcheck.yaml"), "version: 1\n")
+
+		_, code, rep := run(t, Options{Dir: root, MultiModule: "off", Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		if hasWarningContaining(rep.Warnings, "selector warnings suppressed", "archcheck.yaml") {
+			t.Fatalf("selector-less archcheck.yaml should not emit suppression noise: %v", rep.Warnings)
+		}
+	})
+}

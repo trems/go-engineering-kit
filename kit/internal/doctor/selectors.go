@@ -8,7 +8,9 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,97 +21,176 @@ import (
 	"github.com/trems/go-engineering-kit/kit/internal/projectcfg"
 )
 
-// fileInventory is the structural package inventory collected by scanGoFiles.
+// fileInventory is the per-module structural package inventory collected by
+// scanGoFiles. Each active module is walked independently and its walk never
+// enters a nested module (a subdirectory holding a go.mod manifest), so every
+// file is counted and attributed exactly once under its owning module.
 type fileInventory struct {
-	byMod   map[string]map[string]struct{} // module RelDir -> candidate import paths
-	files   []string                       // scanned .go files, slash paths relative to the scan root
-	reasons []string                       // why the inventory is incomplete (unreadable entries)
+	byMod        map[string]map[string]struct{} // module RelDir -> candidate import paths
+	filesByMod   map[string][]string            // module RelDir -> scanned .go files (slash paths relative to the scan root)
+	reasonsByMod map[string][]string            // module RelDir -> why this module's inventory is incomplete
 }
 
-// scanGoFiles walks every active module tree once, collecting regular
-// working-tree .go files — *_test.go and build-tag-guarded variants included.
-// It is a pure filesystem walk: no Git requirement, no go list, untracked
-// files included. Symlinked directories and symlinked/non-regular files are
-// never followed (the scan cannot leave the selected roots); skipped
-// directories mirror module discovery (IsSkipDir). Every file is attributed
-// to its nearest enclosing active module (modules.ForFile) so import paths
-// honor nested module ownership. Unreadable entries mark the inventory
-// incomplete instead of failing: a partial scan cannot prove anything dead.
-func scanGoFiles(ctx context.Context, scanRoot string, active []modules.Module) fileInventory {
-	inv := fileInventory{byMod: make(map[string]map[string]struct{})}
-	if len(active) == 0 {
-		return inv
+func newFileInventory() fileInventory {
+	return fileInventory{
+		byMod:        map[string]map[string]struct{}{},
+		filesByMod:   map[string][]string{},
+		reasonsByMod: map[string][]string{},
 	}
-	walked := map[string]bool{}
+}
+
+// scanGoFiles walks every active module tree independently, collecting
+// regular working-tree .go files — *_test.go and build-tag-guarded variants
+// included. It is a pure filesystem walk: no Git requirement, no go list,
+// untracked files included. Symlinked directories and symlinked/non-regular
+// files are never followed (the scan cannot leave the selected roots), and
+// skipped directories mirror module discovery (IsSkipDir). Unreadable entries
+// mark that module's inventory incomplete instead of failing: a partial scan
+// cannot prove anything dead.
+func scanGoFiles(ctx context.Context, scanRoot string, active []modules.Module) fileInventory {
+	inv := newFileInventory()
 	for _, m := range active {
-		start := modules.EvalSymlinks(m.AbsDir)
-		if walked[start] {
-			continue // nested module already covered by its parent's walk
+		if m.ModulePath == "" {
+			inv.addReason(m.RelDir, fmt.Sprintf("module at %s has no known module path", displayRel(scanRoot, modules.EvalSymlinks(m.AbsDir))))
+			continue
 		}
-		walked[start] = true
-		if err := inv.walkModule(ctx, scanRoot, active, start); err != nil {
-			// Cancellation is the only WalkDir abort; everything else was
-			// already recorded as an incompleteness reason.
-			inv.reasons = append(inv.reasons, err.Error())
-		}
+		inv.walkModule(ctx, scanRoot, m)
 	}
 	return inv
 }
 
-// walkModule walks one module tree into the inventory.
-func (inv *fileInventory) walkModule(ctx context.Context, scanRoot string, active []modules.Module, start string) error {
-	return filepath.WalkDir(start, func(path string, d os.DirEntry, err error) error {
+// walkModule walks one module's own tree into the inventory. It stops at any
+// subdirectory holding a go.mod manifest (nested module boundary: those files
+// belong to the nested module, whose own walk covers them).
+func (inv *fileInventory) walkModule(ctx context.Context, scanRoot string, m modules.Module) {
+	start := modules.EvalSymlinks(m.AbsDir)
+	err := filepath.WalkDir(start, func(path string, d os.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err != nil {
-			inv.reasons = append(inv.reasons, fmt.Sprintf("%s unreadable: %v", displayRel(scanRoot, path), err))
+			inv.addReason(m.RelDir, fmt.Sprintf("%s unreadable: %v", displayRel(scanRoot, path), err))
 			return nil // keep scanning the rest; absence is no longer provable
 		}
 		if d.IsDir() {
-			if path != start && modules.IsSkipDir(d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
+			return inv.walkDirEntry(scanRoot, m, start, path, d)
 		}
 		if strings.HasSuffix(path, ".go") {
-			inv.addGoFile(scanRoot, active, path, d)
+			inv.addGoFile(scanRoot, m, start, path, d)
 		}
 		return nil
 	})
+	if err != nil {
+		// Cancellation is the only WalkDir abort; everything else was
+		// already recorded as an incompleteness reason.
+		inv.addReason(m.RelDir, err.Error())
+	}
 }
 
-// addGoFile attributes one scanned .go file to its nearest enclosing module
-// and records its candidate import path. Files with no known owning module
-// mark the inventory incomplete: their import path is unknowable, so
-// selectors cannot be proven dead.
-func (inv *fileInventory) addGoFile(scanRoot string, active []modules.Module, path string, d os.DirEntry) {
-	if !d.Type().IsRegular() {
-		// Symlinks (may point outside the scanned root) and other
-		// non-regular entries never satisfy a selector.
-		return
+// walkDirEntry decides whether one directory belongs to this module's
+// inventory or ends the walk (skip dirs, nested module roots).
+func (inv *fileInventory) walkDirEntry(scanRoot string, m modules.Module, start, path string, d os.DirEntry) error {
+	if path == start {
+		return nil
 	}
-	owner := modules.ForFile(active, scanRoot, path)
-	if owner == nil || owner.ModulePath == "" {
-		inv.reasons = append(inv.reasons, fmt.Sprintf("%s has no known owning module", displayRel(scanRoot, path)))
-		return
+	if modules.IsSkipDir(d.Name()) {
+		return filepath.SkipDir
 	}
-	rel, err := filepath.Rel(modules.EvalSymlinks(owner.AbsDir), filepath.Dir(path))
+	nested, err := nestedModuleRoot(path)
 	if err != nil {
-		inv.reasons = append(inv.reasons, fmt.Sprintf("%s: %v", displayRel(scanRoot, path), err))
+		inv.addReason(m.RelDir, fmt.Sprintf("%s unreadable: %v", displayRel(scanRoot, path), err))
+		return filepath.SkipDir
+	}
+	if nested {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// nestedModuleRoot reports whether dir holds a go.mod manifest, checked via
+// Lstat so symlinked manifests are never followed. A directory named go.mod
+// is not a manifest.
+func nestedModuleRoot(dir string) (bool, error) {
+	fi, err := os.Lstat(filepath.Join(dir, "go.mod"))
+	switch {
+	case err == nil:
+		return !fi.IsDir(), nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+func (inv *fileInventory) addReason(relDir, reason string) {
+	inv.reasonsByMod[relDir] = append(inv.reasonsByMod[relDir], reason)
+}
+
+// addGoFile records one scanned .go file's candidate import path (module
+// path + relative package directory) and its scan-root-relative location.
+// Non-regular entries (symlinks may point outside the scanned root) never
+// satisfy a selector.
+func (inv *fileInventory) addGoFile(scanRoot string, m modules.Module, start, path string, d os.DirEntry) {
+	if !d.Type().IsRegular() {
 		return
 	}
-	ip := owner.ModulePath
+	rel, err := filepath.Rel(start, filepath.Dir(path))
+	if err != nil {
+		inv.addReason(m.RelDir, fmt.Sprintf("%s: %v", displayRel(scanRoot, path), err))
+		return
+	}
+	ip := m.ModulePath
 	if rel = filepath.ToSlash(rel); rel != "." {
 		ip += "/" + rel
 	}
-	if inv.byMod[owner.RelDir] == nil {
-		inv.byMod[owner.RelDir] = map[string]struct{}{}
+	if inv.byMod[m.RelDir] == nil {
+		inv.byMod[m.RelDir] = map[string]struct{}{}
 	}
-	inv.byMod[owner.RelDir][ip] = struct{}{}
+	inv.byMod[m.RelDir][ip] = struct{}{}
 	if fileRel, err := filepath.Rel(scanRoot, path); err == nil {
-		inv.files = append(inv.files, filepath.ToSlash(fileRel))
+		inv.filesByMod[m.RelDir] = append(inv.filesByMod[m.RelDir], filepath.ToSlash(fileRel))
 	}
+}
+
+// moduleRels lists the inventoried module keys deterministically.
+func (inv *fileInventory) moduleRels() []string {
+	rels := make([]string, 0, len(inv.filesByMod)+len(inv.reasonsByMod))
+	for rel := range inv.filesByMod {
+		rels = append(rels, rel)
+	}
+	for rel := range inv.reasonsByMod {
+		if _, ok := inv.filesByMod[rel]; !ok {
+			rels = append(rels, rel)
+		}
+	}
+	sort.Strings(rels)
+	return rels
+}
+
+// allFiles concatenates every module's scanned files in deterministic order.
+func (inv *fileInventory) allFiles() []string {
+	var files []string
+	for _, rel := range inv.moduleRels() {
+		files = append(files, inv.filesByMod[rel]...)
+	}
+	return files
+}
+
+// allReasons concatenates every module's incompleteness reasons.
+func (inv *fileInventory) allReasons() []string {
+	var reasons []string
+	for _, rel := range inv.moduleRels() {
+		reasons = append(reasons, inv.reasonsByMod[rel]...)
+	}
+	return reasons
+}
+
+// archSelectorCheck is one parsed, selector-bearing archcheck config.
+type archSelectorCheck struct {
+	key      string // canonical config path (collectEffectiveConfigs key)
+	display  string // scan-root-relative location
+	ec       *effectiveConfig
+	contract archcheck.Contract
 }
 
 // diagnoseSelectors emits dead-selector warnings for the effective archcheck
@@ -120,41 +201,28 @@ func diagnoseSelectors(ctx context.Context, opts Options, dir string, sel projec
 		return nil, err
 	}
 	_, archCfgs := collectEffectiveConfigs(opts, rep)
-	cleanActive := res.CleanPackagesSource == "project" && len(res.CleanPackages) > 0
-	if len(archCfgs) == 0 && !cleanActive {
+	scanRoot := modules.EvalSymlinks(dir)
+	checks := parseSelectorContracts(archCfgs, scanRoot)
+	cleanActive := sel.Path != "" && res.CleanPackagesSource == "project" && len(res.CleanPackages) > 0
+	if len(checks) == 0 && !cleanActive {
 		return nil, nil
 	}
-	scanRoot := modules.EvalSymlinks(dir)
 	inv := scanGoFiles(ctx, scanRoot, active)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Global incompleteness: any of these void dead-selector conclusions for
-	// every config, because the scan scope is not the configured scope.
-	var global []string
-	if opts.MultiModule == "off" && len(active) < rep.Discovered {
-		global = append(global, fmt.Sprintf(
-			"--multi-module off excludes %d of %d discovered modules under %s",
-			rep.Discovered-len(active), rep.Discovered, dir))
-	}
-	global = append(global, inv.reasons...)
-	warnings, err := archcheckConfigSelectorWarnings(scanRoot, dir, archCfgs, inv, global, rep)
-	if err != nil {
-		return nil, err
-	}
-	return append(warnings, projectConfigSelectorWarnings(scanRoot, dir, sel, res, inv, global)...), nil
+	global := globalIncompleteReasons(opts, dir, active, rep)
+	warnings := archcheckConfigSelectorWarnings(scanRoot, dir, checks, inv, global, rep)
+	return append(warnings, projectConfigSelectorWarnings(scanRoot, dir, sel, res, inv, global, len(active))...), nil
 }
 
-// archcheckConfigSelectorWarnings checks every distinct effective archcheck
-// config against the inventoried import paths of the active modules that
-// resolve to it. Unreadable or invalid configs are skipped: they are already
-// reported as problems.
-func archcheckConfigSelectorWarnings(scanRoot, dir string, archCfgs map[string]*effectiveConfig, inv fileInventory, global []string, rep *Report) ([]string, error) {
-	modPathByRel := make(map[string]string, len(rep.Modules))
-	for _, mr := range rep.Modules {
-		modPathByRel[mr.RelDir] = mr.ModulePath
-	}
-	var warnings []string
+// parseSelectorContracts parses every distinct effective archcheck config and
+// keeps only those with at least one selector to check (protected_packages or
+// a boundary whose severity is not off) — selector-less configs must neither
+// warn nor emit suppression noise. Unreadable or invalid configs are skipped:
+// they are already reported as problems.
+func parseSelectorContracts(archCfgs map[string]*effectiveConfig, scanRoot string) []archSelectorCheck {
+	var checks []archSelectorCheck
 	for _, key := range sortedKeys(archCfgs) {
 		ec := archCfgs[key]
 		data, err := os.ReadFile(ec.source)
@@ -165,32 +233,81 @@ func archcheckConfigSelectorWarnings(scanRoot, dir string, archCfgs map[string]*
 		if err != nil {
 			continue
 		}
-		ips, scope := configImportScope(ec, inv, modPathByRel)
-		reasons := append([]string{}, global...)
-		if !withinDir(filepath.Dir(key), scanRoot) {
-			reasons = append(reasons, fmt.Sprintf(
-				"archcheck config %s lies outside the scanned directory %s", displayRel(scanRoot, key), dir))
-		}
-		if len(ec.modules) == 0 {
-			reasons = append(reasons, "no active module resolves to this archcheck config")
-		}
-		display := displayRel(scanRoot, key)
-		if len(reasons) > 0 {
-			if w := incompleteSelectorWarning(display, reasons); w != "" {
-				warnings = append(warnings, w)
-			}
+		if len(contract.ProtectedPackages) == 0 && !hasEnabledBoundary(contract) {
 			continue
 		}
-		warnings = append(warnings, archcheckSelectorWarnings(display, contract, ips, scope, len(inv.files))...)
+		checks = append(checks, archSelectorCheck{
+			key:      key,
+			display:  displayRel(scanRoot, key),
+			ec:       ec,
+			contract: contract,
+		})
 	}
-	return warnings, nil
+	return checks
 }
 
-// configImportScope unions the inventoried import paths of the modules that
-// resolve to one archcheck config and renders their module scope.
-func configImportScope(ec *effectiveConfig, inv fileInventory, modPathByRel map[string]string) (map[string]struct{}, []string) {
+// hasEnabledBoundary reports whether any boundary is active (its selectors
+// are enforced).
+func hasEnabledBoundary(contract archcheck.Contract) bool {
+	for _, b := range contract.Boundaries {
+		if b.Severity != "off" {
+			return true
+		}
+	}
+	return false
+}
+
+// globalIncompleteReasons lists selection-level reasons that void
+// dead-selector conclusions for every config.
+func globalIncompleteReasons(opts Options, dir string, active []modules.Module, rep *Report) []string {
+	if opts.MultiModule == "off" && len(active) < rep.Discovered {
+		return []string{fmt.Sprintf(
+			"--multi-module off excludes %d of %d discovered modules under %s",
+			rep.Discovered-len(active), rep.Discovered, dir)}
+	}
+	return nil
+}
+
+// archcheckConfigSelectorWarnings checks each parsed archcheck config against
+// the inventoried import paths of the active modules that resolve to it, or
+// reports the incompleteness that suppresses its dead-selector conclusions.
+// Unreadable-module reasons stay scoped to the configs covering those
+// modules; only selection-level reasons are global.
+func archcheckConfigSelectorWarnings(scanRoot, dir string, checks []archSelectorCheck, inv fileInventory, global []string, rep *Report) []string {
+	modPathByRel := make(map[string]string, len(rep.Modules))
+	for _, mr := range rep.Modules {
+		modPathByRel[mr.RelDir] = mr.ModulePath
+	}
+	var warnings []string
+	for _, c := range checks {
+		ips, scope, files := configImportScope(c.ec, inv, modPathByRel)
+		reasons := append([]string{}, global...)
+		for _, rel := range c.ec.modules {
+			reasons = append(reasons, inv.reasonsByMod[rel]...)
+		}
+		if !withinDir(filepath.Dir(c.key), scanRoot) {
+			reasons = append(reasons, fmt.Sprintf(
+				"archcheck config %s lies outside the scanned directory %s", c.display, dir))
+		}
+		if len(c.ec.modules) == 0 {
+			reasons = append(reasons, "no active module resolves to this archcheck config")
+		}
+		if len(reasons) > 0 {
+			warnings = append(warnings, incompleteSelectorWarning(c.display, reasons))
+			continue
+		}
+		warnings = append(warnings, archcheckSelectorWarnings(c.display, c.contract, ips, scope, files)...)
+	}
+	return warnings
+}
+
+// configImportScope unions the inventoried import paths and the scanned file
+// count of the modules that resolve to one archcheck config, and renders
+// their module scope.
+func configImportScope(ec *effectiveConfig, inv fileInventory, modPathByRel map[string]string) (map[string]struct{}, []string, int) {
 	ips := map[string]struct{}{}
 	var scope []string
+	files := 0
 	for _, rel := range ec.modules {
 		if mp := modPathByRel[rel]; mp != "" {
 			scope = append(scope, fmt.Sprintf("%s (%s)", mp, rel))
@@ -198,39 +315,40 @@ func configImportScope(ec *effectiveConfig, inv fileInventory, modPathByRel map[
 		for ip := range inv.byMod[rel] {
 			ips[ip] = struct{}{}
 		}
+		files += len(inv.filesByMod[rel])
 	}
 	sort.Strings(scope)
-	return ips, scope
+	return ips, scope, files
 }
 
 // projectConfigSelectorWarnings reports dead clean_packages selectors of the
-// discovered project config, or the incompleteness that suppresses them.
-func projectConfigSelectorWarnings(scanRoot, dir string, sel projectcfg.Selection, res projectcfg.Result, inv fileInventory, global []string) []string {
+// discovered project config, or the incompleteness that suppresses them. A
+// run with no active module cannot inventory any file and suppresses.
+func projectConfigSelectorWarnings(scanRoot, dir string, sel projectcfg.Selection, res projectcfg.Result, inv fileInventory, global []string, activeCount int) []string {
 	if sel.Path == "" || res.CleanPackagesSource != "project" || len(res.CleanPackages) == 0 {
 		return nil
 	}
 	var reasons []string
+	if activeCount == 0 {
+		reasons = append(reasons, fmt.Sprintf("no active module under %s; no Go files can be inventoried", dir))
+	}
 	if !withinDir(sel.Dir, scanRoot) {
 		reasons = append(reasons, fmt.Sprintf(
 			"project config %s lies outside the scanned directory %s", displayRel(scanRoot, sel.Path), dir))
 	}
 	reasons = append(reasons, global...)
+	reasons = append(reasons, inv.allReasons()...)
 	display := displayRel(scanRoot, sel.Path)
 	if len(reasons) > 0 {
-		if w := incompleteSelectorWarning(display, reasons); w != "" {
-			return []string{w}
-		}
-		return nil
+		return []string{incompleteSelectorWarning(display, reasons)}
 	}
-	return cleanSelectorWarnings(display, res.CleanPackages, sel.Dir, scanRoot, inv.files, len(inv.files))
+	files := inv.allFiles()
+	return cleanSelectorWarnings(display, res.CleanPackages, sel.Dir, scanRoot, files, len(files))
 }
 
-// incompleteSelectorWarning explains why no dead-selector claims are made for
-// one config. With no relevant reasons there is nothing to suppress.
+// incompleteSelectorWarning explains why no dead-selector claims are made
+// for one config.
 func incompleteSelectorWarning(display string, reasons []string) string {
-	if len(reasons) == 0 {
-		return ""
-	}
 	return fmt.Sprintf(
 		"selector warnings suppressed for %s: scan scope is incomplete — %s; dead-selector conclusions require a complete scan, review the selectors manually",
 		display, strings.Join(reasons, "; "))

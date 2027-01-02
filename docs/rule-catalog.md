@@ -357,33 +357,36 @@ flags them when hidden by `.gitignore`.
 `gek doctor` reads the effective selectors of every archcheck config
 (`protected_packages` and the `from` list of every boundary whose severity is
 not `off`) and of the discovered project config (`clean_packages`), then
-inventories the working tree structurally: a pure filesystem walk over the
-selected modules (no Git requirement, untracked files included, no
-`go list`), covering regular `.go` files including `*_test.go` and
-build-tag-guarded variants, attributing each file to its nearest enclosing
-module (`import path = module path + "/" + relative package directory`) and
-skipping `.git`, `vendor`, `testdata`, and `node_modules` plus symlinked
-directories and non-regular files. A selector that matches no inventoried
-import path (archcheck) or scanned file (`clean_packages`, matched with the
-same config-relative semantics as the diff ratchet) produces a warning of the
-form: `… selector "<pattern>" has no match in scanned files (scanned N Go
-files under <module scope>; the package may be renamed, moved, or not yet
-created — review the selector)` — one warning per config, key, and pattern,
-sorted and deduplicated in `Report.Warnings`. Warnings never recommend
-deleting a rule: a matching-nothing selector can also describe a package that
-was renamed, moved, or is planned; review it manually.
+inventories the working tree structurally: each selected module is walked
+independently with a pure filesystem walk (no Git requirement, untracked
+files included, no `go list`), covering regular `.go` files including
+`*_test.go` and build-tag-guarded variants, skipping `.git`, `vendor`,
+`testdata`, and `node_modules` plus symlinked directories and non-regular
+files, and stopping at any subdirectory that holds a `go.mod` manifest so
+nested-module files belong only to their own module's inventory
+(`import path = module path + "/" + relative package directory`). A selector
+that matches no inventoried import path (archcheck) or scanned file
+(`clean_packages`, matched with the same config-relative semantics as the
+diff ratchet) produces a warning of the form: `… selector "<pattern>" has no
+match in scanned files (scanned N Go files under <module scope>; …)` where N
+counts only the files under the modules that resolve to that config. One
+warning per config, key, and pattern, sorted and deduplicated in
+`Report.Warnings`. Warnings never recommend deleting a rule: a
+matching-nothing selector can also describe a package that was renamed,
+moved, or is planned; review it manually.
 
 A structural absence is only provable when the scan scope equals the
 configured scope. Whenever it does not — a parent or external config whose
 directory lies outside `--dir`, `--multi-module off` with additional
-discovered modules under `--dir`, an unreadable directory or a file with no
-known owning module during the inventory, or a config with no active module —
-doctor suppresses the dead-selector conclusions for the affected config and
-emits an incomplete-scope warning instead
+discovered modules under `--dir`, no active module at all, an unreadable
+directory or a module without a known path during that module's inventory
+(scoped to the configs covering the affected modules), or an archcheck config
+with no active module — doctor suppresses the dead-selector conclusions for
+the affected config and emits an incomplete-scope warning instead
 (`selector warnings suppressed for <config>: scan scope is incomplete —
-<reasons> …`). Selector warnings are advisory: they never change the exit
-code (warnings alone exit 0; existing problems still exit 1 and cancellation
-still exits 2).
+<reasons> …`); selector-less archcheck configs are skipped entirely. Selector
+warnings are advisory: they never change the exit code (warnings alone exit
+0; existing problems still exit 1 and cancellation still exits 2).
 
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
