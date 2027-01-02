@@ -361,7 +361,21 @@ func projectConfigSelectorWarnings(scanRoot, dir string, sel projectcfg.Selectio
 		return []string{incompleteSelectorWarning(display, reasons)}
 	}
 	files := inv.allFiles()
-	return cleanSelectorWarnings(display, res.CleanPackages, sel.Dir, scanRoot, files, len(files))
+	// MatchCleanPackage relates configDir and scanned files lexically
+	// (filepath.Rel): rewrite configDir into scanRoot's spelling so an
+	// explicit --gek-config that spells the shared directory differently
+	// (case-insensitive filesystem, symlinked prefix) still matches.
+	return cleanSelectorWarnings(display, res.CleanPackages, cleanConfigDir(sel.Dir, scanRoot), scanRoot, files, len(files))
+}
+
+// cleanConfigDir rewrites configDir into scanRoot's spelling when it lies
+// inside the scan root; outside dirs are returned unchanged (they are
+// already reported as an incomplete scope).
+func cleanConfigDir(configDir, scanRoot string) string {
+	if !withinDir(configDir, scanRoot) {
+		return configDir
+	}
+	return filepath.Join(scanRoot, filepath.FromSlash(displayRel(scanRoot, configDir)))
 }
 
 // incompleteSelectorWarning explains why no dead-selector claims are made
