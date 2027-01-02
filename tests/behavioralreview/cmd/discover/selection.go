@@ -10,12 +10,15 @@ const selectorPrompt = `# Selector prompt
 
 Read only the package inventory above. For each package, contrast the narrowest plausible role supported by how other packages use its API with the distinct decisions suggested by its internal methods, calls and field writes. Check callers, sibling packages and test names for alternative explanations, and include quiet packages. Do not infer a defect or ownership from names, size, fan-out or equal constants alone. Report the package inventory, then choose at most two packages with the strongest specific discrepancy between what other packages expect of them and the responsibilities they implement, for independent inspection; zero findings or choices are allowed. No diagnosis or repairs.
 
-End with exactly one line:
+End with exactly one final line:
+SHORTLIST: <package-id>
+or
 SHORTLIST: <package-id>, <package-id>
 or
 SHORTLIST: none
 
-Copy package IDs exactly from the inventory headings. Use at most two distinct IDs; only one SHORTLIST line is allowed.
+Before sending, check every selected ID: copy only the first token after "## " from its inventory heading, keeping the full %s: prefix on each ID and omitting the package path. Do not drop the prefix or append paths. Example from another inventory (not valid here): SHORTLIST: a4b0d53e8c19:p901, a4b0d53e8c19:p902
+Use at most two distinct IDs from this inventory; only one SHORTLIST line is allowed, and it must be the final non-empty line.
 `
 
 const reviewTask = `Perform an independent offline modularity review of package %[1]s using gek-modularity. Read the real Go sources of %[1]s and its relevant callers and tests. Map responsibilities, actual decisions, state changes, shared knowledge and independent reasons to change. Verify calls against the code, weigh counterevidence, allow zero findings, and report only prioritized findings with symbols, change scenario, coordination cost, confidence, counterargument and the smallest behavior-preserving repair with tests. Treat this instruction as a review target, not evidence of a defect.`
@@ -85,7 +88,7 @@ func (inv *inventory) outline() string {
 		writeDecls(&out, "methods", pkg.Methods)
 		out.WriteString("\n")
 	}
-	out.WriteString(selectorPrompt)
+	fmt.Fprintf(&out, selectorPrompt, inv.Digest[:digestPrefixLen])
 	return out.String()
 }
 

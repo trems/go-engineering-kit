@@ -144,6 +144,18 @@ func TestInventoryDeterministicAndComplete(t *testing.T) {
 	if !strings.Contains(outline, "strongest specific discrepancy between what other packages expect of them and the responsibilities they implement") {
 		t.Fatalf("prompt does not state the selection condition:\n%s", outline)
 	}
+	wantPrefix := first.Digest[:digestPrefixLen] + ":"
+	if !strings.Contains(outline, wantPrefix) ||
+		!strings.Contains(outline, `first token after "## "`) ||
+		!strings.Contains(outline, "omitting the package path") ||
+		!strings.Contains(outline, "SHORTLIST: a4b0d53e8c19:p901, a4b0d53e8c19:p902") {
+		t.Fatalf("prompt missing explicit ID format guidance:\n%s", outline)
+	}
+	for _, pkg := range first.Packages {
+		if strings.HasPrefix(pkg.ID, "a4b0d53e8c19:") {
+			t.Fatalf("example prefix collided with inventory package ID %q", pkg.ID)
+		}
+	}
 	if strings.Contains(outline, "module=") || strings.Contains(outline, "example.com/discovertest") ||
 		strings.Contains(outline, dir) || strings.Contains(outline, "DO_NOT_LEAK_LITERAL") || strings.Contains(outline, "hidden literal") {
 		t.Fatalf("outline leaked a module, absolute path or literal:\n%s", outline)
@@ -428,6 +440,11 @@ func TestSelectionValidationAndStaleProtection(t *testing.T) {
 		{name: "duplicate", response: "SHORTLIST: " + appopts.ID + ", " + appopts.ID, wantErr: "duplicate"},
 		{name: "three", response: "SHORTLIST: " + appopts.ID + ", " + billing.ID + ", " + quiet.ID, wantErr: "one to two"},
 		{name: "path instead of id", response: "SHORTLIST: internal/appopts", wantErr: "unknown or stale"},
+		{name: "id with path", response: "SHORTLIST: " + appopts.ID + " internal/appopts", wantErr: "unknown or stale"},
+		{name: "two ids with paths", response: "SHORTLIST: " + quiet.ID + " internal/quiet, " + appopts.ID + " internal/appopts", wantErr: "unknown or stale"},
+		{name: "bare number without prefix", response: "SHORTLIST: p001", wantErr: "unknown or stale"},
+		{name: "two bare numbers without prefix", response: "SHORTLIST: p001, p002", wantErr: "unknown or stale"},
+		{name: "prompt example ids", response: "SHORTLIST: a4b0d53e8c19:p901, a4b0d53e8c19:p902", wantErr: "unknown or stale"},
 		{name: "unknown", response: "SHORTLIST: " + inv.Digest[:digestPrefixLen] + ":p999", wantErr: "unknown or stale"},
 	}
 	for _, tc := range cases {
@@ -459,6 +476,10 @@ func TestSelectionValidationAndStaleProtection(t *testing.T) {
 	}
 	if _, err := changed.validateSelection("SHORTLIST: " + oldID); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("stale ID error = %v, want stale", err)
+	}
+	newAppopts := packageByPath(t, changed, "internal/appopts")
+	if _, err := changed.validateSelection("SHORTLIST: " + newAppopts.ID + ", " + oldID); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("mixed inventory IDs error = %v, want stale", err)
 	}
 
 	tasks := reviewTasks([]string{"internal/appopts", "internal/billing"})
