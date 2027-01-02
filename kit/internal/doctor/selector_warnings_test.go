@@ -420,8 +420,11 @@ func TestDoctorSelectorWarningsRegressionsRev80R1(t *testing.T) {
 		writeT(t, filepath.Join(dir, "gek.yaml"), "version: 1\nclean_packages:\n  - internal/domain\n")
 
 		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
-		if code != 0 {
-			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		if code != 1 {
+			t.Fatalf("symlinked .go file pointing outside must preserve existing orphan problem (exit 1), got code=%d problems=%v", code, rep.Problems)
+		}
+		if len(rep.Orphans) != 1 || rep.Orphans[0] != "internal/domain/ext.go" {
+			t.Fatalf("expected existing orphan internal/domain/ext.go, got %v", rep.Orphans)
 		}
 		if !hasWarningContaining(rep.Warnings, "**/domain", "no match in scanned files") {
 			t.Fatalf("symlinked .go file must not satisfy archcheck selector: %v", rep.Warnings)
@@ -445,6 +448,115 @@ func TestDoctorSelectorWarningsRegressionsRev80R1(t *testing.T) {
 		}
 		if hasWarningContaining(rep.Warnings, "selector warnings suppressed", "archcheck.yaml") {
 			t.Fatalf("selector-less archcheck.yaml should not emit suppression noise: %v", rep.Warnings)
+		}
+	})
+}
+
+func TestDoctorCodexReviewRegressions(t *testing.T) {
+	requireLinters(t)
+
+	t.Run("symlinked go file without selectors preserves orphan problem exit 1", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks require elevated privileges on Windows")
+		}
+		outside := t.TempDir()
+		writeT(t, filepath.Join(outside, "ext.go"), "package ext\n")
+
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "main.go"), "package main\nfunc main() {}\n")
+		if err := os.Symlink(filepath.Join(outside, "ext.go"), filepath.Join(dir, "link.go")); err != nil {
+			t.Fatal(err)
+		}
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 1 {
+			t.Fatalf("symlinked .go file without selectors must exit 1 (orphan problem), got code=%d problems=%v", code, rep.Problems)
+		}
+		if len(rep.Orphans) != 1 || rep.Orphans[0] != "link.go" {
+			t.Fatalf("expected orphan [link.go], got %v", rep.Orphans)
+		}
+	})
+
+	t.Run("external _test package identity matches _test selector and internal _test control does not", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "m.go"), "package m\n")
+		writeT(t, filepath.Join(dir, "external_test.go"), "package m_test\n\nimport _ \"fmt\"\n")
+		writeT(t, filepath.Join(dir, "internal", "onlyint", "a.go"), "package onlyint\n")
+		writeT(t, filepath.Join(dir, "internal", "onlyint", "a_test.go"), "package onlyint\n")
+		writeT(t, filepath.Join(dir, "internal", "extonly", "b_test.go"), "package extonly_test\n")
+
+		writeT(t, filepath.Join(dir, "archcheck.yaml"), `version: 1
+protected_packages:
+  - "example.com/m_test"
+  - "example.com/m/internal/onlyint_test"
+  - "example.com/m/internal/extonly_test"
+  - "example.com/m/internal/extonly"
+boundaries:
+  - name: "ext-test-no-fmt"
+    from: ["example.com/m_test"]
+    deny_imports: ["fmt"]
+  - name: "int-test-no-match"
+    from: ["example.com/m/internal/onlyint_test"]
+    deny_imports: ["fmt"]
+`)
+
+		_, code, rep := run(t, Options{Dir: dir, Format: "json", Env: baseEnv(t)})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		// External _test packages MUST match and NOT warn.
+		if hasWarningContaining(rep.Warnings, "example.com/m_test", "no match in scanned files") {
+			t.Fatalf("external test package example.com/m_test must match selector: %v", rep.Warnings)
+		}
+		if hasWarningContaining(rep.Warnings, "ext-test-no-fmt", "no match in scanned files") {
+			t.Fatalf("external test boundary ext-test-no-fmt must match selector: %v", rep.Warnings)
+		}
+		if hasWarningContaining(rep.Warnings, "example.com/m/internal/extonly_test", "no match in scanned files") {
+			t.Fatalf("external-test-only package extonly_test must match selector: %v", rep.Warnings)
+		}
+		// Internal _test control MUST NOT synthesize _test package identity.
+		if !hasWarningContaining(rep.Warnings, "protected_packages", "example.com/m/internal/onlyint_test", "no match in scanned files", "scanned 5 Go") {
+			t.Fatalf("internal test control must not match onlyint_test (and must count 5 Go files, no double count): %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "int-test-no-match", "example.com/m/internal/onlyint_test", "no match in scanned files") {
+			t.Fatalf("internal test boundary must warn on onlyint_test: %v", rep.Warnings)
+		}
+		// External-test-only directory does NOT contain non-test package extonly.
+		if !hasWarningContaining(rep.Warnings, "protected_packages", "\"example.com/m/internal/extonly\"", "no match in scanned files") {
+			t.Fatalf("external-test-only directory must not satisfy non-test selector extonly: %v", rep.Warnings)
+		}
+	})
+
+	t.Run("case-insensitive dir and explicit config same directory not suppressed", func(t *testing.T) {
+		base := t.TempDir()
+		lower := filepath.Join(base, "external")
+		upper := filepath.Join(base, "EXTERNAL")
+		writeT(t, filepath.Join(lower, "go.mod"), "module example.com/ext\n\ngo 1.26\n")
+		writeT(t, filepath.Join(lower, "main.go"), "package main\nfunc main() {}\n")
+		writeT(t, filepath.Join(lower, "archcheck.yaml"), "version: 1\nprotected_packages:\n  - \"**/missing\"\n")
+
+		fiLower, err1 := os.Stat(lower)
+		fiUpper, err2 := os.Stat(upper)
+		if err1 != nil || err2 != nil || !os.SameFile(fiLower, fiUpper) {
+			t.Skip("filesystem is case-sensitive")
+		}
+
+		_, code, rep := run(t, Options{
+			Dir:             upper,
+			ArchcheckConfig: filepath.Join(lower, "archcheck.yaml"),
+			Format:          "json",
+			Env:             baseEnv(t),
+		})
+		if code != 0 {
+			t.Fatalf("code=%d problems=%v", code, rep.Problems)
+		}
+		if hasWarningContaining(rep.Warnings, "selector warnings suppressed") {
+			t.Fatalf("same directory with different case must not be suppressed: %v", rep.Warnings)
+		}
+		if !hasWarningContaining(rep.Warnings, "**/missing", "no match in scanned files") {
+			t.Fatalf("expected dead-selector warning for **/missing on same dir with different case: %v", rep.Warnings)
 		}
 	})
 }
