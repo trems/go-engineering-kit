@@ -409,6 +409,60 @@ path-spelling sensitive. Selector warnings are advisory: they never change the e
 (warnings alone exit 0; existing problems still exit 1 and cancellation still
 exits 2).
 
+### Build-Selection Warnings (`gek doctor`)
+
+`gek doctor` also reports a **selection estimate** of which inventoried `.go`
+files the active tools would see for the probed build target. It does not run
+`go list`, a compiler, or any analysis tool, and it never claims that a tool
+ran. Build-selection checks reuse the same per-module `fileInventory` walk as
+structural selector warnings (each active module is walked once); selector
+matching itself remains independent of target `GOOS`/`GOARCH`/`CGO_ENABLED`/tags.
+
+The target is probed once with the trusted `go` resolved from the injected
+environment `PATH` (never bare `"go"` and never a working-tree decoy), using
+`go env -json GOOS GOARCH CGO_ENABLED` with a 5-second bound. Parent-context
+cancellation still exits 2; a probe failure or missing `go` warns and **never
+falls back to host defaults** (`runtime.GOOS`/`build.Default`), so an
+unavailable estimate is never rendered as "all selected". A missing required
+`go` stays a problem from the tools check without adding a duplicate problem;
+when active modules contain `.go` files a concise unavailable-evidence warning
+is emitted alongside it. The build context is built explicitly from the probed
+values (`CGO_ENABLED=1` enables cgo), the resolved tags (same precedence as the
+runner: flag > project config > `KIT_GO_TAGS` > `GOFLAGS -tags`), host
+`ReleaseTags`/`Compiler`, and `UseAllFiles: false`. For each inventoried file
+of a selected module, `go/build.Context.MatchFile` decides selection by
+filename and build constraints; when cgo is disabled, a separate import check
+via `go/parser` catches `import "C"` files that `MatchFile` alone would keep.
+Unparseable/unsupported `GOFLAGS` (for example `-race`, `-msan`, `-asan`,
+`-C`, `-overlay`, unknown flags, or unbalanced quotes) and unknown probe
+values (`CGO_ENABLED` not `0`/`1`, unknown `GOOS`/`GOARCH`) are reported as
+unavailable evidence rather than silently mis-modeled.
+
+Findings are separated into **intentional narrowing** — filename
+`GOOS`/`GOARCH` constraints, build constraints/tags, and `cgo disabled (import
+"C")` — and **unavailable evidence** — invalid `//go:build`/`// +build`
+directives, unreadable or unparseable sources, incomplete module walks from
+the shared inventory, probe failures, and unsupported build options. Each
+affected module emits one concise grouped warning in `Report.Warnings`
+containing the target `GOOS`, `GOARCH`, `CGO_ENABLED`, and `tags`, counts of
+selected/total files, and at most five sorted scan-root-relative slash-path
+examples per reason with an omitted count (`(+N more)`); absolute machine
+paths are never included. `*_test.go` and generated (`ast.IsGenerated`) files
+are marked `[test]` and `[generated]`, and the warning notes that excluded
+tests or generated files alone do not prove an analysis gap. An ordinary fully
+selected module tree emits **zero** build-selection warnings; when unavailable
+evidence exists, doctor reports that build constraints were not evaluated
+rather than guessing. Build-selection warnings are advisory: warnings alone
+exit 0, existing problems still exit 1, and cancellation still exits 2.
+
+Honest limits: this is a filename/header/build-context estimate, not a full
+`go list` or type check; it does not model everything a Go command may do
+(such as cgo preamble details, `//go:embed` resolution, toolchain `GOENV`-file
+`GOFLAGS`, or exotic overlays — the latter are reported when present in
+`GOFLAGS`). Unparseable or unreadable sources and invalid directives are
+reported as unavailable evidence instead of being silently classified as
+excluded.
+
 ## Informational Design Telemetry (`--design-metrics`, `--explain-metrics`)
 
 `gek` provides opt-in, **informational-only** structural telemetry

@@ -301,8 +301,10 @@ type archSelectorCheck struct {
 
 // diagnoseSelectors emits dead-selector warnings for the effective archcheck
 // and project configs, and incomplete-scope warnings wherever a dead-selector
-// conclusion would be unreliable. error is reserved for cancellation (exit 2).
-func diagnoseSelectors(ctx context.Context, opts Options, dir string, sel projectcfg.Selection, res projectcfg.Result, active []modules.Module, rep *Report) ([]string, error) {
+// conclusion would be unreliable. It consumes the shared per-module inventory
+// so structural selector checks stay independent of target build settings.
+// error is reserved for cancellation (exit 2).
+func diagnoseSelectors(ctx context.Context, opts Options, dir string, sel projectcfg.Selection, res projectcfg.Result, active []modules.Module, rep *Report, inv fileInventory) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -312,10 +314,6 @@ func diagnoseSelectors(ctx context.Context, opts Options, dir string, sel projec
 	cleanActive := sel.Path != "" && res.CleanPackagesSource == "project" && len(res.CleanPackages) > 0
 	if len(checks) == 0 && !cleanActive {
 		return nil, nil
-	}
-	inv := scanGoFiles(ctx, scanRoot, active)
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 	global := globalIncompleteReasons(opts, dir, active, rep)
 	warnings := archcheckConfigSelectorWarnings(scanRoot, dir, checks, inv, global, rep)
