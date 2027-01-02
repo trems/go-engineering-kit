@@ -55,6 +55,129 @@ func TestScanGoFilesTestPackageIdentity(t *testing.T) {
 	}
 }
 
+func TestScanGoFilesTestPackageClassificationEdges(t *testing.T) {
+	t.Run("same-name package m_test is an internal test", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "a.go"), "package m_test\n")
+		writeT(t, filepath.Join(dir, "external_test.go"), "package m_test\n")
+
+		inv := scanGoFiles(context.Background(), modules.EvalSymlinks(dir), []modules.Module{{
+			AbsDir: dir, RelDir: ".", ModulePath: "example.com/m", GoModPath: filepath.Join(dir, "go.mod"),
+		}})
+
+		if got := len(inv.filesByMod["."]); got != 2 {
+			t.Fatalf("want 2 files counted once, got %d: %v", got, inv.filesByMod["."])
+		}
+		if _, ok := inv.byMod["."]["example.com/m"]; !ok {
+			t.Errorf("same-name package m_test must record base import path: %v", inv.byMod["."])
+		}
+		if _, ok := inv.byMod["."]["example.com/m_test"]; ok {
+			t.Errorf("same-name package m_test must not invent external m_test path: %v", inv.byMod["."])
+		}
+		if len(inv.reasonsByMod["."]) != 0 {
+			t.Errorf("unexpected incomplete-scope reasons: %v", inv.reasonsByMod["."])
+		}
+	})
+
+	t.Run("package _test is an internal test", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "m.go"), "package m\n")
+		writeT(t, filepath.Join(dir, "underscore_test.go"), "package _test\n")
+
+		inv := scanGoFiles(context.Background(), modules.EvalSymlinks(dir), []modules.Module{{
+			AbsDir: dir, RelDir: ".", ModulePath: "example.com/m", GoModPath: filepath.Join(dir, "go.mod"),
+		}})
+
+		if _, ok := inv.byMod["."]["example.com/m"]; !ok {
+			t.Errorf("package _test must count toward base import path: %v", inv.byMod["."])
+		}
+		if _, ok := inv.byMod["."]["example.com/m_test"]; ok {
+			t.Errorf("package _test must not invent external m_test path: %v", inv.byMod["."])
+		}
+	})
+
+	t.Run("build-tag split multiple non-test packages with matching test name is ambiguous", func(t *testing.T) {
+		dir := t.TempDir()
+		writeT(t, filepath.Join(dir, "go.mod"), "module example.com/m\n\ngo 1.26\n")
+		writeT(t, filepath.Join(dir, "a.go"), "//go:build tagA\n\npackage m\n")
+		writeT(t, filepath.Join(dir, "b.go"), "//go:build tagB\n\npackage m_test\n")
+		writeT(t, filepath.Join(dir, "b_test.go"), "package m_test\n")
+
+		inv := scanGoFiles(context.Background(), modules.EvalSymlinks(dir), []modules.Module{{
+			AbsDir: dir, RelDir: ".", ModulePath: "example.com/m", GoModPath: filepath.Join(dir, "go.mod"),
+		}})
+
+		if got := len(inv.filesByMod["."]); got != 3 {
+			t.Fatalf("want 3 files counted once, got %d: %v", got, inv.filesByMod["."])
+		}
+		if _, ok := inv.byMod["."]["example.com/m"]; !ok {
+			t.Errorf("directory with non-test files must record base path: %v", inv.byMod["."])
+		}
+		if _, ok := inv.byMod["."]["example.com/m_test"]; ok {
+			t.Errorf("ambiguous test classification must not invent external m_test path: %v", inv.byMod["."])
+		}
+		found := false
+		for _, reason := range inv.reasonsByMod["."] {
+			if strings.Contains(reason, "ambiguous") && strings.Contains(reason, "m_test") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected ambiguous test classification reason, got: %v", inv.reasonsByMod["."])
+		}
+	})
+}
+
+func TestCleanConfigPathSpellingMismatch(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		configDir string
+		scanRoot  string
+		want      bool
+	}{
+		{"same directory", root, root, false},
+		{"exact nested spelling", filepath.Join(root, "sub"), root, false},
+		{"nested segment case mismatch", filepath.Join(root, "SUB"), root, true},
+		{"nested segment missing on disk", filepath.Join(root, "missing"), root, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cleanConfigPathSpellingMismatch(tc.configDir, tc.scanRoot); got != tc.want {
+				t.Errorf("cleanConfigPathSpellingMismatch(%q, %q) = %v, want %v", tc.configDir, tc.scanRoot, got, tc.want)
+			}
+		})
+	}
+
+	if runtime.GOOS != "windows" {
+		t.Run("root spelling differs through symlink alias", func(t *testing.T) {
+			alias := filepath.Join(base, "alias")
+			if err := os.Symlink(root, alias); err != nil {
+				t.Fatal(err)
+			}
+			if !withinDir(alias, root) {
+				t.Fatalf("alias must be within root via same-file fallback")
+			}
+			if !cleanConfigPathSpellingMismatch(alias, root) {
+				t.Errorf("config dir through symlink alias must report path-spelling mismatch")
+			}
+			if !cleanConfigPathSpellingMismatch(filepath.Join(alias, "sub"), root) {
+				t.Errorf("nested config dir through symlink alias must report path-spelling mismatch")
+			}
+		})
+	}
+}
+
 func TestWithinDirDisplayRelSameFileSpellings(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require elevated privileges on Windows")

@@ -63,9 +63,12 @@ func scanGoFiles(ctx context.Context, scanRoot string, active []modules.Module) 
 
 // walkModule walks one module's own tree into the inventory. It stops at any
 // subdirectory holding a go.mod manifest (nested module boundary: those files
-// belong to the nested module, whose own walk covers them).
+// belong to the nested module, whose own walk covers them). Regular .go files
+// are grouped by directory so test-package classification can compare each
+// *_test.go package clause against its directory's non-test package names.
 func (inv *fileInventory) walkModule(ctx context.Context, scanRoot string, m modules.Module) {
 	start := modules.EvalSymlinks(m.AbsDir)
+	dirFiles := map[string][]string{}
 	err := filepath.WalkDir(start, func(path string, d os.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -77,8 +80,9 @@ func (inv *fileInventory) walkModule(ctx context.Context, scanRoot string, m mod
 		if d.IsDir() {
 			return inv.walkDirEntry(scanRoot, m, start, path, d)
 		}
-		if strings.HasSuffix(path, ".go") {
-			inv.addGoFile(scanRoot, m, start, path, d)
+		if strings.HasSuffix(path, ".go") && d.Type().IsRegular() {
+			dir := filepath.Dir(path)
+			dirFiles[dir] = append(dirFiles[dir], path)
 		}
 		return nil
 	})
@@ -86,6 +90,16 @@ func (inv *fileInventory) walkModule(ctx context.Context, scanRoot string, m mod
 		// Cancellation is the only WalkDir abort; everything else was
 		// already recorded as an incompleteness reason.
 		inv.addReason(m.RelDir, err.Error())
+	}
+	dirs := make([]string, 0, len(dirFiles))
+	for dir := range dirFiles {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		files := dirFiles[dir]
+		sort.Strings(files)
+		inv.addDirGoFiles(scanRoot, m, start, dir, files)
 	}
 }
 
@@ -128,46 +142,120 @@ func (inv *fileInventory) addReason(relDir, reason string) {
 	inv.reasonsByMod[relDir] = append(inv.reasonsByMod[relDir], reason)
 }
 
-// addGoFile records one scanned .go file's candidate import path (module
-// path + relative package directory) and its scan-root-relative location.
-// Non-regular entries (symlinks may point outside the scanned root) never
-// satisfy a selector. A regular *_test.go file contributes its real package
-// identity, read from the package clause alone (PackageClauseOnly parse, no
-// go list): an external test package (package foo_test) is a distinct package
-// from foo, so it is inventoried as base+"_test", while an internal test
-// package counts toward base. An unparseable package clause cannot prove
-// either identity: the file is still counted once, and the module's inventory
-// is marked incomplete (dead-selector claims suppressed).
-func (inv *fileInventory) addGoFile(scanRoot string, m modules.Module, start, path string, d os.DirEntry) {
-	if !d.Type().IsRegular() {
-		return
-	}
-	rel, err := filepath.Rel(start, filepath.Dir(path))
+// addDirGoFiles records one directory's regular .go files in the module
+// inventory. A directory with no *_test.go files is not parsed at all: it
+// contributes its base import path. Otherwise every .go file's package clause
+// is parsed (PackageClauseOnly, no go list): non-test files contribute base;
+// a *_test.go file with package foo (or package _test, or a *_test name that
+// matches the directory's sole non-test package) is an internal test and
+// counts toward base, while a distinct package foo_test contributes
+// base+"_test". Multiple non-test package names with a matching *_test name
+// (build-tag split) are ambiguous and mark the inventory incomplete, as does
+// any unreadable package clause. Every regular file is counted once.
+func (inv *fileInventory) addDirGoFiles(scanRoot string, m modules.Module, start, dir string, files []string) {
+	rel, err := filepath.Rel(start, dir)
 	if err != nil {
-		inv.addReason(m.RelDir, fmt.Sprintf("%s: %v", displayRel(scanRoot, path), err))
+		for _, path := range files {
+			inv.addReason(m.RelDir, fmt.Sprintf("%s: %v", displayRel(scanRoot, path), err))
+		}
 		return
 	}
 	base := m.ModulePath
 	if rel = filepath.ToSlash(rel); rel != "." {
 		base += "/" + rel
 	}
-	ip := base
-	if strings.HasSuffix(path, "_test.go") {
-		f, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
-		switch {
-		case perr != nil:
-			inv.addReason(m.RelDir, fmt.Sprintf("%s: package clause unreadable: %v", displayRel(scanRoot, path), perr))
-		case f.Name != nil && strings.HasSuffix(f.Name.Name, "_test"):
-			ip = base + "_test"
-		}
-	}
 	if inv.byMod[m.RelDir] == nil {
 		inv.byMod[m.RelDir] = map[string]struct{}{}
 	}
-	inv.byMod[m.RelDir][ip] = struct{}{}
-	if fileRel, err := filepath.Rel(scanRoot, path); err == nil {
-		inv.filesByMod[m.RelDir] = append(inv.filesByMod[m.RelDir], filepath.ToSlash(fileRel))
+	if !inv.recordDirFiles(scanRoot, m.RelDir, files) {
+		inv.byMod[m.RelDir][base] = struct{}{}
+		return
 	}
+	nonTestPkgs, hasNonTest, tests := inv.parseDirPackages(scanRoot, m.RelDir, files)
+	if hasNonTest {
+		inv.byMod[m.RelDir][base] = struct{}{}
+	}
+	for _, tf := range tests {
+		inv.recordTestFile(scanRoot, m.RelDir, base, tf, nonTestPkgs)
+	}
+}
+
+// parsedDirTest is one *_test.go file's package-clause identity.
+type parsedDirTest struct {
+	path string
+	pkg  string
+	ok   bool
+}
+
+// recordDirFiles counts every file once and reports whether the directory has
+// any *_test.go file.
+func (inv *fileInventory) recordDirFiles(scanRoot, relDir string, files []string) bool {
+	hasTest := false
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			hasTest = true
+		}
+		if fileRel, err := filepath.Rel(scanRoot, path); err == nil {
+			inv.filesByMod[relDir] = append(inv.filesByMod[relDir], filepath.ToSlash(fileRel))
+		}
+	}
+	return hasTest
+}
+
+// parseDirPackages parses every .go file's package clause in a directory that
+// has tests and splits the results into non-test package names and test files.
+func (inv *fileInventory) parseDirPackages(scanRoot, relDir string, files []string) (map[string]struct{}, bool, []parsedDirTest) {
+	nonTestPkgs := map[string]struct{}{}
+	hasNonTest := false
+	var tests []parsedDirTest
+	for _, path := range files {
+		f, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+		pkg := ""
+		ok := perr == nil && f != nil && f.Name != nil
+		if ok {
+			pkg = f.Name.Name
+		} else if perr == nil {
+			perr = errors.New("missing package clause")
+		}
+		if perr != nil {
+			inv.addReason(relDir, fmt.Sprintf("%s: package clause unreadable: %v", displayRel(scanRoot, path), perr))
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			tests = append(tests, parsedDirTest{path: path, pkg: pkg, ok: ok})
+			continue
+		}
+		hasNonTest = true
+		if pkg != "" {
+			nonTestPkgs[pkg] = struct{}{}
+		}
+	}
+	return nonTestPkgs, hasNonTest, tests
+}
+
+// recordTestFile attributes one test file to base or base+"_test", or marks
+// its directory ambiguous when its *_test name matches a build-tag-split set of
+// multiple non-test package names.
+func (inv *fileInventory) recordTestFile(scanRoot, relDir, base string, tf parsedDirTest, nonTestPkgs map[string]struct{}) {
+	if !tf.ok || tf.pkg == "" || tf.pkg == "_test" || !strings.HasSuffix(tf.pkg, "_test") {
+		inv.byMod[relDir][base] = struct{}{}
+		return
+	}
+	if _, sameName := nonTestPkgs[tf.pkg]; !sameName {
+		inv.byMod[relDir][base+"_test"] = struct{}{}
+		return
+	}
+	if len(nonTestPkgs) == 1 {
+		inv.byMod[relDir][base] = struct{}{}
+		return
+	}
+	pkgs := make([]string, 0, len(nonTestPkgs))
+	for p := range nonTestPkgs {
+		pkgs = append(pkgs, p)
+	}
+	sort.Strings(pkgs)
+	inv.addReason(relDir, fmt.Sprintf(
+		"%s: test package %s matches multiple non-test package names (%s) in the same directory; internal vs external test classification is ambiguous",
+		displayRel(scanRoot, tf.path), tf.pkg, strings.Join(pkgs, ", ")))
 }
 
 // moduleRels lists the inventoried module keys deterministically.
@@ -353,6 +441,9 @@ func projectConfigSelectorWarnings(scanRoot, dir string, sel projectcfg.Selectio
 	if !withinDir(sel.Dir, scanRoot) {
 		reasons = append(reasons, fmt.Sprintf(
 			"project config %s lies outside the scanned directory %s", displayRel(scanRoot, sel.Path), dir))
+	} else if cleanConfigPathSpellingMismatch(sel.Dir, scanRoot) {
+		reasons = append(reasons, fmt.Sprintf(
+			"project config path spelling differs from the scanned directory %s; clean_packages / gek diff matching is path-spelling sensitive", dir))
 	}
 	reasons = append(reasons, global...)
 	reasons = append(reasons, inv.allReasons()...)
@@ -361,21 +452,42 @@ func projectConfigSelectorWarnings(scanRoot, dir string, sel projectcfg.Selectio
 		return []string{incompleteSelectorWarning(display, reasons)}
 	}
 	files := inv.allFiles()
-	// MatchCleanPackage relates configDir and scanned files lexically
-	// (filepath.Rel): rewrite configDir into scanRoot's spelling so an
-	// explicit --gek-config that spells the shared directory differently
-	// (case-insensitive filesystem, symlinked prefix) still matches.
-	return cleanSelectorWarnings(display, res.CleanPackages, cleanConfigDir(sel.Dir, scanRoot), scanRoot, files, len(files))
+	return cleanSelectorWarnings(display, res.CleanPackages, sel.Dir, scanRoot, files, len(files))
 }
 
-// cleanConfigDir rewrites configDir into scanRoot's spelling when it lies
-// inside the scan root; outside dirs are returned unchanged (they are
-// already reported as an incomplete scope).
-func cleanConfigDir(configDir, scanRoot string) string {
-	if !withinDir(configDir, scanRoot) {
-		return configDir
+// cleanConfigPathSpellingMismatch reports whether configDir reaches the same
+// directory as scanRoot on disk through a spelling that differs from the
+// scanned tree, which defeats MatchCleanPackage's lexical matching: either
+// configDir cannot be related to scanRoot lexically (root spelling differs),
+// or its lexical relative path has a segment that does not match an exact
+// on-disk entry name (case-insensitive filesystem, or unreadable directory).
+func cleanConfigPathSpellingMismatch(configDir, scanRoot string) bool {
+	if !lexicalWithinDir(configDir, scanRoot) {
+		return true
 	}
-	return filepath.Join(scanRoot, filepath.FromSlash(displayRel(scanRoot, configDir)))
+	rel, err := filepath.Rel(scanRoot, configDir)
+	if err != nil || rel == "." {
+		return false
+	}
+	cur := scanRoot
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return true
+		}
+		found := false
+		for _, e := range entries {
+			if e.Name() == seg {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+		cur = filepath.Join(cur, seg)
+	}
+	return false
 }
 
 // incompleteSelectorWarning explains why no dead-selector claims are made
@@ -461,12 +573,18 @@ func orScope(scope []string) string {
 // case-insensitive filesystem), so a same-file ancestor fallback runs before
 // concluding "outside".
 func withinDir(path, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if lexicalWithinDir(path, dir) {
 		return true
 	}
 	_, ok := sameFileAncestor(path, dir)
 	return ok
+}
+
+// lexicalWithinDir reports whether path is dir itself or below it by plain
+// filepath.Rel, without the same-file fallback.
+func lexicalWithinDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // displayRel renders path relative to root when it lives below root, else as

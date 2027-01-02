@@ -368,9 +368,13 @@ nested-module files belong only to their own module's inventory
 regular file is counted exactly once. A `*_test.go` file contributes its real
 package identity, read from the package clause alone (stdlib
 `go/parser` with `PackageClauseOnly` — still no `go list` or import parsing):
-an external test file (`package foo_test`) is inventoried as import path
-`<import path>_test`, a distinct package from `foo`, while an internal test
-file (`package foo`) counts toward `<import path>`. A selector that matches
+an external test file is inventoried as import path `<import path>_test` only
+when its `*_test` package name differs from the directory's non-test package
+name (a same-name `package foo_test` non-test package plus `package foo_test`
+test file, or `package _test`, is an internal test), while an internal test
+file (`package foo`) counts toward `<import path>`; a directory whose
+non-test files span multiple package names (build-tag split) and has a
+matching `*_test` package is ambiguous and marks the inventory incomplete. A selector that matches
 no inventoried import path (archcheck) or scanned file (`clean_packages`,
 matched with the same config-relative semantics as the diff ratchet)
 produces a warning of the form: `… selector "<pattern>" has no match in
@@ -397,7 +401,11 @@ whenever the scope is otherwise incomplete — a parent or external config
 whose directory lies outside `--dir`, `--multi-module off` with additional
 discovered modules under `--dir`, no active module at all, or an archcheck
 config with no active module; selector-less archcheck configs are skipped
-entirely. Selector warnings are advisory: they never change the exit code
+entirely. `clean_packages` also suppresses dead-selector conclusions with a
+path-spelling warning when the config path spelling differs from the scanned
+tree on a case-insensitive filesystem (or another same-directory spelling
+such as a symlinked prefix), because `clean_packages`/`gek diff` matching is
+path-spelling sensitive. Selector warnings are advisory: they never change the exit code
 (warnings alone exit 0; existing problems still exit 1 and cancellation still
 exits 2).
 
