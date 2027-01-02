@@ -11,6 +11,7 @@ import (
 
 	"github.com/trems/go-engineering-kit/archcheck"
 	"github.com/trems/go-engineering-kit/kit/internal/adopt"
+	"github.com/trems/go-engineering-kit/kit/internal/archquery"
 	"github.com/trems/go-engineering-kit/kit/internal/doctor"
 	"github.com/trems/go-engineering-kit/kit/internal/explain"
 	"github.com/trems/go-engineering-kit/kit/internal/gate"
@@ -47,6 +48,7 @@ Subcommands:
   compare             compare two complete audit JSON reports (new/fixed/existing)
   check-architecture  archcheck + architecture tests
   archcheck           run built-in architecture analyzers directly (multichecker)
+  arch-query          read-only pre-edit policy queries: explain a file's archcheck policy or propose an import edge
   gate-integrity      detect gate-file edits and newly added weakening
   modules             list discovered Go module directories
   test                go test across modules
@@ -115,6 +117,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			}
 		}
 		code = archcheck.Run(args[1:], version.ArchcheckBanner(), stdout, stderr)
+	case "arch-query":
+		code = runArchQuery(ctx, args[1:], stdout, stderr)
 	case "gate-integrity":
 		code = runGateIntegrity(ctx, args[1:], stdout, stderr)
 	case "modules":
@@ -612,8 +616,149 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 	return emit(out, 0, nil, stdout, stderr)
 }
 
-// runMutate wires the `gek mutate` subcommand onto mutate.Run. Explicit
-// --base (even empty) and --timeout presence are recorded so validation can
+// archQueryHelp is the action-level usage for `gek arch-query` (stderr, so
+// agents discover the contract without polluting stdout).
+const archQueryHelp = `Usage: gek arch-query explain [flags] <source.go>
+       gek arch-query propose [flags] <source.go> <import-path>
+
+Read-only pre-edit policy queries against the resolved archcheck contract.
+Flags must come BEFORE positional arguments. No writes, no builds, no git,
+no network: the queries never run the analyzers or CI.
+
+Actions:
+  explain <source.go>            show module, package import path, config
+                                 provenance, protected status, architecture
+                                 summary, package_layout membership,
+                                 applicable boundaries, and build-selection
+                                 limits (exit 0; errors exit 2)
+  propose <source.go> <import>   evaluate one prospective import edge with
+                                 the [ARCH004] boundary evaluator (exit 0
+                                 allowed, 1 denied, 2 error/excluded)
+
+Flags:
+  --dir <path>                    target directory (default ".")
+  --gek-config <file>             explicit gek.yaml (default: auto-discovered, optional)
+  --archcheck-config <file>       explicit archcheck.yaml (default: nearest per owning module)
+  --multi-module <auto|on|off>    module selection (default auto)
+  --severity-config <file>        severity config YAML
+  --rule-severity <rule>=<level>  severity override (repeatable; a configured-off
+                                  boundary can never be reactivated)
+`
+
+// runArchQuery wires the `gek arch-query` subcommand onto archquery.Explain
+// and archquery.Propose. The v1 contract rejects flags after positional
+// arguments, so flags are pre-split before flag parsing.
+func runArchQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, archQueryHelp)
+		return 2
+	}
+	action := args[0]
+	if action == "-h" || action == "--help" || action == "help" {
+		fmt.Fprint(stderr, archQueryHelp)
+		return 0
+	}
+	if action != "explain" && action != "propose" {
+		fmt.Fprintf(stderr, "gek arch-query: unknown action %q (want explain or propose)\n", action)
+		return 2
+	}
+	flagArgs, posArgs, ok := archQueryArgs(args[1:])
+	if !ok {
+		fmt.Fprintln(stderr, "gek arch-query: flags must come before positional arguments")
+		return 2
+	}
+	synopsis := "arch-query " + action + " [flags] <source.go>"
+	if action == "propose" {
+		synopsis = "arch-query propose [flags] <source.go> <import-path>"
+	}
+	fs := newFlagSet("arch-query "+action, stderr, synopsis)
+	var opts archquery.Options
+	var rules stringList
+	fs.StringVar(&opts.Dir, "dir", ".", "target directory (default \".\")")
+	fs.StringVar(&opts.GekConfig, "gek-config", "", "explicit gek.yaml project defaults (default: auto-discovered, optional)")
+	fs.StringVar(&opts.ArchcheckConfig, "archcheck-config", "", "explicit archcheck.yaml (default: nearest per owning module)")
+	fs.StringVar(&opts.MultiModule, "multi-module", "", "auto | on | off (default auto)")
+	fs.StringVar(&opts.SeverityConfig, "severity-config", "", "severity config YAML")
+	fs.Var(&rules, "rule-severity", "rule=level override (repeatable)")
+	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "gek-config":
+			opts.GekConfigSet = true
+		case "multi-module":
+			opts.MultiModuleSet = true
+		case "severity-config":
+			opts.SeverityConfigSet = true
+		}
+	})
+	opts.RuleSeverity = rules
+	want := 1
+	if action == "propose" {
+		want = 2
+	}
+	if len(posArgs) != want {
+		fmt.Fprintf(stderr, "gek arch-query %s: want %d positional argument(s) <source.go>%s, got %d\n",
+			action, want, pluralTarget(action), len(posArgs))
+		return 2
+	}
+	var res archquery.Result
+	var err error
+	if action == "explain" {
+		res, err = archquery.Explain(ctx, opts, posArgs[0])
+	} else {
+		res, err = archquery.Propose(ctx, opts, posArgs[0], posArgs[1])
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "gek arch-query: %v\n", err)
+		return 2
+	}
+	fmt.Fprint(stdout, res.Text)
+	return res.Code
+}
+
+// pluralTarget names the second positional for propose usage errors.
+func pluralTarget(action string) string {
+	if action == "propose" {
+		return " <import-path>"
+	}
+	return ""
+}
+
+// archQueryArgs pre-splits flags from positionals, consuming each value
+// flag's argument (every arch-query flag takes a value except -h/--help) so
+// a value that looks positional is not miscounted. ok=false when a flag
+// appears after a positional argument (rejected under the v1 contract).
+func archQueryArgs(args []string) (flagArgs, posArgs []string, ok bool) {
+	terminated := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case terminated:
+			posArgs = append(posArgs, a)
+		case a == "--":
+			terminated = true
+		case strings.HasPrefix(a, "-") && a != "-":
+			if len(posArgs) > 0 {
+				return nil, nil, false
+			}
+			flagArgs = append(flagArgs, a)
+			if a != "-h" && a != "--help" && !strings.Contains(a, "=") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		default:
+			posArgs = append(posArgs, a)
+		}
+	}
+	return flagArgs, posArgs, true
+}
+
+// runMutate wires the `gek mutate` subcommand onto mutate.Run. Explicit// --base (even empty) and --timeout presence are recorded so validation can
 // distinguish explicit values from defaults.
 func runMutate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("mutate", stderr, "mutate [--dir <path>] [--base <rev>] [--all] [--tags <tags>] [--multi-module auto|on|off] [--format text|json|markdown|summary|agent] [--min-efficacy <0..100>] [--gremlins-bin <path>] [--timeout <duration>]")

@@ -52,6 +52,8 @@ boundaries:
 	want := archcheck.Contract{
 		ArchitectureSummary: "app -> domain",
 		ProtectedPackages:   []string{"**/domain"},
+		// exclude_generated defaults to true in the archcheck schema.
+		ExcludeGenerated: true,
 		Boundaries: []archcheck.ContractBoundary{
 			{
 				Name:         "domain-no-sql",

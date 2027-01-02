@@ -82,6 +82,7 @@ boundaries:
   - name: "domain-no-sql-audit"
     from: ["example.com/shop/internal/domain", "example.com/shop/internal/domain/**"]
     deny_imports: ["database/sql"]
+    allow_imports: ["database/sql/driver"]
     severity: audit
     reason: "audit sql imports in domain"
   - name: "domain-disabled-rule"

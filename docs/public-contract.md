@@ -22,15 +22,16 @@ github.com/trems/go-engineering-kit/kit/cmd/gek@<version>` (or Go 1.24+
 `go get -tool` / `go tool gek`). Releases are manual git tags
 ([releasing.md](releasing.md)).
 
-The 19 live subcommands (frozen set):
+The 20 live subcommands (frozen set):
 
 `init`, `doctor`, `template`, `diff`, `review-pack`, `check`, `verify`,
-`audit`, `compare`, `check-architecture`, `archcheck`, `gate-integrity`,
-`modules`, `test`, `test-race`, `mutate`, `upgrade`, `explain`, `version`.
+`audit`, `compare`, `check-architecture`, `archcheck`, `arch-query`,
+`gate-integrity`, `modules`, `test`, `test-race`, `mutate`, `upgrade`,
+`explain`, `version`.
 
 Guards: `TestPublicContractCLIInventory` in
 [kit/internal/cli/contract_test.go](../kit/internal/cli/contract_test.go)
-(parses the exact 19-name subcommand listing, omits retired names; every
+(parses the exact 20-name subcommand listing, omits retired names; every
 subcommand `-h` exits 0 with a usage synopsis on stderr; unknown and retired
 subcommands exit 2; implicit-CWD `profiles/` and `bin/archcheck` decoys stay
 ignored, cross-checked by `TestNoImplicitCWDDiscoveryDecoysIgnored` and
@@ -114,6 +115,76 @@ Guards: `TestPublicContractCompareCLI`, `TestPublicContractReviewPackCLI`,
 `TestPublicContractMutateCLIFlags`, `TestPublicContractInitUpgradeDryRun`,
 `TestPublicContractOfflineStandalone` (all in
 [kit/internal/cli/contract_test.go](../kit/internal/cli/contract_test.go)).
+
+### `gek arch-query` (read-only pre-edit policy queries)
+
+`gek arch-query explain [flags] <source.go>` and `gek arch-query propose
+[flags] <source.go> <import-path>` answer pre-edit policy questions about one
+Go source file against the resolved `archcheck.yaml` contract. Read-only
+text only (no `--format`, no JSON): no writes, no builds, no repo commands,
+no network, no Git requirement. Flags must come **before** positional
+arguments; flags after positionals exit 2. `-h`/`--help` on `arch-query`,
+`explain`, and `propose` exits 0 with the usage synopsis on stderr.
+
+Shared flags: `--dir` (default `.`), `--gek-config` (explicit file is
+required to exist; an auto-discovered `gek.yaml`/`.gek.yaml` is optional),
+`--archcheck-config` (explicit `archcheck.yaml`; default is the nearest
+config walking up from the source file to its owning module, via
+`modules.ResolveArchcheckConfig`), `--multi-module auto|on|off`,
+`--severity-config`, and repeatable `--rule-severity rule=level`
+(projectcfg `ApplyArch()` semantics: `tags`, `multi_module`, `severity`,
+`advisory` fields apply).
+
+Config and path resolution fail closed (exit 2): a missing explicit
+`--gek-config`, an invalid selected config, an absent or invalid `archcheck`
+policy, `..`/absolute/drive/backslash/NUL source paths, non-`.go` targets,
+excluded directories (`.git`, `vendor`, `testdata`, `node_modules`),
+symlinked path components (including missing descendants under a symlinked
+directory), files not owned by any discovered module, files owned by a
+module that is not active under the resolved `--multi-module` setting,
+invalid import-path targets, ambiguous `_test.go` identity (a `*_test`
+package name matching one of several non-test package names in the same
+directory), and future (non-existent) `*_test.go` files whose package clause
+is unknown all exit 2. Existing generated files (`exclude_generated`),
+`exclude_tests` files, and `exclude_paths` matches are **skipped** (exit 2),
+mirroring the analyzers' skip order; prospective (non-existent) non-test
+`.go` files are evaluated as ordinary non-generated source, and a
+prospective file in a directory spanning multiple non-test package names is
+indeterminate (exit 2). Existing `_test.go` files use their real package
+identity: an external test file is queried as `<import path>_test`.
+
+- `explain` exits 0 (or 2 on the failures above) and renders: the owning
+  module, the package import path (external `_test` identity included),
+  config provenance (`archcheck.yaml` plus `gek.yaml` when present),
+  `protected_packages` status, `architecture_summary`, the
+  `package_layout` membership separately (with the caveat that layout
+  membership alone cannot predict a package finding), every boundary whose
+  `from` patterns match the package (name, reason, `allow_imports`
+  exemptions, configured and severity-policy-effective severity; configured
+  `off` boundaries are marked unenforceable), and the build-selection
+  limits (build tags, GOOS/GOARCH/CGO selection, and `//go:build`
+  constraints are not evaluated).
+- `propose` evaluates one import edge with the same
+  `archcheck.BoundaryEvaluator` the `[ARCH004]` analyzer uses, then applies
+  the severity engine (`CLI > severity-config file > archcheck.yaml`,
+  qualified before base inside each layer). Exit `1` for any effective
+  non-off denial (`blocking`, `advisory`, or `audit`); exit `0` for an
+  evaluated edge with zero effective denials — a `no_applicable_boundary`
+  edge is labeled explicitly; exit `2` for excluded/indeterminate edges
+  (`skipped`) or validation/config errors. A boundary configured `off` in
+  `archcheck.yaml` can never be reactivated by `--rule-severity`;
+  override-disabled denials are reported as effective `off` (distinct from
+  configured `off`). Every verdict states that it is a policy query only:
+  it never implies build or CI success.
+
+Guards: `TestArchQueryHelpUsageAndExplainPreserved`,
+`TestArchQueryExplainProspectiveAndLayoutSeparation`,
+`TestArchQueryProposeDecisionsOverridesAndPrecedence`,
+`TestArchQueryExcludedGeneratedAndTestSources`,
+`TestArchQueryNestedModulesConfigsAndSecurityBoundaries`, and
+`TestArchQueryProposeParityWithMaterializedArchcheck` in
+[kit/internal/cli/archquery_cli_test.go](../kit/internal/cli/archquery_cli_test.go),
+plus the `kit/internal/archquery` unit tests.
 
 ## 2. YAML configuration schemas
 

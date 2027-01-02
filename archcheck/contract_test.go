@@ -41,6 +41,8 @@ boundaries:
 	want := Contract{
 		ArchitectureSummary: "cmd -> service -> domain",
 		ProtectedPackages:   []string{"**/domain", "**/model"},
+		// exclude_generated defaults to true in the archcheck schema.
+		ExcludeGenerated: true,
 		Boundaries: []ContractBoundary{
 			{
 				Name:         "domain-no-infra",

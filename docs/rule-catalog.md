@@ -256,6 +256,61 @@ qualified rule ID `ARCH004:unlisted-package`, never a literal
   compared against the pre-image; pure removals, quote/comment-only edits, and
   unrelated YAML lists do not trigger it.
 
+### Pre-Edit Policy Queries (`gek arch-query`)
+
+`gek arch-query` answers pre-edit policy questions about one Go source file
+against the resolved `archcheck.yaml` contract — read-only text, no writes,
+no builds, no git, no network. Flags must come before positionals (flags
+after positionals exit 2); `-h`/`--help` exits 0 with usage on stderr.
+Shared flags: `--dir`, `--gek-config`, `--archcheck-config`,
+`--multi-module`, `--severity-config`, repeatable `--rule-severity`
+(projectcfg `ApplyArch()` semantics; an explicit `--gek-config` must exist,
+an auto-discovered one is optional; an absent or invalid `archcheck` policy
+exits 2).
+
+Resolution and skip semantics mirror the analyzers: the owning module is the
+nearest discovered module for the source file (files under a module that is
+not active under the resolved `--multi-module` fail closed, e.g. a nested
+module under `--multi-module off`); traversal, absolute/drive/backslash/NUL
+paths, non-`.go` targets, skipped directories (`.git`, `vendor`, `testdata`,
+`node_modules`), symlinked path components (including missing descendants
+under a symlinked directory), and unowned paths exit 2. Existing files
+respect `exclude_generated` (`ast.IsGenerated`), `exclude_tests`, and
+`exclude_paths` in the analyzer's skip order — a skipped file exits 2 with a
+`skipped` reason instead of a verdict. Existing `_test.go` files use their
+real package identity (internal tests count toward the directory's import
+path, external `package foo_test` files as `<import path>_test`, matching
+the doctor selector inventory; a `*_test` name matching one of several
+non-test package names in a build-tag-split directory is ambiguous and exits
+2). Prospective (non-existent) non-test `.go` files are evaluated as
+ordinary non-generated source; a prospective `*_test.go` has no package
+clause, so its internal/external identity is indeterminate and exits 2.
+
+- `gek arch-query explain <source.go>` renders the owning module, the
+  package import path, config provenance (`archcheck.yaml` + `gek.yaml` if
+  present), `protected_packages` status, `architecture_summary`,
+  `package_layout` membership separately (layout membership alone cannot
+  predict a package finding — exclusions and the eligible-file anchor
+  decide), every boundary whose `from` patterns match the package with
+  reason, `allow_imports` exemptions, and configured vs
+  severity-policy-effective severity (configured `off` boundaries are marked
+  unenforceable), and the build-selection limits: build tags, GOOS/GOARCH/
+  CGO_ENABLED selection, and `//go:build` constraints are not evaluated —
+  use `gek doctor` for build-selection warnings and `gek archcheck` for the
+  actual verdict. Exit 0; the fail-closed cases above exit 2.
+- `gek arch-query propose <source.go> <import-path>` evaluates one import
+  edge with the same `archcheck.BoundaryEvaluator` the `[ARCH004]` analyzer
+  uses, then applies the severity engine (`CLI --rule-severity` >
+  `--severity-config` file > `archcheck.yaml`, qualified before base inside
+  each layer). Any effective non-off denial (`blocking`/`advisory`/`audit`)
+  exits 1; an evaluated edge with zero effective denials exits 0 and labels
+  `no_applicable_boundary` explicitly; excluded/indeterminate edges and
+  validation/config errors exit 2. A boundary configured `off` in
+  `archcheck.yaml` can never be reactivated by overrides; override-disabled
+  denials are reported as effective `off`, distinct from configured `off`.
+  An allowed verdict — including `no_applicable_boundary` — never implies
+  build or CI success.
+
 ## Gate-Integrity Tags (`gek gate-integrity`)
 
 `gek gate-integrity` (also embedded in `gek diff`) scans read-only git diffs
