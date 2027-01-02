@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/trems/go-engineering-kit/archcheck"
 )
 
 func writeArchQueryFile(t *testing.T, path, content string) {
@@ -527,6 +525,8 @@ func TestArchQueryProposeParityWithMaterializedArchcheck(t *testing.T) {
 		},
 	}
 
+	bin := contractGekBinary(t)
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setupArchQueryShopRepo(t)
@@ -540,29 +540,19 @@ func TestArchQueryProposeParityWithMaterializedArchcheck(t *testing.T) {
 				t.Fatalf("prospective propose code=%d want 0 (stderr=%q)", propCode, stderr)
 			}
 
-			// 2. Materialize the proposed file and run real `archcheck`.
+			// 2. Materialize the proposed file and run real `gek archcheck` subprocess.
 			src := "package " + tc.pkgName + "\n\nimport _ \"" + tc.target + "\"\n"
 			writeArchQueryFile(t, filepath.Join(dir, tc.relFile), src)
 
-			wd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(dir); err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = os.Chdir(wd) }()
-
-			var acOut, acErr bytes.Buffer
-			acCode := archcheck.Run([]string{"-config", filepath.Join(dir, "archcheck.yaml"), "-json", "./" + filepath.ToSlash(filepath.Dir(tc.relFile))}, "test", &acOut, &acErr)
+			acOut, acErr, acCode := runGekContract(t, bin, dir, "archcheck", "-config", filepath.Join(dir, "archcheck.yaml"), "-json", "./"+filepath.ToSlash(filepath.Dir(tc.relFile)))
 			if acCode != 0 {
-				t.Fatalf("archcheck -json failed: code=%d stderr=%q", acCode, acErr.String())
+				t.Fatalf("archcheck -json failed: code=%d stderr=%q", acCode, acErr)
 			}
 			var raw map[string]map[string][]struct {
 				Message string `json:"message"`
 			}
-			if err := json.Unmarshal(acOut.Bytes(), &raw); err != nil {
-				t.Fatalf("parse archcheck json: %v\nraw=%s", err, acOut.String())
+			if err := json.Unmarshal([]byte(acOut), &raw); err != nil {
+				t.Fatalf("parse archcheck json: %v\nraw=%s", err, acOut)
 			}
 			foundARCH004 := false
 			for _, analyzers := range raw {
@@ -576,7 +566,7 @@ func TestArchQueryProposeParityWithMaterializedArchcheck(t *testing.T) {
 			}
 			if foundARCH004 != tc.wantDenied {
 				t.Fatalf("parity mismatch: propose denied=%v but real archcheck foundARCH004=%v\njson=%s",
-					tc.wantDenied, foundARCH004, acOut.String())
+					tc.wantDenied, foundARCH004, acOut)
 			}
 		})
 	}
