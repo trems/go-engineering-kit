@@ -272,6 +272,32 @@ All analyzers skip generated files when `exclude_generated: true`, test files
 when `exclude_tests: true` (or per-rule `ignore_tests: true`), and files
 matching `exclude_paths`.
 
+### Read-only Go API
+
+External tools can reuse the exact `[ARCH004]` direct-import decision logic
+without running the analyzer. The evaluator is read-only, deterministic, needs
+no filesystem access after loading, and returns fresh slices per call:
+
+```go
+eval, err := archcheck.LoadBoundaryEvaluator("archcheck.yaml") // or archcheck.ParseBoundaryEvaluator(data)
+if err != nil {
+    return err
+}
+decision := eval.EvaluateImport(archcheck.BoundaryImportInput{
+    FromPackage:  "example.com/app/internal/domain",
+    Filename:     "/repo/internal/domain/order.go",
+    Generated:    false,
+    TargetImport: "database/sql",
+})
+// decision.Status: BoundaryStatusSkipped | BoundaryStatusNoApplicable |
+//                  BoundaryStatusAllowed | BoundaryStatusDenied
+// decision.ApplicableBoundaries, decision.ExemptedBy, decision.Violations
+```
+
+Violations carry the boundary `Name`, effective configured `Severity`, and
+`Reason`; `allow_imports` exempts only its own boundary. The API does not expose
+the internal config cache or `Config` type.
+
 ## golangci-lint Compatibility
 
 - **Built-in `gek archcheck` subcommand** — verified (`gek archcheck [-config <path>] ./...`, and automatically invoked by `gek check-architecture`, `gek diff`, `gek verify`, and `gek audit`).
