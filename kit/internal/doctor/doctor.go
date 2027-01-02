@@ -258,11 +258,23 @@ func diagnose(ctx context.Context, opts Options) (*Report, []string, []string, e
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	selWarnings, err := diagnoseSelectors(ctx, opts, dir, sel, res, active, rep)
+	// Walk each active module once and share the regular working-tree .go
+	// inventory between structural selector checks and build-selection limits.
+	scanRoot := modules.EvalSymlinks(dir)
+	inv := scanGoFiles(ctx, scanRoot, active)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	selWarnings, err := diagnoseSelectors(ctx, opts, dir, sel, res, active, rep, inv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	buildWarnings, err := diagnoseBuildSelection(ctx, env, dir, res.Tags, active, inv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	warnings = append(warnings, selWarnings...)
+	warnings = append(warnings, buildWarnings...)
 	rep.Tags, rep.TagSource = res.Tags, res.TagSource
 	// CGO is not a problem: requirements depend on platform and packages
 	// (e.g. Go 1.27+ darwin/arm64 supports -race with CGO_ENABLED=0, whereas

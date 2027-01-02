@@ -387,6 +387,10 @@ func makeFakeToolchain(t *testing.T, goBanner, glBanner, verifyLog string) []str
 	t.Helper()
 	binDir := t.TempDir()
 	writeFakeExec(t, binDir, "go", fmt.Sprintf(`if [ "${1:-}" = "version" ]; then printf '%%s\n' %s; exit 0; fi
+if [ "${1:-}" = "env" ] && [ "${2:-}" = "-json" ]; then
+  printf '{"GOOS":"%%s","GOARCH":"%%s","CGO_ENABLED":"%%s"}\n' "${GOOS:-darwin}" "${GOARCH:-arm64}" "${CGO_ENABLED:-1}"
+  exit 0
+fi
 exit 0`, shellQuote(goBanner)))
 	var verifyHook string
 	if verifyLog != "" {
