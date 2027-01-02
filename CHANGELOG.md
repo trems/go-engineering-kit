@@ -6,6 +6,23 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`gek arch-query explain|propose` (read-only pre-edit policy queries)** —
+  explain one source file's archcheck policy context (module, package import
+  path incl. external `_test` identity, config provenance, protected status,
+  `architecture_summary`, `package_layout` membership, applicable boundaries
+  with configured/effective severities, build-selection limits) and propose
+  one prospective import edge evaluated with the same
+  `archcheck.BoundaryEvaluator` as `[ARCH004]` plus the layered severity
+  engine (CLI > severity-config > archcheck.yaml; configured `off` can never
+  be reactivated). Exit `0` allowed / `1` denied (any effective non-off
+  denial) / `2` excluded-indeterminate or validation error. Fail-closed path
+  validation (traversal, symlinks, skipped dirs, unowned or inactive-module
+  files, ambiguous or future `*_test.go`), prospective files evaluated as
+  ordinary non-generated source. New reusable `kit/internal/archquery`
+  package; `docs/public-contract.md` inventory grows 19 -> 20 subcommands.
+
 ### Changed
 
 - **Single binary (`gek archcheck`) and single root Go module** — merged

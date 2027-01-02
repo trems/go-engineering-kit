@@ -132,6 +132,18 @@ scratch copy when executable, or explicitly mark the config validation as
 **unexecuted**. Never add an exclusion without a named reason and review
 trigger.
 
+Query the effective policy offline before editing with `gek arch-query
+explain <source.go>` (module, package import path, config provenance,
+protected status, `package_layout` membership, applicable boundaries with
+configured/effective severities) and `gek arch-query propose <source.go>
+<import-path>` (evaluates one prospective import edge with the same
+evaluator as `[ARCH004]`; exit 1 marks a denial, exit 0 is labeled
+`no_applicable_boundary` when no boundary matches). Honest limits: both are
+configuration-only queries — build tags, GOOS/GOARCH/CGO file selection,
+generated files, and behavioral tests are out of scope, configured-off
+boundaries are shown but never enforced, and a clean `propose` never proves
+a build or CI pass.
+
 ## 6. Behavioral contract tests (positive AND negative)
 
 Specify concrete behavioral tests — never grep/regex source searches tied to

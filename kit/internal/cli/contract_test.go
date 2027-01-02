@@ -100,7 +100,10 @@ func TestPublicContractCLIInventory(t *testing.T) {
 	bin := contractGekBinary(t)
 	dir := decoyContractDir(t)
 
-	t.Run("help lists exactly the 19 live subcommands", func(t *testing.T) {
+	t.Run("help lists exactly the 20 live subcommands", func(t *testing.T) {
+		bin := contractGekBinary(t)
+		dir := decoyContractDir(t)
+
 		stdout, _, code := runGekContract(t, bin, dir, "--help")
 		if code != 0 {
 			t.Fatalf("--help code=%d", code)
@@ -109,8 +112,9 @@ func TestPublicContractCLIInventory(t *testing.T) {
 			"init": true, "doctor": true, "template": true, "diff": true,
 			"review-pack": true, "check": true, "verify": true, "audit": true,
 			"compare": true, "check-architecture": true, "archcheck": true,
-			"gate-integrity": true, "modules": true, "test": true, "test-race": true,
-			"mutate": true, "upgrade": true, "explain": true, "version": true,
+			"arch-query": true, "gate-integrity": true, "modules": true,
+			"test": true, "test-race": true, "mutate": true, "upgrade": true,
+			"explain": true, "version": true,
 		}
 		inListing := false
 		listed := map[string]bool{}
@@ -146,8 +150,8 @@ func TestPublicContractCLIInventory(t *testing.T) {
 		for _, sub := range []string{
 			"init", "doctor", "template", "diff", "review-pack",
 			"check", "verify", "audit", "compare", "check-architecture",
-			"archcheck", "gate-integrity", "modules", "test", "test-race",
-			"mutate", "upgrade", "explain", "version",
+			"archcheck", "arch-query", "gate-integrity", "modules", "test",
+			"test-race", "mutate", "upgrade", "explain", "version",
 		} {
 			_, stderr, code := runGekContract(t, bin, dir, sub, "-h")
 			if code != 0 {
